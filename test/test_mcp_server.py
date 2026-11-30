@@ -79,7 +79,31 @@ class SellerTasks(unittest.TestCase):
     def test_ads_uses_only_ads_report_for_the_given_week(self):
         with patch.object(MCP, 'read', return_value=MCP.result({'state': 'running', 'job_id': 'aaaaaaaaaaaa'})) as read:
             self.assertEqual(body(tool('seller_weekly_ads', **self.week))['state'], 'running')
-            read.assert_called_once_with({'command': 'ads report', **self.week})
+            read.assert_called_once_with({'command': 'ads report', **self.week}, require_full_week=True)
+
+    def test_clipped_ads_week_is_an_error_that_preserves_rows_inline_and_on_disk(self):
+        fixture = {'account_day': [{'date': self.week['start'], 'clicks': 4}]}
+        proc = subprocess.CompletedProcess([], 0, json.dumps(fixture), '주의: 아직 집계 전이라 종료일을 자름')
+        self.addCleanup(MCP.JOBS.clear)
+        with tempfile.TemporaryDirectory() as runs, \
+             patch.object(MCP, 'cli_argv', return_value=('node', str(PATH))), \
+             patch.object(MCP, 'RUNS', runs), \
+             patch.object(MCP.subprocess, 'run', return_value=proc):
+            for limit in (MCP.INLINE_LIMIT, 1):
+                with self.subTest(inline_limit=limit), patch.object(MCP, 'INLINE_LIMIT', limit):
+                    answer = tool('seller_weekly_ads', **self.week)
+                    contents = body(answer)
+                    self.assertTrue(answer['isError'])
+                    self.assertEqual(contents['state'], 'done')
+                    self.assertFalse(contents['success'])
+                    self.assertEqual(contents['reason'], 'period_clipped')
+                    saved = json.loads((Path(runs) / (contents['job_id'] + '.json')).read_text(encoding='utf-8'))
+                    self.assertEqual(saved['data'], fixture)
+                    self.assertEqual(saved['reason'], 'period_clipped')
+                    if limit == 1:
+                        self.assertEqual(contents['result_file'], str(Path(runs) / (contents['job_id'] + '.json')))
+                    else:
+                        self.assertEqual(contents['data'], fixture)
 
     def test_tasks_refuse_extra_missing_and_malformed_arguments_before_cli_lookup(self):
         with patch.object(MCP, 'cli_argv') as cli:
@@ -147,6 +171,43 @@ class SellerTasks(unittest.TestCase):
         self.assertFalse(out['success'])
         self.assertEqual(out['data']['sections']['account_day']['reason'], 'period_clipped')
         self.assertEqual(out['data']['sections']['store_summary']['reason'], 'missing_table')
+
+
+class JobFailures(unittest.TestCase):
+    fixture_message = 'fixture exception text'
+    job = 'bbbbbbbbbbbb'
+
+    def assert_done_failure(self, response, reason):
+        contents = body(response)
+        self.assertTrue(response['isError'])
+        self.assertEqual(contents['state'], 'done')
+        self.assertFalse(contents['success'])
+        self.assertEqual(contents['reason'], reason)
+        self.assertNotIn('result_file', contents)
+        self.assertNotIn(self.fixture_message, json.dumps(response))
+
+    def test_operation_exception_completes_and_can_be_polled(self):
+        def fail():
+            raise RuntimeError(self.fixture_message)
+
+        self.addCleanup(MCP.JOBS.clear)
+        with tempfile.TemporaryDirectory() as runs, patch.object(MCP, 'RUNS', runs), patch.object(MCP, 'WAIT', 2):
+            _, answer = MCP.start_job(self.job, 'fixture', fail)
+            self.assert_done_failure(answer, 'RuntimeError')
+            self.assertEqual(tool('seller_central_result', job_id=self.job), answer)
+            saved = (Path(runs) / (self.job + '.json')).read_text(encoding='utf-8')
+            self.assertEqual(json.loads(saved), body(answer))
+            self.assertNotIn(self.fixture_message, saved)
+
+    def test_result_persistence_exception_completes_without_a_partial_file(self):
+        self.addCleanup(MCP.JOBS.clear)
+        with tempfile.TemporaryDirectory() as runs, patch.object(MCP, 'RUNS', runs), patch.object(MCP, 'WAIT', 2):
+            for module, method, error in ((MCP.json, 'dump', RuntimeError), (MCP.os, 'replace', PermissionError)):
+                with self.subTest(method=method), patch.object(module, method, side_effect=error(self.fixture_message)):
+                    _, answer = MCP.start_job(self.job, 'fixture', lambda: {'success': True, 'data': ['fixture']})
+                    self.assert_done_failure(answer, error.__name__)
+                    self.assertEqual(tool('seller_central_result', job_id=self.job), answer)
+                    self.assertEqual(list(Path(runs).iterdir()), [])
 
 
 class SkillsOverMcp(unittest.TestCase):

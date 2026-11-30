@@ -179,7 +179,7 @@ def read_argv(node, cli, command, account):
     return [node, cli, *command.split(), "--account", account, "--transport", "api"]
 
 
-def read(args):
+def read(args, *, require_full_week=False):
     command = " ".join(str(args.get("command") or "").split())
     account = str(args.get("account") or DEFAULT_ACCOUNT).strip()
     if command not in read_commands():
@@ -203,6 +203,8 @@ def read(args):
                 return result({"success": False, "reason": "bad_date", "field": key}, True)
             argv += ["--" + key, str(args[key])]
     job = uuid.uuid4().hex[:12]
+    if require_full_week:
+        return start_job(job, command, execute_cli, argv, require_full_week)[1]
     return started(job, argv, command)[1]
 
 
@@ -229,9 +231,10 @@ def _count(data):
     return "none", 0
 
 
-def execute_cli(argv):
+def execute_cli(argv, require_full_week=False):
     try:
-        proc = subprocess.run(argv, capture_output=True, text=True, timeout=1800, cwd=os.path.dirname(os.path.dirname(argv[1])))
+        proc = subprocess.run(argv, capture_output=True, encoding="utf-8", timeout=1800,
+                              cwd=os.path.dirname(os.path.dirname(argv[1])))
         try:
             data = json.loads(proc.stdout) if proc.stdout.strip() else None
         except ValueError:
@@ -241,6 +244,8 @@ def execute_cli(argv):
         passed = {"mode": _count(data)[0], "rows": _count(data)[1], "stderr": _pattern(proc.stderr)}
         out = {"success": proc.returncode == 0, "rc": proc.returncode, "data": data,
                "stdout": proc.stdout, "stderr": proc.stderr[-20000:], "passed": passed}
+        if require_full_week and out["success"] and "아직 집계 전" in proc.stderr:
+            out.update(success=False, reason="period_clipped")
     except subprocess.TimeoutExpired:
         out = {"success": False, "rc": None, "reason": "timeout_1800s", "data": None}
     except OSError as e:
@@ -248,32 +253,41 @@ def execute_cli(argv):
     return out
 
 
+def job_failure(exc):
+    return {"success": False, "rc": None, "reason": type(exc).__name__, "data": None}
+
+
 def _run(job, operation, args):
-    out = operation(*args)
+    try:
+        out = operation(*args)
+    except Exception as exc:
+        out = job_failure(exc)
     with JOBS_LOCK:
         info = dict(JOBS.get(job) or {})
-    full = dict(out, state="done", job_id=job, command=info.get("command"),
-                seconds=round(time.time() - (info.get("started") or time.time()), 1))
-    answer = full
+    finished = {"state": "done", "job_id": job, "command": info.get("command"),
+                "seconds": round(time.time() - (info.get("started") or time.time()), 1)}
     runs_file = os.path.join(RUNS, job + ".json")
-    if len(out.get("stdout") or "") > INLINE_LIMIT or len(json.dumps(out.get("data"))) > INLINE_LIMIT:
-        # The gateway cuts a tool result when it is large (a truncated string is invalid JSON).
-        # Keep the whole answer in runs/<job>.json and answer with where it is.
-        fields = ("state", "success", "rc", "stderr", "passed", "command", "seconds", "job_id")
-        answer = {key: full[key] for key in fields if key in full}
-        answer["result_file"] = runs_file
-    # write the file before state=done: a poller that sees done reads a complete file (atomic replace)
+    tmp = runs_file + ".tmp"
     try:
+        full = dict(out, **finished)
+        answer = full
+        if len(out.get("stdout") or "") > INLINE_LIMIT or len(json.dumps(out.get("data"))) > INLINE_LIMIT:
+            # The gateway cuts a tool result when it is large (a truncated string is invalid JSON).
+            # Keep the whole answer in runs/<job>.json and answer with where it is.
+            fields = ("state", "success", "rc", "reason", "stderr", "passed", "command", "seconds", "job_id")
+            answer = {key: full[key] for key in fields if key in full}
+            answer["result_file"] = runs_file
+        # write the file before state=done: a poller that sees done reads a complete file (atomic replace)
         os.makedirs(RUNS, exist_ok=True)
-        tmp = runs_file + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(full, fh, ensure_ascii=False)
         os.replace(tmp, runs_file)
-    except OSError:
-        if "result_file" in answer:  # no file, no usable answer: say so instead of pointing nowhere
-            answer = dict(answer)
-            answer.pop("result_file", None)
-            answer.update({"success": False, "rc": None, "reason": "runs_file_failed"})
+    except Exception as exc:
+        full = answer = dict(job_failure(exc), **finished)
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
     with JOBS_LOCK:
         info.update(full)
         info["_answer"] = answer
@@ -341,7 +355,7 @@ def task_tool(name, args):
     if not is_week:
         return result({"success": False, "reason": "seven_day_range_required"}, True)
     if name == "seller_weekly_ads":
-        return read({"command": "ads report", **args})
+        return read({"command": "ads report", **args}, require_full_week=True)
     if any(command not in read_commands() for command, _ in WEEKLY_REPORT_SOURCES):
         return result({"success": False, "reason": "not_a_read_command"}, True)
     node, cli = cli_argv()
