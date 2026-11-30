@@ -201,13 +201,39 @@ class JobFailures(unittest.TestCase):
 
     def test_result_persistence_exception_completes_without_a_partial_file(self):
         self.addCleanup(MCP.JOBS.clear)
-        with tempfile.TemporaryDirectory() as runs, patch.object(MCP, 'RUNS', runs), patch.object(MCP, 'WAIT', 2):
-            for module, method, error in ((MCP.json, 'dump', RuntimeError), (MCP.os, 'replace', PermissionError)):
-                with self.subTest(method=method), patch.object(module, method, side_effect=error(self.fixture_message)):
-                    _, answer = MCP.start_job(self.job, 'fixture', lambda: {'success': True, 'data': ['fixture']})
-                    self.assert_done_failure(answer, error.__name__)
-                    self.assertEqual(tool('seller_central_result', job_id=self.job), answer)
-                    self.assertEqual(list(Path(runs).iterdir()), [])
+        with tempfile.TemporaryDirectory() as runs, patch.object(MCP, 'RUNS', runs), patch.object(MCP, 'WAIT', 2), \
+             patch.object(MCP.json, 'dump', side_effect=RuntimeError(self.fixture_message)):
+            _, answer = MCP.start_job(self.job, 'fixture', lambda: {'success': True, 'data': ['fixture']})
+            self.assert_done_failure(answer, 'RuntimeError')
+            self.assertEqual(tool('seller_central_result', job_id=self.job), answer)
+            self.assertEqual(list(Path(runs).iterdir()), [])
+
+    def test_small_result_stays_inline_on_file_write_error(self):
+        self.addCleanup(MCP.JOBS.clear)
+        result = {'success': True, 'rc': 0, 'data': ['fixture']}
+        with tempfile.TemporaryDirectory() as runs, patch.object(MCP, 'RUNS', runs), patch.object(MCP, 'WAIT', 2), \
+             patch.object(MCP.os, 'replace', side_effect=PermissionError(self.fixture_message)):
+            _, answer = MCP.start_job(self.job, 'fixture', lambda: result)
+            contents = body(answer)
+            self.assertFalse(answer['isError'])
+            self.assertEqual(contents['state'], 'done')
+            self.assertEqual({key: contents[key] for key in result}, result)
+            self.assertNotIn('reason', contents)
+            self.assertNotIn('result_file', contents)
+            self.assertNotIn(self.fixture_message, json.dumps(answer))
+            self.assertEqual(tool('seller_central_result', job_id=self.job), answer)
+            self.assertEqual(list(Path(runs).iterdir()), [])
+
+    def test_large_result_reports_file_write_error_without_a_file_reference(self):
+        self.addCleanup(MCP.JOBS.clear)
+        with tempfile.TemporaryDirectory() as runs, patch.object(MCP, 'RUNS', runs), patch.object(MCP, 'WAIT', 2), \
+             patch.object(MCP, 'INLINE_LIMIT', 1), \
+             patch.object(MCP.os, 'replace', side_effect=PermissionError(self.fixture_message)):
+            _, answer = MCP.start_job(self.job, 'fixture', lambda: {'success': True, 'rc': 0, 'data': ['fixture']})
+            self.assert_done_failure(answer, 'runs_file_failed')
+            self.assertIsNone(body(answer)['rc'])
+            self.assertEqual(tool('seller_central_result', job_id=self.job), answer)
+            self.assertEqual(list(Path(runs).iterdir()), [])
 
 
 class SkillsOverMcp(unittest.TestCase):

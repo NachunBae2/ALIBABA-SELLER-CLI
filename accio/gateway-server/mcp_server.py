@@ -268,22 +268,30 @@ def _run(job, operation, args):
                 "seconds": round(time.time() - (info.get("started") or time.time()), 1)}
     runs_file = os.path.join(RUNS, job + ".json")
     tmp = runs_file + ".tmp"
+    answer = None
     try:
         full = dict(out, **finished)
-        answer = full
         if len(out.get("stdout") or "") > INLINE_LIMIT or len(json.dumps(out.get("data"))) > INLINE_LIMIT:
             # The gateway cuts a tool result when it is large (a truncated string is invalid JSON).
             # Keep the whole answer in runs/<job>.json and answer with where it is.
             fields = ("state", "success", "rc", "reason", "stderr", "passed", "command", "seconds", "job_id")
             answer = {key: full[key] for key in fields if key in full}
             answer["result_file"] = runs_file
+        else:
+            answer = full
         # write the file before state=done: a poller that sees done reads a complete file (atomic replace)
         os.makedirs(RUNS, exist_ok=True)
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(full, fh, ensure_ascii=False)
         os.replace(tmp, runs_file)
     except Exception as exc:
-        full = answer = dict(job_failure(exc), **finished)
+        if isinstance(exc, OSError) and answer is not None:
+            if "result_file" in answer:
+                del answer["result_file"]
+                answer.update(success=False, rc=None, reason="runs_file_failed")
+                full = answer
+        else:
+            full = answer = dict(job_failure(exc), **finished)
         try:
             os.unlink(tmp)
         except OSError:
