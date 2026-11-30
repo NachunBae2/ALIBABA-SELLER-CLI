@@ -18,6 +18,8 @@ const def = loadBundles();                       // 정본 (감독이 넣은 lib
 const SPECS = bundleSpecs(READ_COMMANDS, CATALOG.pages);   // 실행기가 쓰는 것과 같은 스펙(pages.json 허용 days)
 const fixture = JSON.parse(readFileSync(path.join(here, "fixtures", "bundles.json"), "utf8"));
 const account = { name: "fixture", loginId: "fixture_login" };
+// Keep the local folder stamp and the Pacific reporting dates deterministic in this test process.
+process.env.TZ = "America/Los_Angeles";
 const now = new Date(2026, 10, 18, 7, 16, 31);   // 2026-11-18 07:16:31 (로컬 시각)
 const names = (bundle) => def.bundles.find((b) => b.name === bundle).commands;
 

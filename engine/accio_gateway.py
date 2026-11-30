@@ -590,7 +590,7 @@ def custom_server_body(name, cli_copy, home=GW_HOME, node=None):
     and command as the argv array (a string command with args is not launched: /test answers
     `Failed to parse URL from :`)."""
     home = os.path.abspath(os.path.expanduser(home))
-    server_dir = os.path.join(home, "server")  # attach copies mcp_server.py + commands.json here
+    server_dir = os.path.join(home, "server")  # attach copies the server and its skill files here
     env = {"SELLER_CLI": cli_copy, "SELLER_GW_CONFIG": os.path.join(home, "config.json")}
     if node:
         env["SELLER_NODE"] = node
@@ -611,6 +611,10 @@ def attach(g, name="seller-gw", cli_copy=None, home=GW_HOME):
         worktree(repo, cli)
     for f in ("mcp_server.py", "commands.json"):
         shutil.copyfile(os.path.join(repo, "accio", "gateway-server", f), os.path.join(dest, f))
+    for skill_name in ("seller-onboarding", "seller-weekly-ads", "seller-weekly-report"):
+        skill_dir = os.path.join(dest, "skills", skill_name)
+        os.makedirs(skill_dir, exist_ok=True)
+        shutil.copyfile(os.path.join(repo, "skills", skill_name, "SKILL.md"), os.path.join(skill_dir, "SKILL.md"))
     with open(os.path.join(home, "config.json"), "w", encoding="utf-8") as fh:
         json.dump({"SELLER_CLI": os.path.join(cli, "bin", "alibaba-data.mjs")}, fh, ensure_ascii=False)
     body = custom_server_body(name, os.path.join(cli, "bin", "alibaba-data.mjs"), home)

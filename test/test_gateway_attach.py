@@ -2,7 +2,9 @@
 """alibaba-accio attach/detach: POST or PUT, what goes to the gateway, /test result, files it writes."""
 import json
 import os
+from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -42,10 +44,12 @@ class TestAttach(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="gw-attach-")
         self.home = os.path.join(self.tmp, "seller-gw")
-        # a stand-in "repo" with the two server files, so nothing touches the real checkout
+        # a stand-in repo with the packaged server and skills
         repo = os.path.join(self.tmp, "repo")
-        shutil.copytree(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "accio", "gateway-server"),
+        source = Path(__file__).resolve().parents[1]
+        shutil.copytree(source / "accio" / "gateway-server",
                         os.path.join(repo, "accio", "gateway-server"))
+        shutil.copytree(source / "skills", os.path.join(repo, "skills"))
         self.repo, self.cli = repo, os.path.join(self.tmp, "cli")
         self.p = [patch.object(ag, "HERE", os.path.join(repo, "engine")), patch.object(ag, "worktree", lambda r, c: "worktree")]
         for x in self.p:
@@ -75,6 +79,21 @@ class TestAttach(unittest.TestCase):
             self.assertEqual(json.load(fh)["SELLER_CLI"], os.path.join(self.cli, "bin", "alibaba-data.mjs"))
         self.assertTrue(os.path.exists(os.path.join(self.home, "server", "mcp_server.py")))
         self.assertTrue(os.path.exists(os.path.join(self.home, "server", "commands.json")))
+
+    def test_attached_server_serves_skills_even_with_a_custom_cli_copy(self):
+        g = FakeGateway()
+        ag.attach(g, "seller-gw", self.cli, home=self.home)
+        command = g.calls[0][1]["command"]
+        request = {"jsonrpc": "2.0", "id": 1, "method": "skills/list"}
+        proc = subprocess.run(command, input=json.dumps(request) + "\n", text=True,
+                              capture_output=True, check=True, timeout=10)
+        skills = json.loads(proc.stdout)["result"]["skills"]
+        names = {item["frontmatter"]["name"] for item in skills}
+        self.assertEqual(names, {"seller-onboarding", "seller-weekly-ads", "seller-weekly-report"})
+        for name in names:
+            source = Path(self.repo) / "skills" / name / "SKILL.md"
+            attached = Path(self.home) / "server" / "skills" / name / "SKILL.md"
+            self.assertEqual(attached.read_bytes(), source.read_bytes())
 
     def test_already_listed_puts_instead_of_posting(self):
         g = FakeGateway(listed=[{"name": "seller-gw"}, {"name": "someone-else"}])

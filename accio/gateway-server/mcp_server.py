@@ -15,10 +15,14 @@ Layout next to this file (alibaba-accio attach writes it under ~/.aliops-ops/sel
 
 Tools: seller_central_read{command,account,start,end} -> result, or {state:"running",job_id} when it
 does not finish within WAIT seconds; seller_central_result{job_id} -> result (still running: wait again).
+Read-only task tools and their bundled skills cover onboarding, weekly ads and weekly reporting.
 The CLI runs with --transport api, so a gateway call never loops back into the gateway.
 """
+from datetime import date
+from hashlib import sha256
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -35,6 +39,17 @@ ACCOUNT = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 JOB_ID = re.compile(r"^[0-9a-f]{12}$")
 RUNS = os.path.join(HERE, "runs")
+SKILLS_EXTENSION = "io.modelcontextprotocol/skills"
+SKILL_URIS = {
+    f"skill://{name}/SKILL.md": name
+    for name in ("seller-onboarding", "seller-weekly-ads", "seller-weekly-report")
+}
+ONBOARDING_URI = "skill://seller-onboarding/SKILL.md"
+WEEKLY_REPORT_SOURCES = (
+    ("ads report", "account_day"),
+    ("store summary", "store_summary"),
+    ("inquiries stats", "inquiry_stats"),
+)
 
 TOOLS = [{
   "name": "seller_central_read",
@@ -60,6 +75,24 @@ TOOLS.insert(1, {"name": "seller_cli", "description": "모든 Seller CLI 명령�
    "required": ["program", "command", "account"], "additionalProperties": False}})
 TOOLS.insert(2, {"name": "seller_ads_locked", "description": "광고 쓰기/캠페인 생성 명령. 오너 지시로 모두 잠겨 있으며 항상 exit 69 동등 오류를 반환.",
  "inputSchema": {"type": "object", "properties": {"command": {"type": "string"}, "args": {"type": "array", "items": {"type": "string"}}, "account": {"type": "string"}, "confirm": {"type": "boolean"}}, "required": ["command", "account", "confirm"], "additionalProperties": False}})
+
+TASK_TOOLS = {
+    "seller_onboarding_status": (
+        "인증·인허가 서류의 등록 및 심사 상태 목록을 조회합니다.", ("account",)),
+    "seller_onboarding_guidance": (
+        "운영자에게 안내할 인증·인허가 서류 등록 및 심사 확인 절차를 반환합니다.", ()),
+    "seller_weekly_ads": (
+        "지정한 연속 7일의 광고 실적표를 조회합니다. 기간은 미국 태평양 날짜입니다.", ("account", "start", "end")),
+    "seller_weekly_report": (
+        "지정한 연속 7일의 광고·상점·문의 리포트 원천표와 조회 상태를 반환합니다.", ("account", "start", "end")),
+}
+TOOLS.extend({
+    "name": name,
+    "description": description + (" state=running이면 seller_central_result로 이어 받으세요." if fields else ""),
+    "inputSchema": {"type": "object", "properties": {field: {"type": "string"} for field in fields},
+                    "required": list(fields), "additionalProperties": False},
+    "annotations": {"readOnlyHint": True},
+} for name, (description, fields) in TASK_TOOLS.items())
 
 INQUIRY_WRITES = frozenset(("reply", "send-card", "send-file", "send-product", "mark-read", "mark-unread", "template send", "tag add", "tag remove"))
 
@@ -130,12 +163,20 @@ def result(value, error=False):
     return {"content": [{"type": "text", "text": json.dumps(value, ensure_ascii=False)}], "isError": error}
 
 
-def started(job, argv, command):
-    """-> (job, answer). Registers the job and runs the CLI on a thread; wait() gives the answer or running."""
+def start_job(job, command, operation, *args):
     with JOBS_LOCK:
-        JOBS[job] = {"state": "running", "started": time.time(), "command": command, "argv": argv}
-    threading.Thread(target=_run, args=(job, argv), daemon=True).start()
+        JOBS[job] = {"state": "running", "started": time.time(), "command": command}
+    threading.Thread(target=_run, args=(job, operation, args), daemon=True).start()
     return job, wait(job)
+
+
+def started(job, argv, command):
+    """-> (job, answer). Runs one CLI command; wait() gives the answer or running."""
+    return start_job(job, command, execute_cli, argv)
+
+
+def read_argv(node, cli, command, account):
+    return [node, cli, *command.split(), "--account", account, "--transport", "api"]
 
 
 def read(args):
@@ -148,7 +189,7 @@ def read(args):
     node, cli = cli_argv()
     if not cli or not os.path.isfile(cli):
         return result({"success": False, "reason": "cli_missing", "detail": "alibaba-accio attach"}, True)
-    argv = [node, cli, *command.split(" "), "--account", account, "--transport", "api"]
+    argv = read_argv(node, cli, command, account)
     fmt = str(args.get("format") or "json")  # the CLI's own output contract: json / csv / table
     if fmt not in ("json", "csv", "table"):
         return result({"success": False, "reason": "bad_format", "field": "format"}, True)
@@ -188,7 +229,7 @@ def _count(data):
     return "none", 0
 
 
-def _run(job, argv):
+def execute_cli(argv):
     try:
         proc = subprocess.run(argv, capture_output=True, text=True, timeout=1800, cwd=os.path.dirname(os.path.dirname(argv[1])))
         try:
@@ -204,6 +245,11 @@ def _run(job, argv):
         out = {"success": False, "rc": None, "reason": "timeout_1800s", "data": None}
     except OSError as e:
         out = {"success": False, "rc": None, "reason": type(e).__name__, "data": None}
+    return out
+
+
+def _run(job, operation, args):
+    out = operation(*args)
     with JOBS_LOCK:
         info = dict(JOBS.get(job) or {})
     full = dict(out, state="done", job_id=job, command=info.get("command"),
@@ -213,7 +259,8 @@ def _run(job, argv):
     if len(out.get("stdout") or "") > INLINE_LIMIT or len(json.dumps(out.get("data"))) > INLINE_LIMIT:
         # The gateway cuts a tool result when it is large (a truncated string is invalid JSON).
         # Keep the whole answer in runs/<job>.json and answer with where it is.
-        answer = {k: full[k] for k in ("state", "success", "rc", "stderr", "passed", "command", "seconds", "job_id")}
+        fields = ("state", "success", "rc", "stderr", "passed", "command", "seconds", "job_id")
+        answer = {key: full[key] for key in fields if key in full}
         answer["result_file"] = runs_file
     # write the file before state=done: a poller that sees done reads a complete file (atomic replace)
     try:
@@ -251,20 +298,118 @@ def wait(job):
                    "next": "seller_central_result 에 같은 job_id"})
 
 
+def weekly_report(node, cli, account, start, end):
+    sections = {}
+    for command, table in WEEKLY_REPORT_SOURCES:
+        argv = read_argv(node, cli, command, account) + ["--json", "--start", start, "--end", end]
+        output = execute_cli(argv)
+        data = output["data"]
+        rows = data.get(table) if isinstance(data, dict) else None
+        reason = None
+        if not output["success"]:
+            reason = output.get("reason", "read_failed")
+        elif not isinstance(rows, list):
+            reason = "missing_table"
+        elif "아직 집계 전" in output["stderr"]:
+            reason = "period_clipped"
+        sections[table] = {"source": command, "success": reason is None, "rc": output["rc"],
+                           "rows": rows if reason is None else None}
+        if reason:
+            sections[table]["reason"] = reason
+    success = all(section["success"] for section in sections.values())
+    return {"success": success, "rc": 0 if success else 1,
+            "data": {"requested_period": {"start": start, "end": end}, "sections": sections}}
+
+
+def task_tool(name, args):
+    _, fields = TASK_TOOLS[name]
+    if not isinstance(args, dict) or set(args) != set(fields) or any(not isinstance(args[f], str) for f in fields):
+        return result({"success": False, "reason": "bad_arguments"}, True)
+    if name == "seller_onboarding_guidance":
+        _, _, guidance = skill_document(ONBOARDING_URI)
+        return result({"success": True, "skill_uri": ONBOARDING_URI, "guidance": guidance.strip()})
+    account = args["account"]
+    if not ACCOUNT.fullmatch(account) or any(blocked in account for blocked in BLOCKED_ACCOUNTS):
+        return result({"success": False, "reason": "account_refused"}, True)
+    if name == "seller_onboarding_status":
+        return read({"command": "certifications list", "account": account})
+    start, end = args["start"], args["end"]
+    try:
+        is_week = DATE.fullmatch(start) and DATE.fullmatch(end) and (date.fromisoformat(end) - date.fromisoformat(start)).days == 6
+    except ValueError:
+        is_week = False
+    if not is_week:
+        return result({"success": False, "reason": "seven_day_range_required"}, True)
+    if name == "seller_weekly_ads":
+        return read({"command": "ads report", **args})
+    if any(command not in read_commands() for command, _ in WEEKLY_REPORT_SOURCES):
+        return result({"success": False, "reason": "not_a_read_command"}, True)
+    node, cli = cli_argv()
+    if not cli or not os.path.isfile(cli):
+        return result({"success": False, "reason": "cli_missing", "detail": "alibaba-accio attach"}, True)
+    return start_job(uuid.uuid4().hex[:12], name, weekly_report, node, cli, account, start, end)[1]
+
+
+class InvalidParams(ValueError):
+    pass
+
+
+def skill_document(uri):
+    if not isinstance(uri, str) or uri not in SKILL_URIS:
+        raise InvalidParams("Unknown skill resource URI")
+    name = SKILL_URIS[uri]
+    attached = Path(HERE) / "skills"
+    root = attached if attached.is_dir() else Path(HERE).parent.parent / "skills"
+    raw = (root / name / "SKILL.md").read_bytes()
+    text = raw.decode("utf-8")
+    opening, frontmatter, body = text.replace("\r\n", "\n").split("---\n", 2)
+    # These bundled documents use one JSON-quoted YAML string per field.
+    metadata = {key: json.loads(value) for key, value in
+                (line.split(": ", 1) for line in frontmatter.splitlines())}
+    if opening or set(metadata) != {"name", "description"} or metadata["name"] != name:
+        raise ValueError("Invalid packaged skill frontmatter")
+    entry = {"uri": uri, "frontmatter": metadata,
+             "resources": [{"uri": uri, "digest": "sha256:" + sha256(raw).hexdigest(), "size": len(raw)}]}
+    return entry, text, body
+
+
+def skill_dispatch(method, params):
+    if not isinstance(params, dict):
+        raise InvalidParams("Expected an object")
+    if method in ("skills/list", "resources/list"):
+        if "cursor" in params:
+            raise InvalidParams("Unknown cursor")
+        if method == "skills/list":
+            return {"skills": [skill_document(uri)[0] for uri in SKILL_URIS]}
+        return {"resources": [{"uri": uri, "name": name, "mimeType": "text/markdown"}
+                              for uri, name in SKILL_URIS.items()]}
+    uri = params.get("uri")
+    entry, text, _ = skill_document(uri)
+    if method == "skills/get":
+        return {"skill": entry}
+    return {"contents": [{"uri": uri, "mimeType": "text/markdown", "text": text}]}
+
+
 def dispatch(req):
     method = req.get("method")
     if method == "initialize":
         version = (req.get("params") or {}).get("protocolVersion")
         return {"protocolVersion": version if version in ("2024-11-05", "2025-03-26", "2025-06-18") else "2024-11-05",
-                "capabilities": {"tools": {}}, "serverInfo": {"name": "seller-central-screen-api", "version": "0.2.0"}}
+                "capabilities": {"tools": {}, "resources": {}, "extensions": {SKILLS_EXTENSION: {}}},
+                "serverInfo": {"name": "seller-central-screen-api", "version": "0.2.0"}}
     if method == "ping":
         return {}
     if method == "tools/list":
         return {"tools": TOOLS}
+    if method in ("skills/list", "skills/get", "resources/list", "resources/read"):
+        return skill_dispatch(method, req.get("params", {}))
     if method == "tools/call":
         params = req.get("params") or {}
-        args = params.get("arguments") or {}
+        args = params.get("arguments", {})
         name = params.get("name")
+        if isinstance(name, str) and name in TASK_TOOLS:
+            return task_tool(name, args)
+        args = args or {}
         if name == "seller_ads_locked":
             return result({"success": False, "rc": 69, "reason": "ads_write_locked", "command": args.get("command")}, True)
         if name == "seller_cli":
@@ -293,11 +438,13 @@ def main():
             continue  # notifications (notifications/initialized) have no answer
         try:
             out = {"jsonrpc": "2.0", "id": req["id"], "result": dispatch(req)}
+        except InvalidParams as e:
+            out = {"jsonrpc": "2.0", "id": req["id"], "error": {"code": -32602, "message": str(e)}}
         except KeyError:
             out = {"jsonrpc": "2.0", "id": req["id"], "error": {"code": -32601, "message": "Method not found"}}
         except Exception as e:  # noqa: BLE001 — one bad call must not end the server
             out = {"jsonrpc": "2.0", "id": req["id"], "result": result({"success": False, "reason": type(e).__name__}, True)}
-        print(json.dumps(out, ensure_ascii=False), flush=True)
+        print(json.dumps(out), flush=True)
 
 
 if __name__ == "__main__":
