@@ -496,9 +496,10 @@ alibaba-manage restore <백업파일> | backups
 
 | auth_reason | 기존 종료 코드 | 원인 | 운영자 조치 |
 |---|---:|---|---|
-| `account_not_configured` | 3 | `accounts.json`에 계정 키 없음 | 계정 키 등록 |
-| `credential_ref_missing` | 3 | 키체인 서비스/계정 참조 없음 | 두 참조 필드 설정 |
-| `saved_credential_absent` | 3 | 참조한 키체인 항목 없음 | OS 키체인에 자격 등록 |
+| `account_not_configured` | 3 | `accounts.json`에 계정 키 없음(빈 계정 목록 포함) | 계정 키 등록 |
+| `account_config_unreadable` | 3 | 설정 읽기/JSON 파싱 실패 또는 계정 값이 객체가 아님 | 파일 권한과 JSON/계정 객체 형식 확인 |
+| `credential_ref_missing` | auth check: 3 / login: 1 | 키체인 서비스/계정 참조 없음 | 두 참조 필드 설정 |
+| `saved_credential_absent` | auth check: 3 / login: 1 | 참조한 키체인 항목 없음 | OS 키체인에 자격 등록 |
 | `credential_store_locked` | 69 | 키체인 잠김 또는 시간 초과 | 키체인 잠금 해제 후 재시도 |
 | `credential_source_unsupported` | 3 | 지원하지 않는 원천(`chun-erp`, `vault` 등) | `keychain` 또는 `browser_session` 사용. 춘 ERP는 오너 전용 IPC만 사용 |
 | `login_selector_unsupported` | 3 | 공식 저장 로그인 선택 UI가 필요하지만 CLI transport가 호출할 수 없음 | keychain 참조 등록 또는 브라우저에서 로그인 후 `login --browser` |

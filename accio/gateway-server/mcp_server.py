@@ -37,6 +37,21 @@ DEFAULT_ACCOUNT = "thedozers"
 BLOCKED_ACCOUNTS = ("wonnischoice", "linea")
 ACCOUNT = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+AUTH_REASON_NEXT = {
+    "account_not_configured": "accounts.json에 계정 키를 등록",
+    "account_config_unreadable": "accounts.json의 읽기 권한과 JSON/계정 객체 형식을 확인",
+    "credential_ref_missing": "keychainService와 keychainAccount를 설정",
+    "saved_credential_absent": "OS 키체인에 계정 자격 증명을 저장",
+    "credential_store_locked": "키체인 잠금을 해제하고 다시 실행",
+    "credential_source_unsupported": "keychain 또는 browser_session 원천으로 계정을 다시 설정",
+    "login_selector_unsupported": "이 CLI는 저장 로그인 선택기를 호출할 수 없음 — keychain 참조 등록 또는 브라우저에서 셀러센터 로그인 후 login --browser",
+    "no_browser_session": "지원 브라우저에서 셀러센터에 로그인한 뒤 세션을 저장",
+    "multiple_sessions": "--profile로 사용할 로그인 프로필 하나를 선택",
+    "wrong_account": "설정 loginId와 같은 셀러로 다시 로그인",
+    "session_expired": "캡차일 수도 있음 — 브라우저에서 셀러센터를 열어 확인한 뒤 재로그인하고 쿠키를 다시 저장",
+    "challenge_required": "브라우저에서 캡차·슬라이더·2단계 인증을 완료",
+    "unknown_auth": "stderr 상세를 보존해 지원팀에 전달",
+}
 JOB_ID = re.compile(r"^[0-9a-f]{12}$")
 RUNS = os.path.join(HERE, "runs")
 SKILLS_EXTENSION = "io.modelcontextprotocol/skills"
@@ -215,15 +230,18 @@ def _pattern(text):
     return "\\n".join(x.strip() for x in text.splitlines() if x.strip())[-1500:]
 
 
-def auth_failure(stderr):
+def auth_failure(stderr, rc=None):
     """Last valid auth contract line wins; unrelated JSON diagnostics are ignored."""
+    if not rc:
+        return {}
     for line in reversed((stderr or "").splitlines()):
         try:
             value = json.loads(line)
         except ValueError:
             continue
-        if isinstance(value, dict) and isinstance(value.get("auth_reason"), str):
-            return {key: value[key] for key in ("auth_reason", "next") if key in value}
+        reason = value.get("auth_reason") if isinstance(value, dict) else None
+        if reason in AUTH_REASON_NEXT:
+            return {"auth_reason": reason, "next": AUTH_REASON_NEXT[reason]}
     return {}
 
 
@@ -258,7 +276,7 @@ def execute_cli(argv, require_full_week=False):
         passed = {"mode": _count(data)[0], "rows": _count(data)[1], "stderr": _pattern(proc.stderr)}
         out = {"success": proc.returncode == 0, "rc": proc.returncode, "data": data,
                "stdout": proc.stdout, "stderr": proc.stderr[-20000:], "passed": passed}
-        out.update(auth_failure(proc.stderr))
+        out.update(auth_failure(proc.stderr, proc.returncode))
         if require_full_week and out["success"] and "아직 집계 전" in proc.stderr:
             out.update(success=False, reason="period_clipped")
     except subprocess.TimeoutExpired:

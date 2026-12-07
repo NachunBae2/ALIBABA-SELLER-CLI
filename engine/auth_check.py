@@ -11,6 +11,9 @@ import secret_store
 
 
 def inspect(name, acc, exists=os.path.isfile, get_secret=None):
+    if not isinstance(acc, dict):
+        return {"account": name, "credentialSource": "", "credential_ref": False,
+                "saved_item": False, **ar.record("account_config_unreadable", name)}
     get_secret = get_secret or secret_store.get_secret
     source = ar.credential_source(acc)
     refs = bool(acc.get("keychainService") and acc.get("keychainAccount"))
@@ -43,12 +46,22 @@ def main(argv=None):
     p.add_argument("--all", action="store_true")
     p.add_argument("--json", action="store_true")
     a = p.parse_args(argv)
+    config_reason = None
     try:
         with open(a.config, encoding="utf-8") as fh:
             accounts = json.load(fh)
+        if not isinstance(accounts, dict):
+            raise ValueError("accounts root is not an object")
     except (OSError, ValueError):
         accounts = {}
-    if not a.all and a.account not in accounts:
+        config_reason = "account_config_unreadable"
+    if config_reason:
+        rows = [{"account": a.account or "", "credentialSource": "", "credential_ref": False,
+                 "saved_item": False, **ar.record(config_reason, a.account)}]
+    elif not accounts:
+        rows = [{"account": a.account or "", "credentialSource": "", "credential_ref": False,
+                 "saved_item": False, **ar.record("account_not_configured", a.account)}]
+    elif not a.all and a.account not in accounts:
         row = {"account": a.account or "", "credentialSource": "", "credential_ref": False,
                "saved_item": False, **ar.record("account_not_configured", a.account)}
         rows = [row]
@@ -60,7 +73,8 @@ def main(argv=None):
         print("account\tcredentialSource\tref\tsaved\tauth_reason")
         for r in rows:
             print("%s\t%s\t%s\t%s\t%s" % (r["account"], r["credentialSource"], r["credential_ref"], r["saved_item"], r["auth_reason"] or "ok"))
-    return 0 if all(not r["auth_reason"] for r in rows) else max(ar.AUTH_REASONS[r["auth_reason"]]["exit"] for r in rows)
+    failures = [r["auth_reason"] for r in rows if r["auth_reason"]]
+    return 0 if not failures else max(ar.AUTH_REASONS[reason]["exit"] for reason in failures)
 
 
 if __name__ == "__main__":

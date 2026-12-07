@@ -23,8 +23,9 @@ SECRET_MARKERS = ("FAKE_SECRET_VALUE", "private@example.test", "FAKE_COOKIE_STRI
 # page status mapping: lines 538, 552, 554, 557, 560, 563, and 569.
 LEGACY_EXITS = {
     "account_not_configured": 3,
-    "credential_ref_missing": 3,
-    "saved_credential_absent": 3,
+    "account_config_unreadable": 3,
+    "credential_ref_missing": 1,
+    "saved_credential_absent": 1,
     "credential_store_locked": 69,
     "credential_source_unsupported": 3,
     "login_selector_unsupported": 3,
@@ -45,7 +46,11 @@ class AuthReasons(unittest.TestCase):
         defaults.update(patches)
         with contextlib.ExitStack() as stack:
             for name, value in defaults.items():
-                stack.enter_context(patch.object(raw.cookie_store, name.split(".", 1)[1], value) if name.startswith("cookie_store.") else patch.object(raw, name, value))
+                if "." in name:
+                    owner, attr = name.split(".", 1)
+                    stack.enter_context(patch.object(getattr(raw, owner), attr, value))
+                else:
+                    stack.enter_context(patch.object(raw, name, value))
             stack.enter_context(contextlib.redirect_stdout(stdout))
             stack.enter_context(contextlib.redirect_stderr(stderr))
             rc = raw.main(["--account", ACCOUNT, *argv])
@@ -64,22 +69,16 @@ class AuthReasons(unittest.TestCase):
         cases = []
         cases.append(("account_not_configured", self.invoke_raw([], load_account=Mock(side_effect=SystemExit("missing")))))
 
+        cases.append(("account_config_unreadable", self.invoke_raw([], load_account=Mock(side_effect=ValueError("bad json")))))
+
         for reason, acc, get_secret in (
             ("credential_ref_missing", {"credentialSource": "keychain"}, Mock()),
             ("saved_credential_absent", {"credentialSource": "keychain", "keychainService": "svc", "keychainAccount": "ref"}, Mock(return_value=None)),
             ("credential_store_locked", {"credentialSource": "keychain", "keychainService": "svc", "keychainAccount": "ref"}, Mock(side_effect=secret_store.KeychainTimeout("locked"))),
-            ("credential_source_unsupported", {"credentialSource": "unsupported:vault"}, Mock()),
+            ("credential_source_unsupported", {"credentialSource": "typo"}, Mock()),
         ):
-            out, err = io.StringIO(), io.StringIO()
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
-                    patch.object(auth_check.secret_store, "get_secret", get_secret):
-                with tempfile.TemporaryDirectory() as td:
-                    cfg = Path(td) / "accounts.json"
-                    cfg.write_text(json.dumps({ACCOUNT: acc}))
-                    rc = auth_check.main(["--config", str(cfg), "--account", ACCOUNT, "--json"])
-            row = json.loads(out.getvalue())
-            ar.emit(row["auth_reason"], row["account"], stream=err)
-            cases.append((reason, (rc, out.getvalue(), err.getvalue())))
+            cases.append((reason, self.invoke_raw(["--login"], account=acc,
+                                                   **{"secret_store.get_secret": get_secret})))
 
         selector = {"loginId": "synthetic-login", "credentialSource": "saved_login_selector"}
         cases.append(("login_selector_unsupported", self.invoke_raw(["--login"], account=selector,
@@ -100,6 +99,58 @@ class AuthReasons(unittest.TestCase):
                 if reason == "session_expired":
                     self.assertIn("캡차일 수도 있음", json.loads(result[2].splitlines()[-1])["next"])
 
+    def test_saved_cookie_unavailable_emits_no_browser_session(self):
+        self.assert_contract("no_browser_session", *self.status_failure("saved_cookie_unavailable"))
+
+    def test_cookie_reads_ignore_four_unusable_credential_sources(self):
+        accounts = (
+            {"keychainService": "browser-saved-login:chrome", "keychainAccount": "ref"},
+            {"keychainService": "chun-erp:owner", "keychainAccount": "ref"},
+            {"keychainService": "vault:item", "keychainAccount": "ref"},
+            {"credentialSource": "typographical-error"},
+        )
+        page = {"key": "synthetic", "url": "https://invalid.test"}
+        summary = {"key": "synthetic", "status": "ok", "records": 1, "replays": 0, "tables": 0, "metrics": {}}
+        for account in accounts:
+            account["loginId"] = "synthetic-login"
+            with self.subTest(account=account), tempfile.TemporaryDirectory() as td:
+                result = self.invoke_raw(["--out", td], account=account, load_pages=Mock(return_value=[page]),
+                    run_capture=Mock(return_value={"status": "ok", "records": [{"cookie": "synthetic"}]}),
+                    write_page=Mock(return_value=(summary, [])), scan=Mock(return_value=[]))
+                self.assertEqual(result[0], 0)
+                self.assertNotIn("auth_reason", result[1] + result[2])
+
+    def test_auth_check_config_failures_empty_and_invalid_account_continue(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = Path(td) / "accounts.json"
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = auth_check.main(["--config", str(cfg), "--all", "--json"])
+            self.assertEqual(rc, 3)
+            self.assertEqual(json.loads(out.getvalue())[0]["auth_reason"], "account_config_unreadable")
+            for content, reason in (("{", "account_config_unreadable"), ("{}", "account_not_configured")):
+                cfg.write_text(content)
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    rc = auth_check.main(["--config", str(cfg), "--all", "--json"])
+                self.assertEqual(rc, 3)
+                self.assertEqual(json.loads(out.getvalue())[0]["auth_reason"], reason)
+            cfg.write_text(json.dumps({"bad": [], "good": {"credentialSource": "keychain", "keychainService": "svc", "keychainAccount": "ref"}}))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), patch.object(auth_check.secret_store, "get_secret", return_value="synthetic"):
+                rc = auth_check.main(["--config", str(cfg), "--all", "--json"])
+            rows = json.loads(out.getvalue())
+            self.assertEqual(rc, 3)
+            self.assertEqual([r["account"] for r in rows], ["bad", "good"])
+            self.assertEqual(rows[0]["auth_reason"], "account_config_unreadable")
+            self.assertIsNone(rows[1]["auth_reason"])
+            cfg.write_text(json.dumps({"typo": {"credentialSource": "typo-source"}}))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = auth_check.main(["--config", str(cfg), "--all", "--json"])
+            self.assertEqual(rc, 3)
+            self.assertEqual(json.loads(out.getvalue())[0]["auth_reason"], "credential_source_unsupported")
+
     def status_failure(self, status):
         page = {"key": "synthetic", "url": "https://invalid.test"}
         summary = {"key": "synthetic", "status": status, "records": 1, "replays": 0, "tables": 0, "metrics": {}}
@@ -116,6 +167,13 @@ class AuthReasons(unittest.TestCase):
         self.assertEqual(rc, 0)
         capture.assert_called_once()
         self.assertNotIn("auth_reason", stdout + stderr)
+
+    def test_sign_in_keychain_timeout_is_store_locked(self):
+        account = {"loginId": "synthetic-login", "credentialSource": "keychain",
+                   "keychainService": "svc", "keychainAccount": "ref"}
+        result = self.invoke_raw(["--browser-login", "chrome", "--sign-in"], account=account,
+            **{"cookie_store.capture": Mock(side_effect=secret_store.KeychainTimeout("synthetic timeout"))})
+        self.assert_contract("credential_store_locked", *result)
 
     def test_saved_selector_and_legacy_reference_do_not_touch_keychain_or_network(self):
         for account in (

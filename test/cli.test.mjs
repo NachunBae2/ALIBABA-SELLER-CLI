@@ -13,11 +13,27 @@ import { latestReportDay } from "../lib/dates.mjs";
 
 const today = new Date(Date.UTC(2026, 10, 17));
 
-test("Node reads the shared twelve-code auth reason registry", () => {
+test("Node reads the shared thirteen-code auth reason registry", () => {
   const reasons = authReasons();
-  assert.equal(Object.keys(reasons).length, 12);
+  assert.equal(Object.keys(reasons).length, 13);
   assert.equal(reasons.login_selector_unsupported.exit, 3);
   assert.match(reasons.session_expired.next, /캡차/);
+});
+
+test("alibaba-data auth check entry point accepts --all and --account", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "seller-auth-check-"));
+  const config = path.join(dir, "accounts.json");
+  writeFileSync(config, JSON.stringify({ fixture: { credentialSource: "browser_session" } }));
+  const entry = fileURLToPath(new URL("../bin/alibaba-data.mjs", import.meta.url));
+  const env = { ...process.env, ALIBABA_SELLER_COOKIE_DIR: dir };
+  for (const args of [["--all"], ["--account", "fixture"]]) {
+    const result = spawnSync(process.execPath, [entry, "auth", "check", ...args, "--json", "--config", config], { encoding: "utf8", env });
+    assert.equal(result.status, 3, result.stderr);
+    const value = JSON.parse(result.stdout);
+    const row = Array.isArray(value) ? value[0] : value;
+    assert.equal(row.account, "fixture");
+    assert.equal(row.auth_reason, "no_browser_session");
+  }
 });
 
 test("start/end pass through unchanged", () => {

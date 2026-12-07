@@ -441,24 +441,33 @@ def main(argv=None):
         raise SystemExit("--account is required")
     try:
         acc = load_account(a.config, a.account)
-    except (OSError, ValueError, SystemExit) as exc:
+    except (OSError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        auth_reasons.emit("account_config_unreadable", a.account)
+        return EXIT_ACCOUNT
+    except SystemExit as exc:
         print(str(exc), file=sys.stderr)
         auth_reasons.emit("account_not_configured", a.account)
         return EXIT_ACCOUNT
-    source = auth_reasons.credential_source(acc)
-    if source == "saved_login_selector":
-        auth_reasons.emit("login_selector_unsupported", a.account)
-        return EXIT_ACCOUNT
-    unsupported = auth_reasons.unsupported(acc)
-    if unsupported:
-        auth_reasons.emit("credential_source_unsupported", a.account, unsupported)
-        return EXIT_ACCOUNT
+    # Cookie-backed reads and plain browser imports do not need credentials.
+    # Reject unusable credential sources only when this invocation will sign in.
+    if a.login or a.sign_in:
+        source = auth_reasons.credential_source(acc)
+        if source == "saved_login_selector":
+            auth_reasons.emit("login_selector_unsupported", a.account)
+            return EXIT_ACCOUNT
+        unsupported = auth_reasons.unsupported(acc)
+        if unsupported:
+            auth_reasons.emit("credential_source_unsupported", a.account, unsupported)
+            return EXIT_ACCOUNT
     if a.login:
         st = login(acc)
         print(json.dumps({"account": a.account, "login": st}, ensure_ascii=False))
         if st in ("signed_in", "already_signed_in"):
             return 0
-        reason = "credential_store_locked" if st.startswith("keychain_timeout") else "credential_ref_missing" if st == "no_keychain_config" else "unknown_auth"
+        reason = ("credential_store_locked" if st.startswith("keychain_timeout") else
+                  "credential_ref_missing" if st == "no_keychain_config" else
+                  "saved_credential_absent" if st == "keychain_item_missing" else "unknown_auth")
         auth_reasons.emit(reason, a.account)
         return 69 if reason == "credential_store_locked" else 1
     if a.browser_login:
@@ -466,6 +475,10 @@ def main(argv=None):
             if a.sign_in and a.browser_login == "aside":
                 raise secret_store.StoreError("--sign-in 은 --browser chrome|edge 에만")
             rec = cookie_store.capture(acc, a.browser_login, a.profile, a.via_cdp, udd=a.user_data_dir, signin=a.sign_in)
+        except secret_store.KeychainTimeout as e:
+            print("오류: %s" % e, file=sys.stderr)
+            auth_reasons.emit("credential_store_locked", a.account)
+            return e.code
         except secret_store.StoreError as e:
             print("오류: %s" % e, file=sys.stderr)
             auth_reasons.emit(getattr(e, "auth_reason", "unknown_auth"), a.account)
@@ -578,6 +591,9 @@ def main(argv=None):
         if st == "login_expired":
             code = EXIT_LOGIN
             break
+        if st == "saved_cookie_unavailable":
+            code = EXIT_LOGIN
+            break
         if st == "bot_blocked":
             code = EXIT_BLOCKED
             break
@@ -619,12 +635,14 @@ def main(argv=None):
             "wrong_account": "the browser is signed in to a different seller than loginId -> sign in as loginId, then rerun",
             "login_expired": "saved login cookies expired, still expired after one re-read from the source browser"
                              " -> sign in to Seller Central in that browser, then alibaba-data login --browser ...",
+            "saved_cookie_unavailable": "no saved login cookies -> alibaba-data login --browser ..., then rerun",
             "bot_blocked": "Alibaba answered with a bot check (slider/captcha) also in an off-screen window"
                            " -> rerun later, or renew login"}
     if code and st in stop:
         print(stop[st], file=sys.stderr)
         auth_reasons.emit({"session_expired": "session_expired", "session_expired_or_captcha": "session_expired",
                            "wrong_account": "wrong_account", "login_expired": "session_expired",
+                           "saved_cookie_unavailable": "no_browser_session",
                            "bot_blocked": "challenge_required"}.get(st, "unknown_auth"), a.account)
     return code
 

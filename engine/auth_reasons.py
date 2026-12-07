@@ -6,6 +6,7 @@ import os
 # AUTH_REASONS_JSON_BEGIN
 AUTH_REASONS = {
     "account_not_configured": {"exit": 3, "next": "accounts.json에 계정 키를 등록"},
+    "account_config_unreadable": {"exit": 3, "next": "accounts.json의 읽기 권한과 JSON/계정 객체 형식을 확인"},
     "credential_ref_missing": {"exit": 3, "next": "keychainService와 keychainAccount를 설정"},
     "saved_credential_absent": {"exit": 3, "next": "OS 키체인에 계정 자격 증명을 저장"},
     "credential_store_locked": {"exit": 69, "next": "키체인 잠금을 해제하고 다시 실행"},

@@ -31,7 +31,14 @@ class McpCoverage(unittest.TestCase):
             got = MCP.execute_cli(["node", str(PATH)])
         self.assertEqual(got["rc"], 3)
         self.assertEqual(got["auth_reason"], "no_browser_session")
-        self.assertEqual(got["next"], "브라우저 로그인")
+        self.assertEqual(got["next"], MCP.auth_failure(proc.stderr, 3)["next"])
+
+    def test_auth_contract_requires_failure_and_registered_reason(self):
+        registered = json.dumps({"auth_reason": "no_browser_session", "next": "untrusted"})
+        unknown = json.dumps({"auth_reason": "invented", "next": "untrusted"})
+        self.assertEqual(MCP.auth_failure(registered, 0), {})
+        self.assertEqual(MCP.auth_failure(unknown, 3), {})
+        self.assertNotEqual(MCP.auth_failure(registered, 3)["next"], "untrusted")
 
     def test_four_read_tools_preserve_auth_contract_and_redact_secrets(self):
         failure = {"success": False, "rc": 3, "auth_reason": "no_browser_session",
