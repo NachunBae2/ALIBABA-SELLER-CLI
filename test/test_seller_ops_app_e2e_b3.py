@@ -68,12 +68,14 @@ class BundleThreeEntryE2E(Acceptance):
                 _, case = self._both(address, f"/c/{company}/case/{case_id}", responses)
                 position = case["position"]
                 self.assertEqual(item["current_stage"], position["current_node"])
+                self.assertEqual(item["deal_stage"], position["deal_stage"])
                 self.assertEqual(item["next_action"], position["next_action"])
                 self.assertEqual(report["summary"]["flow_stages"].get(position["current_node"]), 1)
             summary = report["summary"]
             row = {
                 "stage": stage,
                 "node": None if item is None else item["current_stage"],
+                "deal_stage": None if item is None else item["deal_stage"],
                 "next_action": None if item is None else item["next_action"],
                 "new": summary["inquiries"],
                 "response": summary["response_rate"],
@@ -107,16 +109,30 @@ class BundleThreeEntryE2E(Acceptance):
         order = self.call("deal_order_create", company_id=company, case_id=case_id, items=[{"sku": "SYNTH-1681", "qty": 10, "unit_price": "12.50", "currency": "USD"}], shipping_fee={"status": "confirmed", "amount": "25.00", "currency": "USD"}, incoterm="DAP", valid_until="2026-02-01", idempotency_key="representative-order")
         quote = self.call("deal_quote_create", company_id=company, order_id=order["id"], valid_until="2026-02-01", idempotency_key="representative-quote")
         s4 = measure("S4", case_id)
+        self.assertEqual(measurements[-1]["deal_stage"], "quote_ready")
+        self.assertEqual(measurements[-1]["next_action"], "견적 확인/발송 대기")
+        self.assertEqual(s4["deal_stages"]["quote_ready"], 1)
         self.assertEqual((s4["quote_conversion_rate"]["numerator"], s4["quote_conversion_rate"]["denominator"]), (1, 1))
         self.assertEqual((s4["quote_to_confirmed_rate"]["numerator"], s4["quote_to_confirmed_rate"]["denominator"]), (0, 1))
         self.call("deal_order_confirm", company_id=company, order_id=order["id"], confirmed_at="2026-01-03T00:00:00Z", source="manual", idempotency_key="representative-confirm")
         s5 = measure("S5", case_id)
+        self.assertEqual(measurements[-1]["deal_stage"], "order_confirmed")
+        self.assertEqual(measurements[-1]["next_action"], "확정 주문 — 후속 연락 없음")
+        self.assertEqual(s5["deal_stages"]["order_confirmed"], 1)
         self.assertEqual((s5["quote_to_confirmed_rate"]["numerator"], s5["quote_to_confirmed_rate"]["denominator"]), (1, 1))
         self.assertEqual(s5["amounts"]["USD"]["confirmed_order_amount"], quote["final_total"]["amount"])
         report_html, _ = self._both(address, f"/c/{company}/report?start={start}&end={end}", responses)
         case_html, _ = self._both(address, f"/c/{company}/case/{case_id}", responses)
+        board_html, _ = self._both(address, f"/c/{company}/board", responses)
         self.assertGreaterEqual(report_html.count("1/1"), 3)
         self.assertIn(second_node, case_html)
+        self.assertIn("확정", board_html)
+        before = self.call("sales_case_position", company_id=company, case_id=case_id)
+        self.call("sales_run_event", company_id=company, event={"inquiry_id": "representative-inquiry", "cid": "representative-cid", "message_id": "representative-message-3", "sender": "buyer", "timestamp": "2026-01-06T00:00:00Z", "body": "Synthetic buyer acknowledgement"}, now_value="2026-01-10T00:00:00Z")
+        after = self.call("sales_case_position", company_id=company, case_id=case_id)
+        self.assertEqual(sum(step.get("kind") == "follow_up" for run in self.call("sales_run_list", company_id=company, case_id=case_id)["items"] for step in run["steps"]), 0)
+        self.assertEqual(after["path"], before["path"])
+        self.assertIsNone(after["waiting"])
         self._assert_synthetic_buyer_redacted(responses)
         self.assertEqual([row["stage"] for row in measurements], ["S0", "S1", "S2", "S3", "S4", "S5"])
 

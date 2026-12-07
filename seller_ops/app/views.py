@@ -84,7 +84,7 @@ def board(company, status=None, overdue=False):
     items = []
     for row in service.ops_board()["items"]:
         run = runs.get(row["case_id"], {})
-        state = "review" if run.get("state") == "needs_review" else "complete" if run.get("state") == "completed" else "waiting"
+        state = "confirmed" if row.get("deal_stage") == "order_confirmed" else "review" if run.get("state") == "needs_review" else "complete" if run.get("state") == "completed" else "waiting"
         due = row.get("due_at")
         is_overdue = False
         if due:
@@ -204,9 +204,9 @@ def html_page(kind, data):
         records = "".join(f'<tr><td>{e(x.get("channel"))}</td><td>{e(x["event_type"])}</td><td><a href="{e(x.get("case_link"))}">{e(x.get("case_id"))}</a></td><td>{e(x["status"])}</td><td>{e(x["attempts"])}</td><td>{e(x.get("error_code"))}</td><td>{e(x["created_at"])}</td></tr>' for x in data["records"])
         return _layout(company, "알림 채널", f'<h2>채널 목록</h2><table><tr><th>종류</th><th>이름</th><th>가린 target</th><th>secret_ref</th><th>마지막 연결 시험</th></tr>{channels_rows}</table><h2>최근 전송 기록</h2><table><tr><th>채널</th><th>이벤트</th><th>문의</th><th>상태</th><th>시도 수</th><th>오류 코드</th><th>시각</th></tr>{records}</table>')
     if kind == "board":
-        rows = "".join(f'<tr class="{"bad" if x["overdue"] else ""}"><td><a href="/c/{e(company)}/case/{e(x["case_id"])}">{e(x["case_id"])}</a></td><td>{e(x["status"])}</td><td>{e(x["current_stage"])}</td><td>{e((x.get("notification") or {}).get("status"))} ({e((x.get("notification") or {}).get("attempts"))})</td><td>{e(x["waiting_reason"])}</td><td>{e(x["next_action"])}</td><td>{e(x["assignee"])}</td><td>{e(x["due_at"])}</td><td>{e(x["last_message_at"])}</td></tr>' for x in data["items"])
+        rows = "".join(f'<tr class="{"bad" if x["overdue"] else ""}"><td><a href="/c/{e(company)}/case/{e(x["case_id"])}">{e(x["case_id"])}</a></td><td>{"확정" if x["status"] == "confirmed" else e(x["status"])}</td><td>{e(x["current_stage"])}</td><td>{e(x["deal_stage"])}</td><td>{e((x.get("notification") or {}).get("status"))} ({e((x.get("notification") or {}).get("attempts"))})</td><td>{e(x["waiting_reason"])}</td><td>{e(x["next_action"])}</td><td>{e(x["assignee"])}</td><td>{e(x["due_at"])}</td><td>{e(x["last_message_at"])}</td></tr>' for x in data["items"])
         filters = '<p>필터: <a href="?status=waiting">대기</a> · <a href="?status=review">검토 필요</a> · <a href="?status=complete">완료</a> · <a href="?overdue=1">기한 경과</a></p>'
-        return _layout(company, "운영 현황판", filters + f'<table><tr><th>문의</th><th>상태</th><th>현재 단계</th><th>알림</th><th>대기 이유</th><th>다음 행동</th><th>담당자</th><th>기한</th><th>마지막 메시지</th></tr>{rows}</table>')
+        return _layout(company, "운영 현황판", filters + f'<table><tr><th>문의</th><th>상태</th><th>현재 단계</th><th>거래 단계</th><th>알림</th><th>대기 이유</th><th>다음 행동</th><th>담당자</th><th>기한</th><th>마지막 메시지</th></tr>{rows}</table>')
     if kind == "case":
         position = data["position"]
         fields = "".join(f'<tr><td>{e(x["field"])}</td><td>{e(x["state"])}</td><td>{e(x["masked"])}</td></tr>' for x in data["fields"])
@@ -217,7 +217,7 @@ def html_page(kind, data):
         deliveries = "".join(f'<li>언어 {e(x["language"])} · 판본 {e(x["version"])} · {x["count"]}회</li>' for x in data["deliveries"])
         notifications = "".join(f'<li>{e(x["event_type"])} · {e(x["status"])} · 시도 {e(x["attempts"])} · {e(x.get("created_at"))}</li>' for x in data["notifications"])
         watch = data.get("watch") or {}
-        content = f'<p>현재 위치: {e(position.get("current_node"))}</p><p>지나온 경로: {e(" → ".join(position.get("path", [])))}</p><p>감지 출처: {e(watch.get("source"))} · {e(watch.get("detected_at"))}</p><h2>타임라인</h2><ul>{timeline}</ul><h2>필드</h2><table><tr><th>필드</th><th>present/missing</th><th>가린 값</th></tr>{fields}</table><h2>필드 정정 이력</h2><ul>{history}</ul><h2>주문 초안</h2><ul>{orders}</ul><h2>견적</h2><ul>{quotes}</ul><h2>문서 발송 기록</h2><ul>{deliveries}</ul><h2>알림 기록</h2><ul>{notifications}</ul>'
+        content = f'<p>현재 위치: {e(position.get("current_node"))}</p><p>거래 단계: {e(position.get("deal_stage"))}</p><p>다음 행동: {e(position.get("next_action"))}</p><p>지나온 경로: {e(" → ".join(position.get("path", [])))}</p><p>감지 출처: {e(watch.get("source"))} · {e(watch.get("detected_at"))}</p><h2>타임라인</h2><ul>{timeline}</ul><h2>필드</h2><table><tr><th>필드</th><th>present/missing</th><th>가린 값</th></tr>{fields}</table><h2>필드 정정 이력</h2><ul>{history}</ul><h2>주문 초안</h2><ul>{orders}</ul><h2>견적</h2><ul>{quotes}</ul><h2>문서 발송 기록</h2><ul>{deliveries}</ul><h2>알림 기록</h2><ul>{notifications}</ul>'
         return _layout(company, "문의 상세 " + data["case_id"], content)
     if kind == "ai":
         rows = "".join(f'<tr><td>{e(x["called_at"])}</td><td>{e(x["tool_name"])}</td><td>{e(x["area"])}</td><td>{e(x["access"])}</td><td>{"성공" if x["success"] else "오류 " + e(x["error_code"])}</td></tr>' for x in data["tool_calls"])
@@ -230,12 +230,13 @@ def html_page(kind, data):
     spend = "".join(f'<tr><td>{e(currency)}</td><td>{money(value)}</td><td>{"—" if ads["total_by_currency"] is None else money(ads["total_by_currency"].get(currency))}</td></tr>' for currency, value in sorted(ads["covered_total_by_currency"].items()))
     links = "".join(f'<tr><td>{e(x["from"])}→{e(x["to"])}</td><td>{x["numerator"]}{"/" + str(x["denominator"]) if x["denominator"] is not None else ""}</td><td>{e(x.get("reason"))}</td></tr>' for x in summary["data_links"])
     stages = "".join(f'<tr><td><a href="/c/{e(company)}/board?node={e(node)}">{e(node)}</a></td><td>{count}</td></tr>' for node, count in summary["flow_stages"].items())
+    deal_stages = "".join(f'<tr><td>{e(stage)}</td><td>{count}</td></tr>' for stage, count in summary["deal_stages"].items())
     definitions = "".join(f'<li><strong>{e(key)}</strong>: {e(value)}</li>' for key, value in summary["definitions"].items())
     form = f'<form method="get"><label>시작 <input type="date" name="start" value="{e(data["start"])}"></label> <label>종료 <input type="date" name="end" value="{e(data["end"])}"></label> <button>조회</button></form>'
     missing_reasons = ", ".join(f'{row.get("date")}: {row.get("reason")}' for row in ads["coverage"].get("missing_date_reasons", []))
     campaign_coverage = ads["coverage"].get("table_coverage", {}).get("campaign_day", {})
     coverage = f'<p>{"부분 집계" if ads["partial"] else "전체 집계"} · 빠진 날짜: {e(", ".join(ads["coverage"]["missing_dates"]) or "없음")} · 빠진 날짜 사유: {e(missing_reasons or "없음")} · 서버 제공 마지막 날짜: {e(ads["coverage"].get("server_available_until"))} · incomplete={e(ads["coverage"]["incomplete"])} · no_raw_rows={e(ads["coverage"]["no_raw_rows"])} · 캠페인 소진: {e(ads.get("campaign_total_by_currency")) if ads.get("campaign_total_by_currency") is not None else "—"} ({e(campaign_coverage.get("reason"))}) · 시간대 {e(ads["report_timezone"])}</p>'
-    return _layout(company, "성과 대시보드", form + cards + f'<h2>금액</h2><table><tr><th>통화</th><th>견적 소계</th><th>확정 주문 금액</th><th>미확정 건수</th></tr>{amounts}</table><h2>광고</h2>{coverage}<table><tr><th>통화</th><th>covered 합계</th><th>기간 합계</th></tr>{spend}</table><h2>데이터 연결</h2><table><tr><th>연결</th><th>실제 링크</th><th>귀속하지 않은 이유</th></tr>{links}</table><h2>단계별 건수</h2><table>{stages}</table><h2>정의</h2><ul>{definitions}</ul><p class="muted">출처 {e(summary["source"])} · 기간 {e(data["start"])}~{e(data["end"])} · 보고 시간대 {e(summary["report_timezone"])} · {e(summary.get("timezone_difference"))}</p>')
+    return _layout(company, "성과 대시보드", form + cards + f'<h2>금액</h2><table><tr><th>통화</th><th>견적 소계</th><th>확정 주문 금액</th><th>미확정 건수</th></tr>{amounts}</table><h2>광고</h2>{coverage}<table><tr><th>통화</th><th>covered 합계</th><th>기간 합계</th></tr>{spend}</table><h2>데이터 연결</h2><table><tr><th>연결</th><th>실제 링크</th><th>귀속하지 않은 이유</th></tr>{links}</table><h2>노드별 건수</h2><table>{stages}</table><h2>거래 단계별 건수</h2><table>{deal_stages}</table><h2>정의</h2><ul>{definitions}</ul><p class="muted">출처 {e(summary["source"])} · 기간 {e(data["start"])}~{e(data["end"])} · 보고 시간대 {e(summary["report_timezone"])} · {e(summary.get("timezone_difference"))}</p>')
 
 
 def money(value):

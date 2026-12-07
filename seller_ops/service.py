@@ -461,7 +461,32 @@ class SellerOps:
         order = self._get("order", order_id)
         quote = next((x for x in self.s.list("quote") if x.get("order_id") == order_id), None)
         payload = {"order_id": order_id, "case_id": order["case_id"], "quote_id": quote.get("id") if quote else None, "confirmed_at": confirmed_at, "source": source, "final_total": order.get("final_total", order.get("total")), "official": OFFICIAL_STATUS}
-        return self._idem("confirmed_order", idempotency_key, payload, lambda: dict(payload, id=uid("confirmed"), created_at=now()))
+        confirmed = self._idem("confirmed_order", idempotency_key, payload, lambda: dict(payload, id=uid("confirmed"), created_at=now()))
+        runs = self.run_list(order["case_id"])["items"]
+        if runs:
+            run = runs[-1]
+            run["state"] = "completed"
+            run["next_action"] = "확정 주문 — 후속 연락 없음"
+            run.pop("waiting_for", None)
+            run.pop("due_at", None)
+            self.s.put("run", run["id"], run)
+        return confirmed
+
+    def _deal_stage(self, case_id):
+        """Derive a case's transaction stage only from persisted deal records."""
+        if any(item.get("case_id") == case_id for item in self.s.list("confirmed_order")):
+            return "order_confirmed"
+        orders = [item for item in self.s.list("order") if item.get("case_id") == case_id]
+        order_ids = {item["id"] for item in orders}
+        quotes = [item for item in self.s.list("quote") if item.get("order_id") in order_ids]
+        if quotes:
+            return "quote_ready" if any(item.get("final_total") is not None for item in quotes) else "quote_draft"
+        return "order_draft" if orders else "none"
+
+    @staticmethod
+    def _deal_next_action(deal_stage, fallback):
+        labels = {"quote_draft": "견적 작성/확인 대기", "quote_ready": "견적 확인/발송 대기", "order_draft": "주문 초안 확인 대기", "order_confirmed": "확정 주문 — 후속 연락 없음"}
+        return labels.get(deal_stage, fallback)
 
     def flow_create(self, name, match=None, idempotency_key=None, **a):
         payload = {"name": name, "match": match or {}, "steps": []}
@@ -605,6 +630,8 @@ class SellerOps:
         ]
         if ingested["processed"] == 0:
             return {"processed": 0, "runs_created": 0, "deliveries": 0}
+        if self._deal_stage(case_id) == "order_confirmed":
+            return {"processed": 1, "runs_created": 0, "case_id": case_id, "deliveries": 0}
         if waiting:
             run = waiting[-1]
             flow = self._get("flow", run["flow_id"])
@@ -873,25 +900,28 @@ class SellerOps:
             runs = self.run_list(case["id"])["items"]
             run = runs[-1] if runs else {}
             waiting = run.get("waiting_for", {})
+            deal_stage = self._deal_stage(case["id"])
             shipping = {"street", "city", "postal_code", "country", "recipient", "phone"}
             waiting_fields = set(waiting.get("fields", []))
             reason = "배송지 답변 대기" if waiting_fields & shipping else ("필수 정보 답변 대기" if waiting_fields else None)
-            items.append({"case_id": case["id"], "current_stage": run.get("current_step_id", run.get("state", "new")), "waiting_reason": reason, "next_action": run.get("next_action") or waiting or None, "assignee": run.get("assignee"), "due_at": run.get("due_at"), "last_message_at": case.get("updated_at"), "fields": {key: {"state": "present", "masked": str(value)[:1] + "***"} for key, value in self.case_extract(case["id"])["fields_present"].items()}})
+            items.append({"case_id": case["id"], "current_stage": run.get("current_step_id", run.get("state", "new")), "deal_stage": deal_stage, "waiting_reason": reason, "next_action": self._deal_next_action(deal_stage, run.get("next_action") or waiting or None), "assignee": run.get("assignee"), "due_at": run.get("due_at"), "last_message_at": case.get("updated_at"), "fields": {key: {"state": "present", "masked": str(value)[:1] + "***"} for key, value in self.case_extract(case["id"])["fields_present"].items()}})
         return {"items": items}
 
     def case_position(self, case_id, **a):
         self._get("case", case_id)
         runs = self.run_list(case_id)["items"]
         if not runs:
-            return {"case_id": case_id, "current_node": None, "path": [], "waiting": None, "next_action": None}
+            return {"case_id": case_id, "current_node": None, "path": [], "waiting": None, "deal_stage": self._deal_stage(case_id), "next_action": None}
         run = runs[-1]
+        deal_stage = self._deal_stage(case_id)
         return {
             "case_id": case_id,
             "flow": self.flow_describe(run["flow_id"]),
             "current_node": run.get("current_step_id"),
             "path": [x["step_id"] for x in run.get("steps", [])],
             "waiting": run.get("waiting_for"),
-            "next_action": run.get("next_action") or run.get("waiting_for"),
+            "deal_stage": deal_stage,
+            "next_action": self._deal_next_action(deal_stage, run.get("next_action") or run.get("waiting_for")),
         }
 
     def channel_add(self, name, kind="mock", target=None, secret_ref=None, idempotency_key=None, **a):
@@ -1153,8 +1183,10 @@ class SellerOps:
             else:
                 amounts.setdefault("UNKNOWN", {"quote_subtotal": "0.00", "confirmed_order_amount": "0.00", "unconfirmed_count": 0})["unconfirmed_count"] += 1
         stages = {}
+        deal_stages = {stage: 0 for stage in ("none", "quote_draft", "quote_ready", "order_draft", "order_confirmed")}
         review = 0
         for case_id in case_ids:
+            deal_stages[self._deal_stage(case_id)] += 1
             runs = self.run_list(case_id)["items"]
             if runs:
                 node = runs[-1].get("current_step_id") or runs[-1].get("state", "new")
@@ -1166,7 +1198,7 @@ class SellerOps:
         duplicate_events = (self.s.get("metric", "duplicate_inquiries") or {}).get("events", [])
         linked = sum(bool(x.get("quote_id")) for x in confirmed)
         count = len(cases)
-        return {"company_id": self.company_id, "period": {"start": start, "end": end}, "reported_at": now(), "report_timezone": "UTC", "source": "seller_ops SQLite", "inquiries": count, "new_inquiries": {"count": count, "duplicates_excluded": sum(within(x.get("timestamp")) for x in duplicate_events)}, "responses": len(responded), "response_rate": self._rate(len(responded), count), "quotes": len(quote_cases), "quote_conversion_rate": self._rate(len(quote_cases), count), "orders": len(confirmed), "quote_to_confirmed_rate": self._rate(linked, len(quote_cases)), "amounts": amounts, "flow_stages": stages, "review_pending": review, "notification_status": notifications, "definitions": {"new_inquiry": "message_id 기준 중복과 같은 inquiry의 후속 메시지를 제외한 신규 문의", "first_response": "해당 문의에 바이어 대상 답장 또는 문서가 1회 이상 sent된 경우. 미리보기와 needsReview 초안은 제외", "quote_conversion": "견적이 있는 문의 / 신규 문의", "quote_to_confirmed": "quote_id로 실제 연결된 확정 주문 / 견적이 있는 문의"}}
+        return {"company_id": self.company_id, "period": {"start": start, "end": end}, "reported_at": now(), "report_timezone": "UTC", "source": "seller_ops SQLite", "inquiries": count, "new_inquiries": {"count": count, "duplicates_excluded": sum(within(x.get("timestamp")) for x in duplicate_events)}, "responses": len(responded), "response_rate": self._rate(len(responded), count), "quotes": len(quote_cases), "quote_conversion_rate": self._rate(len(quote_cases), count), "orders": len(confirmed), "quote_to_confirmed_rate": self._rate(linked, len(quote_cases)), "amounts": amounts, "flow_stages": stages, "deal_stages": deal_stages, "review_pending": review, "notification_status": notifications, "definitions": {"new_inquiry": "message_id 기준 중복과 같은 inquiry의 후속 메시지를 제외한 신규 문의", "first_response": "해당 문의에 바이어 대상 답장 또는 문서가 1회 이상 sent된 경우. 미리보기와 needsReview 초안은 제외", "quote_conversion": "견적이 있는 문의 / 신규 문의", "quote_to_confirmed": "quote_id로 실제 연결된 확정 주문 / 견적이 있는 문의"}}
 
     def report_dashboard(self, start, end, **a):
         summary = self.analytics_summary(start, end)
