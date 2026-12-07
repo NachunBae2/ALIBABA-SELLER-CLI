@@ -774,7 +774,27 @@ def cmd_ads_report(dump, a):
         total_rows = [row for row in tables["account_day"] if row.get("source_table") == chosen]
         basis = "single account_day source_table: " + chosen if chosen else "no_rows"
     account_totals = period_metrics(total_rows)
-    total_coverage = coverage["table_coverage"]["campaign_day" if using_campaign else "account_day"]
+    authority = "campaign_day" if using_campaign else "account_day"
+    requested = coverage["requested_dates"]
+    actual = sorted({row.get("date") for row in total_rows if row.get("date")})
+    missing = [day for day in requested if day not in actual]
+    total_coverage = {**coverage["table_coverage"].get(authority, {}),
+                      "rows": len(total_rows), "covered_dates": actual, "missing_dates": missing,
+                      "first_date": actual[0] if actual else None,
+                      "last_date": actual[-1] if actual else None,
+                      "missing_date_reasons": [{"date": day, "reason":
+                          ("after_server_range" if coverage.get("server_available_until") and
+                           day > coverage["server_available_until"] else
+                           "no_raw_rows" if coverage.get("server_available_until") else "unknown")}
+                          for day in missing]}
+    coverage["table_coverage"][authority] = total_coverage
+    coverage.update(covered_dates=actual, missing_dates=missing,
+                    missing_date_reasons=total_coverage["missing_date_reasons"])
+    if missing:
+        coverage.update(incomplete=True, reason="partial_period")
+    else:
+        coverage.pop("incomplete", None)
+        coverage.pop("reason", None)
     return {**tables, **coverage,
             "account_spend_basis": basis,
             "period_totals": account_totals,

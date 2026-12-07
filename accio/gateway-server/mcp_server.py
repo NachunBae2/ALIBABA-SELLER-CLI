@@ -38,6 +38,7 @@ BLOCKED_ACCOUNTS = ("wonnischoice", "linea")
 ACCOUNT = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 JOB_ID = re.compile(r"^[0-9a-f]{12}$")
+AUTH_REASON = re.compile(r"^[a-z][a-z0-9_]{2,40}$")
 RUNS = os.path.join(HERE, "runs")
 SKILLS_EXTENSION = "io.modelcontextprotocol/skills"
 SKILL_URIS = {
@@ -342,10 +343,13 @@ def weekly_report(node, cli, account, start, end):
                     notice = json.loads(line)
                 except (TypeError, ValueError):
                     continue
-                if isinstance(notice, dict) and notice.get("auth_reason"):
-                    auth_reason = notice["auth_reason"]
+                candidate = notice.get("auth_reason") if isinstance(notice, dict) else None
+                # TODO(#56): #56 병합 후 execute_cli output['auth_reason']의 등록표 검증으로 교체.
+                if isinstance(candidate, str) and AUTH_REASON.fullmatch(candidate):
+                    auth_reason = candidate
             range_incomplete = ("range tables short of totalRows" in stderr or
-                                '"rangeIncomplete": true' in stderr or "rangeIncomplete=true" in stderr)
+                                bool(re.search(r'"rangeIncomplete"\s*:\s*true|rangeIncomplete\s*=\s*true',
+                                               stderr)))
             reason = "auth_failed" if auth_reason else "incomplete" if range_incomplete else "incomplete_or_auth"
         elif not output["success"]:
             reason = output.get("reason", "read_failed")
@@ -441,7 +445,7 @@ def campaign_report(node, cli, account, start, end):
         for row in rows:
             if row.get("spend") is None:
                 cost_reason = str(row.get("cost_reason") or "")
-                if "없음" in cost_reason or cost_reason in ("missing_cost", "no_cost_field"):
+                if cost_reason in ("missing_cost", "no_cost_field"):
                     missing_cost += 1
                 else:
                     # A present currency does not make an unparseable amount usable.
@@ -453,7 +457,7 @@ def campaign_report(node, cli, account, start, end):
         by_currency = {code: sum(values) for code, values in sorted(currency_rows.items())}
         known = [code for code in by_currency if code]
         currency = known[0] if len(known) == 1 and not unknown else ""
-        spend = by_currency.get(currency) if currency else None
+        spend = by_currency.get(currency) if currency and not missing_cost else None
         return {**campaign, "campaign_day": rows,
                 "period_spend": spend, "period_spend_currency": currency,
                 "period_spend_by_currency": by_currency,
@@ -471,7 +475,8 @@ def campaign_report(node, cli, account, start, end):
     partial = bool(ads.get("missing_dates"))
     def safe_stderr(value):
         value = re.sub(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", "[email]", str(value or ""))
-        value = re.sub(r"(?:/Users/|/home/|/root/)[^\s:'\"]+", "[home]", value)
+        value = re.sub(r"(?:/Users/|/home/|/root/|[A-Za-z]:\\Users\\)[^\s:'\"]+", "[home]", value)
+        value = re.sub(r"(?i)\b(token|cookie|secret)\s*=\s*[^\s,;]+", r"\1=[redacted]", value)
         return value[-500:]
     failures = {command: {**{key: out.get(key) for key in ("success", "rc", "reason") if key in out},
                           **({"stderr": safe_stderr(out.get("stderr"))} if "stderr" in out else {})}

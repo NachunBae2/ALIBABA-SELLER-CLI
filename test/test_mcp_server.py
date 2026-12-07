@@ -289,8 +289,9 @@ class SellerTasks(unittest.TestCase):
             'success': False, 'rc': 124, 'reason': 'timeout', 'stderr': 'fixture timeout'})
 
     def test_rc3_reason_distinguishes_auth_range_and_unknown(self):
-        for stderr, expected in [('{"auth_reason":"cookie_expired"}', 'auth_failed'),
+        for stderr, expected in [('{"auth_reason":"session_expired"}', 'auth_failed'),
                                  ('range tables short of totalRows: 1', 'incomplete'),
+                                 ('{"rangeIncomplete" :  true}', 'incomplete'),
                                  ('--login 없이 재실행', 'incomplete_or_auth'),
                                  ('date range is fixture', 'incomplete_or_auth')]:
             failed = {'success': False, 'rc': 3, 'data': {'account_day': []}, 'stderr': stderr}
@@ -299,7 +300,35 @@ class SellerTasks(unittest.TestCase):
                 section = MCP.weekly_report('node', 'fixture', **self.week)['data']['sections']['account_day']
             self.assertEqual(section['reason'], expected)
             if expected == 'auth_failed':
-                self.assertEqual(section['auth_reason'], 'cookie_expired')
+                self.assertEqual(section['auth_reason'], 'session_expired')
+
+    def test_rc3_rejects_unstructured_auth_reasons_without_forwarding_them(self):
+        for value in (['session_expired'], {'reason': 'session_expired'}, 3, 'Bad Reason!'):
+            failed = {'success': False, 'rc': 3, 'data': {'account_day': []},
+                      'stderr': json.dumps({'auth_reason': value})}
+            ok = {'success': True, 'rc': 0, 'data': {}, 'stderr': ''}
+            with self.subTest(value=value), patch.object(MCP, 'execute_cli', side_effect=[failed, ok, ok]):
+                section = MCP.weekly_report('node', 'fixture', **self.week)['data']['sections']['account_day']
+            self.assertEqual(section['reason'], 'incomplete_or_auth')
+            self.assertNotIn('auth_reason', section)
+
+    def test_missing_cost_is_structured_and_stderr_secrets_are_redacted(self):
+        responses = [
+            {'success': False, 'rc': 3, 'reason': 'fixture', 'data': {'campaigns': []},
+             'stderr': r'C:\Users\alice\dump token=abc cookie = yummy secret=hush'},
+            {'success': True, 'rc': 0, 'data': {'campaign_day': [
+                {'campaign_id': 'c1', 'spend': 10, 'spend_currency': 'USD'},
+                {'campaign_id': 'c1', 'spend': None, 'cost_reason': 'missing_cost'}]}, 'stderr': ''},
+        ]
+        with patch.object(MCP, 'execute_cli', side_effect=responses):
+            out = MCP.campaign_report('node', 'fixture', 'fixture', '2026-01-01', '2026-01-07')
+        campaign = next(row for row in out['data']['campaigns'] if row['campaign_id'] == 'c1')
+        self.assertIsNone(campaign['period_spend'])
+        self.assertEqual(campaign['period_spend_missing_cost_rows'], 1)
+        stderr = out['data']['source_failures']['ads campaigns']['stderr']
+        self.assertNotIn('alice', stderr)
+        for secret in ('abc', 'yummy', 'hush'):
+            self.assertNotIn(secret, stderr)
 
 
 class JobFailures(unittest.TestCase):

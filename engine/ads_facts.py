@@ -111,7 +111,7 @@ def metrics(rows):
 
 
 def daily(dump, level, deduplicate_products=True):
-    out, campaign_days = [], set()
+    out, campaign_days = [], {}
     whole_days = {(str(r.get("productId") or ""), day(r.get("timeUs"))) for t, rs in dump.ad_tables.items() if t.endswith("whole_site_offline_product") for r in rs}
     table_items = dump.ad_tables.items()
     if level == "campaign":
@@ -138,11 +138,16 @@ def daily(dump, level, deduplicate_products=True):
             # The whole-site campaign table includes manual campaigns too.  If a
             # manual campaign table is also captured, campaign id + date overlap;
             # prefer whole-site (the table order above makes that deterministic) and count once.
-            campaign_day = (str(raw.get("campaignId") or ""), date)
-            if level == "campaign" and campaign_day in campaign_days:
+            campaign_id = str(raw.get("campaignId") or "")
+            campaign_day = (campaign_id, date)
+            # Collapse overlap between whole-site and manual sources, but retain
+            # separate requested-filter rows from the same source table. Empty
+            # IDs have no safe campaign identity and are never deduplicated.
+            if (level == "campaign" and campaign_id and campaign_day in campaign_days and
+                    campaign_days[campaign_day] != table):
                 continue
-            if level == "campaign":
-                campaign_days.add(campaign_day)
+            if level == "campaign" and campaign_id:
+                campaign_days.setdefault(campaign_day, table)
             candidates = [k for k in ("cost", "costStr") if raw.get(k) not in (None, "")]
             cost_key = next((k for k in candidates if money(raw.get(k))[0] is not None),
                             candidates[0] if candidates else "")
@@ -153,7 +158,7 @@ def daily(dump, level, deduplicate_products=True):
             fact = {"date": date, "level": level, "source_table": table,
                     "source_query": raw.get("_query_tag", ""),
                     "source_filters": raw.get("_query_filters", ""),
-                    "campaign_id": str(raw.get("campaignId") or ""),
+                    "campaign_id": campaign_id,
                     "product_id": str(raw.get("productId") or ""), "keyword": raw.get("keyword", ""),
                     "spend": spend, "spend_currency": spend_currency, "cost_field": cost_key,
                     "impressions": number(raw.get("impsCnt")), "clicks": number(raw.get("clickCnt")),
@@ -167,7 +172,7 @@ def daily(dump, level, deduplicate_products=True):
                     "operations_reason": "해당 일자 운영 상태 raw 없음; 현재 설정을 과거에 적용하지 않음",
                     "cost_reason": ("currency_unparsed: cost/costStr" if cost_key and spend is None else
                                     "non_usd_currency" if cost_key and spend_currency != "USD" else
-                                    "" if cost_key else "일별 raw에 cost/costStr 없음"),
+                                    "" if cost_key else "missing_cost"),
                     "raw": raw}
             # Only an explicit dated operational snapshot may populate the same date.
             operation = dump.operation_days.get((fact["campaign_id"], date)) if fact["campaign_id"] else None

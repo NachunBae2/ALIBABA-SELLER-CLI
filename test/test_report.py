@@ -373,18 +373,30 @@ class AdsPeriodCoverage(unittest.TestCase):
             "component_ggs_whole_site_offline_campaign", campaigns)]},
             start="2026-11-30", end="2026-12-06")
         out = run("ads-report", [dump], start="2026-11-30", end="2026-12-06")
-        self.assertEqual(out["missing_dates"], [])
+        self.assertEqual(out["missing_dates"], days[5:])
         self.assertEqual(out["period_total_basis"], "covered_dates_only")
         self.assertEqual(out["table_coverage"]["campaign_day"]["missing_dates"], days[5:])
 
+    def test_fallback_account_source_coverage_uses_only_the_selected_rows(self):
+        days = ["2026-11-30"] + ["2026-12-%02d" % day for day in range(1, 7)]
+        selected = self.account_record(days[:5])
+        other = range_record("component_manual_offline_account", [
+            {"timeUs": m(day), "cost": m(9), "clickCnt": m(1)} for day in days[5:]])
+        dump = write_dump({"ads-report": [selected, other]}, start=days[0], end=days[-1])
+        out = run("ads-report", [dump], start=days[0], end=days[-1])
+        self.assertEqual(out["covered_dates"], days[:5])
+        self.assertEqual(out["missing_dates"], days[5:])
+        self.assertEqual(out["period_total_basis"], "covered_dates_only")
+        self.assertIsNone(out["seven_day_totals"])
+
     def test_report_out_does_not_write_metadata_csv_files(self):
         dump = write_dump({}, start="2026-11-30", end="2026-12-06")
-        destination = tempfile.mkdtemp()
-        with redirect_stdout(io.StringIO()):
-            report.main(["ads-report", "--from", dump, "--format", "table", "--out", destination])
-        self.assertFalse(os.path.exists(os.path.join(destination, "missing_dates.csv")))
-        self.assertFalse(os.path.exists(os.path.join(destination, "covered_dates.csv")))
-        self.assertTrue(os.path.exists(os.path.join(destination, "campaign_day.csv")))
+        with tempfile.TemporaryDirectory() as destination:
+            with redirect_stdout(io.StringIO()):
+                report.main(["ads-report", "--from", dump, "--format", "table", "--out", destination])
+            self.assertFalse(os.path.exists(os.path.join(destination, "missing_dates.csv")))
+            self.assertFalse(os.path.exists(os.path.join(destination, "covered_dates.csv")))
+            self.assertTrue(os.path.exists(os.path.join(destination, "campaign_day.csv")))
 
     def test_empty_campaign_table_does_not_assert_zero_spend(self):
         days = ["2026-11-30"] + ["2026-12-%02d" % day for day in range(1, 7)]
