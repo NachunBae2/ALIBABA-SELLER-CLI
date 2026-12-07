@@ -101,9 +101,9 @@ INQUIRY_WRITES = frozenset(("reply", "send-card", "send-file", "send-product", "
 SEND_FLAGS = frozenset(("--send", "--confirm-token", "--flow-token", "--key", "--yes", "--dry-run"))
 
 
-def has_send_flag(extra):
+def has_send_flag(tokens):
     """MCP never accepts caller-controlled send/approval switches, including --x=value."""
-    for value in extra:
+    for value in tokens:
         flag, sep, assigned = value.partition("=")
         if flag in SEND_FLAGS and (flag != "--dry-run" or sep and assigned.lower() == "false"):
             return True
@@ -153,16 +153,17 @@ def grouped_cli(args):
         return result({"success": False, "reason": "account_refused"}, True)
     if not command or not isinstance(extra, list) or not all(isinstance(x, str) for x in extra):
         return result({"success": False, "reason": "bad_command_or_args"}, True)
-    if program == "inquiry" and command in ("unblock", "inquiry unblock"):
+    tokens = [*command.split(), *extra]
+    if program == "inquiry" and (tokens[0] == "unblock" or tokens[:2] == ["inquiry", "unblock"]):
         return result({"success": False, "rc": 64, "reason": "inquiry_unblock_refused_via_mcp"}, True)
+    if has_send_flag(tokens):
+        return result({"success": False, "rc": 64, "reason": "send_flag_refused_via_mcp"}, True)
     if program == "ads" and command != "backups":
         return result({"success": False, "rc": 69, "reason": "ads_write_locked", "command": command}, True)
-    combined = " ".join([command, *extra]).strip()
-    inquiry_write = any(combined == x or combined.startswith(x + " ") for x in (*INQUIRY_WRITES, "flow", "flow run"))
+    inquiry_write = any(tokens[:len(prefix)] == prefix for prefix in
+                        (value.split() for value in (*INQUIRY_WRITES, "flow", "flow run")))
     is_write = (program == "manage" or program == "inquiry" and inquiry_write
-                or program == "data" and command == "auth refresh")
-    if is_write and has_send_flag(extra):
-        return result({"success": False, "rc": 64, "reason": "send_flag_refused_via_mcp"}, True)
+                or program == "data" and tokens[:2] == ["auth", "refresh"])
     if is_write and args.get("confirm") is not True:
         return result({"success": False, "rc": 64, "reason": "confirm_true_required"}, True)
     node, data_cli = cli_argv()

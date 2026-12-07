@@ -79,10 +79,13 @@ class McpCoverage(unittest.TestCase):
     def test_send_and_approval_flags_are_refused_before_any_cli_execution(self):
         cases = [
             ('inquiry', 'flow run', ['fixture-flow', '--send', '--confirm-token', 'token']),
+            ('inquiry', 'flow run --send', []),
+            ('inquiry', 'reply --confirm-token=token', []),
             ('inquiry', 'flow run', ['fixture-flow', '--send=true']),
             ('inquiry', 'reply', ['--confirm-token=token']),
             ('inquiry', 'reply', ['--dry-run=false']),
             ('manage', 'products hide', ['--yes']),
+            ('data', 'store summary --yes=true', []),
             ('manage', 'products hide', ['--flow-token=token']),
         ]
         with patch.object(MCP, 'started') as started:
@@ -95,12 +98,28 @@ class McpCoverage(unittest.TestCase):
 
     def test_inquiry_unblock_is_never_reachable_through_mcp(self):
         with patch.object(MCP, 'started') as started:
-            for command in ('unblock', 'inquiry unblock'):
+            for command in ('unblock', 'inquiry unblock', 'unblock --key fixture',
+                            'inquiry unblock --key fixture'):
                 answer = MCP.grouped_cli({'program': 'inquiry', 'command': command,
                                           'args': ['--reason', 'fixture'], 'account': 'fixture', 'confirm': True})
                 self.assertTrue(answer['isError'])
                 self.assertEqual(body(answer)['reason'], 'inquiry_unblock_refused_via_mcp')
             started.assert_not_called()
+
+    def test_command_tokens_determine_write_status_and_safe_read_still_executes(self):
+        with patch.object(MCP, 'cli_argv', return_value=('node', str(PATH))), \
+             patch.object(MCP.os.path, 'isfile', return_value=True), \
+             patch.object(MCP, 'started', return_value=('job', MCP.result({'ok': True}))) as started:
+            refused = MCP.grouped_cli({'program': 'inquiry', 'command': 'reply --text preview',
+                                       'account': 'fixture', 'confirm': False})
+            self.assertEqual(body(refused)['reason'], 'confirm_true_required')
+            read = MCP.grouped_cli({'program': 'data', 'command': 'store summary',
+                                    'account': 'fixture', 'confirm': False})
+            self.assertFalse(read['isError'])
+            dry_run = MCP.grouped_cli({'program': 'inquiry', 'command': 'reply --dry-run',
+                                       'account': 'fixture', 'confirm': True})
+            self.assertFalse(dry_run['isError'])
+            self.assertEqual(started.call_count, 2)
 
     def test_ads_group_is_locked_before_cli_lookup(self):
         answer = MCP.grouped_cli({'program': 'ads', 'command': 'campaign create',
