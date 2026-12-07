@@ -54,26 +54,7 @@ def parse_sse(text, module):
     return {'code': events[0]['code'], 'message': events[0].get('message'), 'data': payload}
 
 
-def _safe_field_value(value):
-    """Retain simple values, but describe containers without retaining their leaves."""
-    if value is None or isinstance(value, (str, int, float, bool)):
-        return value
-    if isinstance(value, list) and all(isinstance(item, (str, int, float)) and not isinstance(item, bool)
-                                       for item in value):
-        return value
-    if isinstance(value, dict):
-        if (set(value) == {'type', 'keys'} and value.get('type') in ('object', 'list')
-                and isinstance(value.get('keys'), list)
-                and all(isinstance(key, str) for key in value['keys'])):
-            return {'type': value['type'], 'keys': sorted(value['keys'])}
-        return {'type': 'object', 'keys': sorted(str(key) for key in value)}
-    if isinstance(value, list):
-        keys = {str(key) for item in value if isinstance(item, dict) for key in item}
-        return {'type': 'list', 'keys': sorted(keys)}
-    return None
-
-
-def project(value, page, observe_unknown_fields=False):
+def project(value, page):
     """Keep only scalar leaves; an unexpected nested object never bypasses the allowlist."""
     from http_collect import get_path, set_path
     contract, job = page['menuRead'], page['requests'][0]
@@ -89,23 +70,13 @@ def project(value, page, observe_unknown_fields=False):
         item = {}
         for field in contract['fields']:
             val = get_path(row, field)
+            if val is not None and not isinstance(val, (str, int, float, bool)):
+                continue
             # Preserve presence/null separately from missing fields.
             parent, _, leaf = field.rpartition('.')
             obj = get_path(row, parent) if parent else row
             if isinstance(obj, dict) and leaf in obj:
-                safe_value = _safe_field_value(val)
-                if page['key'] == 'certifications-list' and field == 'verifyErrorMsg':
-                    safe_value = scrub(safe_value)
-                set_path(item, field, safe_value)
-        if page['key'] == 'certifications-list':
-            # Preserve only unexpected key names, never their values.
-            prior = row.get('unknown_fields') if isinstance(row.get('unknown_fields'), list) else []
-            discovered = (set(row) - set(contract['fields']) - set(contract.get('ignoredFields', []))
-                          - {'unknown_fields', 'unknown_fields_observed'})
-            observed = observe_unknown_fields or row.get('unknown_fields_observed') is True or 'unknown_fields' in row
-            item['unknown_fields'] = (sorted(discovered | {name for name in prior if isinstance(name, str)})
-                                      if observed else None)
-            item['unknown_fields_observed'] = observed
+                set_path(item, field, val)
         clean.append(item)
     set_path(safe, contract['path'], clean)
     if job.get('totalPath'):
@@ -165,9 +136,6 @@ def report_menu(dump, args, page):
             continue
         seen.add(signature)
         for item in get_path(value, page['menuRead']['path']):
-            if page['key'] == 'certifications-list':
-                rows.append(certification_row(item, page['menuRead']['fields']))
-                continue
             row, reasons = {}, {}
             for field in page['menuRead']['fields']:
                 val = get_path(item, field)
@@ -189,19 +157,3 @@ def report_menu(dump, args, page):
         for error in errors:
             print('API 오류: ' + compact(scrub(error)), file=sys.stderr)
     return tables
-
-
-def certification_row(item, fields):
-    """Describe an Auth Center row without assigning undocumented semantics."""
-    row = {('available_date' if field == 'availableDate' else field):
-           (scrub(item.get(field)) if field == 'verifyErrorMsg' else item.get(field))
-           for field in fields}
-    row['missing_fields'] = [field for field in fields if field not in item]
-    observed = item.get('unknown_fields_observed') is True
-    row['unknown_fields'] = sorted(set(item.get('unknown_fields') or [])) if observed else None
-    row['unknown_fields_observed'] = observed
-    row['status_meaning'] = 'unverified'
-    row['available_date_note'] = '만료일 아님(미검증)'
-    row['binding_product_count_note'] = ('이 행 응답에 없음'
-                                         if 'bindingProductCount' not in item else None)
-    return row

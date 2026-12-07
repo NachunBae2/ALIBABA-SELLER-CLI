@@ -10,8 +10,6 @@ import time
 from urllib.parse import urlsplit
 
 SECRET = re.compile(r'csrf|xsrf|token|^sign$|^_m_h5_tk|^cookie$|^authorization$|^ua$|^bx-|^x5sec$', re.I)
-EMAIL = re.compile(r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+')
-PHONE = re.compile(r'\+?\d[\d\s().-]{6,}\d')
 
 
 class SessionError(Exception):
@@ -37,8 +35,6 @@ def scrub(value):
                 return compact(scrub(nested))
         except ValueError:
             pass
-        value = EMAIL.sub('[email]', value)
-        value = PHONE.sub('[phone]', value)
         return re.sub(r'([\w-]*(?:csrf|xsrf|token|sign)[\w-]*=)[^&\s;"\\]+', r'\1***', value, flags=re.I)
     return value
 
