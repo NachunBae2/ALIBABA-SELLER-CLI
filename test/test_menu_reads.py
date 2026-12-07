@@ -212,10 +212,14 @@ class MenuReads(unittest.TestCase):
 
     def test_verify_error_message_uses_contact_only_redaction(self):
         source = ('mail private@example.test, +82 10-1234-5678, (02) 123-4567; '
-                  'date 2026-12-07 id 1601234567890')
+                  'date 2026-12-07 id 1601234567890; 2026-12-07 10:30:00; '
+                  'expired 2026-12-07 2027-01-01; 2026-12-07T10:30:00+09:00; '
+                  '010-1234-5678; +82 10-1234-5678; a@b.co')
         self.assertEqual(
             redact_free_text(source),
-            'mail [email], [phone], [phone]; date 2026-12-07 id 1601234567890')
+            'mail [email], [phone], [phone]; date 2026-12-07 id 1601234567890; '
+            '2026-12-07 10:30:00; expired 2026-12-07 2027-01-01; '
+            '2026-12-07T10:30:00+09:00; [phone]; [phone]; [email]')
 
     def test_non_certification_projection_still_drops_containers(self):
         page = next(p for p in PAGES if p['key'] == 'orders-refunds')

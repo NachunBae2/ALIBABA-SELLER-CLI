@@ -7,6 +7,10 @@ from http_session import SessionError, compact, scrub
 SUCCESS = (0, 200, '0', '200')
 EMAIL = re.compile(r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+')
 PHONE_CANDIDATE = re.compile(r'(?<![\w+])(?:\+\d[\d\s().-]{5,}\d|(?:\(?\d+\)?[ .-])+\d+)(?!\w)')
+ISO_DATE = re.compile(r'(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)')
+ISO_TEMPORAL = re.compile(
+    r'(?<!\d)(?:\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})?)?'
+    r'|\d{2}:\d{2}(?::\d{2})?)(?!\d)')
 
 
 def redact_free_text(value):
@@ -14,14 +18,26 @@ def redact_free_text(value):
     if not isinstance(value, str):
         return value
 
+    protected = []
+
+    def protect_temporal(match):
+        protected.append(match.group(0))
+        return '\ue000%d\ue001' % (len(protected) - 1)
+
     def redact_phone(match):
         candidate = match.group(0)
         digits = re.sub(r'\D', '', candidate)
-        # A leading + is an explicit phone signal. Otherwise require enough digits
-        # to distinguish common separated phone forms from ISO dates and times.
-        return '[phone]' if candidate.startswith('+') or len(digits) >= 9 else candidate
+        # A leading + is an explicit international-phone signal. Otherwise require
+        # a separator and 9--15 digits, while rejecting anything containing a date.
+        is_phone = (candidate.startswith('+')
+                    or (9 <= len(digits) <= 15 and ISO_DATE.search(candidate) is None))
+        return '[phone]' if is_phone else candidate
 
-    return PHONE_CANDIDATE.sub(redact_phone, EMAIL.sub('[email]', value))
+    redacted = ISO_TEMPORAL.sub(protect_temporal, value)
+    redacted = PHONE_CANDIDATE.sub(redact_phone, EMAIL.sub('[email]', redacted))
+    for index, temporal in enumerate(protected):
+        redacted = redacted.replace('\ue000%d\ue001' % index, temporal)
+    return redacted
 
 
 def failure(status, value, page=None):
