@@ -132,18 +132,20 @@ test("manual unblock records its reason and permits the exact key again", () => 
   const { account, cfg } = cliFixture([]);
   const entry = { at: new Date().toISOString(), idempotencyKey: "blocked-key", item: "reply" };
   assert.equal(reserveSend(account, entry), true);
-  assert.equal(unblockSend(account, "blocked-key", "fixture correction", { actor: "fixture" }), true);
+  assert.equal(unblockSend(account, "blocked-key", "fixture correction", { actor: "fixture",
+    env: { ALIBABA_SELLER_ALLOW_SEND: "owner-approved" }, now: new Date(Date.now() + 16 * 60 * 1000) }), true);
   assert.equal(reserveSend(account, entry), true);
   const audit = readSends(account).find((x) => x.status === "manual_unblock");
   assert.deepEqual([audit.reason, audit.actor, audit.result], ["fixture correction", "fixture", "unblocked"]);
-  assert.equal(main(["unblock", "--account", "fixture", "--config", cfg, "--key", "blocked-key", "--reason", "operator review"], { log() {}, err() {} }), 0);
+  assert.equal(main(["unblock", "--account", "fixture", "--config", cfg, "--key", "blocked-key", "--reason", "operator review"],
+    { env: { ALIBABA_SELLER_ALLOW_SEND: "owner-approved" }, log() {}, err() {} }), 77);
 });
 
 test("CLI: every send is logged (reply body, no buyer contact); dry-run is not; `log --days` reads it back", () => {
   const { cfg, account } = cliFixture([]);
   const deps = (status, token, key) => ({ spawn: withStore((c, a) => ({ stdout: JSON.stringify(apiOp(a) === "preview"
     ? { status: "dry_run", confirmToken: token, idempotencyKey: key }
-    : { status, readback: { messageType: 1, seen: status === "ok", textSeen: status === "ok" } }) })),
+    : { status, sentAttempted: true, readback: { messageType: 1, seen: status === "ok", textSeen: status === "ok" } }) })),
     env: { ALIBABA_SELLER_ALLOW_SEND: "owner-approved" }, log() {}, err() {} });
   main(["reply", "--account", "fixture", "--config", cfg, "--inquiry-id", "6", "--text", "Hello there", "--send", "--confirm-token", "reply-token"], deps("ok", "reply-token", "reply-key"));
   main(["send-card", "--account", "fixture", "--config", cfg, "--inquiry-id", "6", "--send", "--confirm-token", "card-token"], deps("sent_not_confirmed", "card-token", "card-key"));
@@ -165,7 +167,7 @@ test("post-transport runApi failures are ambiguous while known pre-transport ref
   for (const [status, result] of [["conversation_not_found", "fail"], ["template_not_found", "fail"],
     ["sent_not_confirmed", "ambiguous"], ["api_failed", "ambiguous"], ["error", "ambiguous"]]) {
     logSend(ONETALK.reply, { "inquiry-id": "7", text: "fixture" }, account,
-      { status, idempotencyKey: `status-${status}` });
+      { status, sentAttempted: result === "ambiguous", idempotencyKey: `status-${status}` });
     assert.equal(readSends(account).at(-1).result, result, status);
   }
 });
@@ -211,8 +213,10 @@ test("flow run: API check, then reply / card / product in order, PDF skipped whe
   assert.equal(readSends(account).find((e) => e.item === "product").productId, "900000001");
   assert.ok(flowAlreadySent(account, flow.name, "11"));
   actions.length = 0;
-  assert.match(runFlowOn(flow, row, { send: true, "confirm-token": flowToken }, ctx).skipped, /이미/);
-  assert.deepEqual(actions, []);
+  const rerunToken = createHash("sha256").update("").digest("hex");
+  const rerun = runFlowOn(flow, row, { send: true, "confirm-token": rerunToken }, ctx);
+  assert.deepEqual(rerun.steps.filter((s) => s.result === "skipped_already_sent").map((s) => s.do), ["reply", "card", "product"]);
+  assert.deepEqual(actions, [["api", "inspect"], ["api", "text"], ["api", "card"], ["api", "product"]]);
   assert.match(runFlowOn(flow, { ...row, inquiry_id: "12", spam: true }, {}, ctx).skipped, /스팸/);
 });
 

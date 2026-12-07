@@ -4,12 +4,25 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { brief, convBrief, main, mask, reader, run, templateText, TYPES } from "../engine/onetalk_cli.mjs";
+import { brief, convBrief, main, mask, reader, run as engineRun, templateText, TYPES } from "../engine/onetalk_cli.mjs";
 import { ONETALK, MESSAGE, HttpError, MtopError } from "../engine/onetalk_api.mjs";
 import { ONETALK as COMMANDS, ACCIO_OPS, apiRequest, onetalkMain } from "../lib/onetalk.mjs";
 
 const SELF = "1000000000001";
 const COOKIES = [{ name: "fixture_session", value: "fixture-cookie-value", domain: ".alibaba.com", path: "/" }];
+
+// Public write tests exercise the same preview -> bound-token -> write round trip as the CLI.
+async function run(op, req, r, deps) {
+  const writes = new Set(["send", "mark-read", "mark-unread", "tag-add", "tag-remove"]);
+  if (writes.has(op) && !req.confirmToken) {
+    const preview = await engineRun("preview", { ...req, account: req.account || "fixture",
+      operation: req.operation || (op === "send" ? req.kind : op) }, r, deps);
+    if (preview.status !== "dry_run") return preview;
+    req = { ...req, account: req.account || "fixture", operation: req.operation || (op === "send" ? req.kind : op),
+      confirmToken: preview.confirmToken, idempotencyKey: preview.idempotencyKey, resolvedCid: preview.cid };
+  }
+  return engineRun(op, req, r, deps);
+}
 
 // In-memory OneTalk + message center behind the requester's form(); records every call.
 function fakeWorld() {
@@ -189,13 +202,13 @@ test("unknown inquiry and unknown buyer are reported, nothing is sent", async ()
 test("mark-read / mark-unread flip the inquiry's unread flag and read its row back", async () => {
   const w = fakeWorld();
   const a = await run("mark-read", { inquiryId: "900000001" }, w.r, w.deps);
-  assert.deepEqual(a, { status: "ok", readback: { hasUnreadBefore: true, hasUnreadAfter: false } });
+  assert.deepEqual(a, { status: "ok", sentAttempted: true, readback: { hasUnreadBefore: true, hasUnreadAfter: false } });
   const b = await run("mark-unread", { tradeId: "800000001" }, w.r, w.deps);
-  assert.deepEqual(b, { status: "ok", readback: { hasUnreadBefore: false, hasUnreadAfter: true } });
+  assert.deepEqual(b, { status: "ok", sentAttempted: true, readback: { hasUnreadBefore: false, hasUnreadAfter: true } });
   // already unread: no call (the endpoint answers 400 to a no-op), same answer
   const n = w.calls.filter(([u]) => u.endsWith("markRead.htm")).length;
   const c = await run("mark-unread", { inquiryId: "900000001" }, w.r, w.deps);
-  assert.deepEqual(c, { status: "ok", unchanged: true, readback: { hasUnreadBefore: true, hasUnreadAfter: true } });
+  assert.deepEqual(c, { status: "ok", sentAttempted: false, unchanged: true, readback: { hasUnreadBefore: true, hasUnreadAfter: true } });
   assert.equal(w.calls.filter(([u]) => u.endsWith("markRead.htm")).length, n);
   const mark = w.calls.find(([u]) => u.endsWith("markRead.htm"));
   assert.deepEqual(mark[1], { readStatus: "read", data: [{ secTradeId: "sec-1" }], listMode: "REC_AGGREGATED" });
@@ -325,7 +338,7 @@ test("missing one buyer row preserves the other rows and group chats skip lookup
   assert.equal(w.calls.filter(([api]) => api.startsWith("mtop.")).length, 0);
 });
 
-test("send-product searches once, sends the sole result, and confirms its resolved id", async () => {
+test("send-product revalidates the sole search result and confirms its resolved id", async () => {
   const w = fakeWorld();
   const queries = [];
   w.send.searchProducts = async (cookies, args) => {
@@ -337,13 +350,13 @@ test("send-product searches once, sends the sole result, and confirms its resolv
   const result = await run("send", req, w.r, w.deps);
   assert.equal(result.status, "ok");
   assert.equal(result.readback.productSeen, true);
-  assert.deepEqual(queries, [{ query: "Fixture Tea" }]);
+  assert.deepEqual(queries, [{ query: "Fixture Tea" }, { query: "Fixture Tea" }]);
   assert.equal(w.sent.length, 1);
   assert.equal(req.productId, undefined);
   assert.equal(req.productIdResolved, undefined);
   const explicit = await run("send", { ...req, productId: "11000000000002" }, w.r, w.deps);
   assert.equal(explicit.readback.productSeen, true);
-  assert.equal(queries.length, 1, "explicit product id does not search");
+  assert.equal(queries.length, 2, "explicit product id does not search");
 });
 
 test("send-product refuses zero, multiple, paginated and invalid results without sending", async () => {

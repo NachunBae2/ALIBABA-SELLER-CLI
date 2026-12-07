@@ -36,6 +36,12 @@ export class CliError extends Error {
   constructor(message, code = 1) { super(message); this.code = code; }
 }
 
+const attempted = (result, sentAttempted) => ({ ...result, sentAttempted });
+async function transportAttempt(fn) {
+  try { return await fn(); }
+  catch (error) { error.sentAttempted = true; throw error; }
+}
+
 const EMAIL = /[\w.+-]+@[\w-]+(\.[\w-]+)+/g;
 const PHONE = /\+?\d[\d\s().-]{6,}\d/g;
 export const mask = (t) => String(t || "").replace(EMAIL, "[email]").replace(PHONE, "[phone]");
@@ -203,10 +209,11 @@ async function sendUpload(send, cookies, target, path) {
   const bytes = await readFile(path);
   const name = basename(path), ext = extname(name).slice(1).toLowerCase();
   const contentType = MIME[ext] || "application/octet-stream";
-  const up = await send.uploadFile(cookies, { target, path, bytes, contentType });
+  const up = await transportAttempt(() => send.uploadFile(cookies, { target, path, bytes, contentType }));
   const upload = { nodeName: name, nodeSize: bytes.byteLength, materialType: ext, md5: createHash("md5").update(bytes).digest("hex"), ...up };
   const image = contentType.startsWith("image/");
-  return { mtype: image ? TYPES.image : TYPES.file, res: await (image ? send.sendImage : send.sendFile)(cookies, { target, upload }) };
+  return { mtype: image ? TYPES.image : TYPES.file,
+    res: await transportAttempt(() => (image ? send.sendImage : send.sendFile)(cookies, { target, upload })) };
 }
 
 // Send one message, then read the conversation back: the new message of that type above the old top.
@@ -217,8 +224,8 @@ export async function sendAndConfirm(r, conv, req, { cookies, send = sender, sle
   let mtype, res, productId = req.productId;
   if (req.kind === "text") {
     if (!String(req.text || "").trim()) throw new CliError("보낼 글이 비었다", 64);
-    [mtype, res] = [TYPES.text, await send.sendText(cookies, { target, text: req.text })];
-  } else if (req.kind === "card") [mtype, res] = [TYPES.card, await send.sendNameCard(cookies, { target })];
+    [mtype, res] = [TYPES.text, await transportAttempt(() => send.sendText(cookies, { target, text: req.text }))];
+  } else if (req.kind === "card") [mtype, res] = [TYPES.card, await transportAttempt(() => send.sendNameCard(cookies, { target }))];
   else if (req.kind === "product") {
     if (!productId && String(req.product || "").trim()) {
       const query = String(req.product).trim();
@@ -238,7 +245,7 @@ export async function sendAndConfirm(r, conv, req, { cookies, send = sender, sle
       if (!/^\d+$/.test(String(productId))) throw new CliError("상품 검색 결과에 유효한 상품 ID 없음", 64);
     }
     if (!productId) throw new CliError("--product-id 또는 --product 필요", 64);
-    [mtype, res] = [TYPES.product, await send.sendProductCard(cookies, { target, productId: String(productId) })];
+    [mtype, res] = [TYPES.product, await transportAttempt(() => send.sendProductCard(cookies, { target, productId: String(productId) }))];
   } else if (req.kind === "file") ({ mtype, res } = await sendUpload(send, cookies, target, req.path));
   else throw new CliError("모르는 종류: " + req.kind, 64);
   let found = null;
@@ -253,7 +260,7 @@ export async function sendAndConfirm(r, conv, req, { cookies, send = sender, sle
   if (found && req.kind === "text") rb.textSeen = String(found.content || "").includes(String(req.text).trim().slice(0, 60));
   if (found && req.kind === "product") rb.productSeen = JSON.stringify(found).includes(String(productId));
   const ok = found && rb.textSeen !== false && rb.productSeen !== false;
-  return { status: ok ? "ok" : "sent_not_confirmed", sentMessage: !!res?.messageId, readback: rb, message: found ? brief(found) : null };
+  return { status: ok ? "ok" : "sent_not_confirmed", sentAttempted: true, sentMessage: !!res?.messageId, readback: rb, message: found ? brief(found) : null };
 }
 
 // Mark the inquiry read or unread (the message center button), then read its list row back.
@@ -261,28 +268,28 @@ export async function markRead(r, inq, status) {
   if (!inq?.secTradeId) throw new CliError("읽음 처리는 문의 지정이 필요하다: --inquiry-id N | --trade-id N", 64);
   const before = !!inq.hasUnread;
   // already in that state: the endpoint refuses a no-op (400 "can't edit other's inquiries status"), so skip it
-  if (before === (status === "unread")) return { status: "ok", unchanged: true, readback: { hasUnreadBefore: before, hasUnreadAfter: before } };
-  await r.markInquiry(inq.secTradeId, status);
+  if (before === (status === "unread")) return { status: "ok", sentAttempted: false, unchanged: true, readback: { hasUnreadBefore: before, hasUnreadAfter: before } };
+  await transportAttempt(() => r.markInquiry(inq.secTradeId, status));
   const after = await r.findInquiry(inq.id);
   const unreadAfter = !!after?.hasUnread;
-  return { status: after && unreadAfter === (status === "unread") ? "ok" : "sent_not_confirmed", readback: { hasUnreadBefore: before, hasUnreadAfter: unreadAfter } };
+  return { status: after && unreadAfter === (status === "unread") ? "ok" : "sent_not_confirmed", sentAttempted: true, readback: { hasUnreadBefore: before, hasUnreadAfter: unreadAfter } };
 }
 
 // Add or remove one manual tag: read the contact's manual set, save the set with/without it, read it back.
 export async function changeTag(r, conv, name, add) {
   if (!String(name || "").trim()) throw new CliError("--tag '이름' 필요", 64);
   const def = (await r.tagDefs()).find((t) => t.tagName === name && MANUAL_TAG_TYPES.includes(t.tagType));
-  if (!def) return { status: "tag_not_found", tag: name };
+  if (!def) return { status: "tag_not_found", sentAttempted: false, tag: name };
   const aliId = conv.contactAliId;
   const before = await r.contactTags(aliId);
   const has = before.some((t) => t.tagId === def.tagId);
-  if (has === add) return { status: "ok", unchanged: true, tag: name, readback: { tagged: has } };
-  await r.saveContactTags(aliId, add ? [...before, { tagId: def.tagId, tagType: def.tagType }] : before.filter((t) => t.tagId !== def.tagId));
+  if (has === add) return { status: "ok", sentAttempted: false, unchanged: true, tag: name, readback: { tagged: has } };
+  await transportAttempt(() => r.saveContactTags(aliId, add ? [...before, { tagId: def.tagId, tagType: def.tagType }] : before.filter((t) => t.tagId !== def.tagId)));
   const after = await r.contactTags(aliId);
   const tagged = after.some((t) => t.tagId === def.tagId);
   // the other manual tags must still be there
   const kept = before.filter((t) => t.tagId !== def.tagId).every((t) => after.some((x) => x.tagId === t.tagId));
-  return { status: tagged === add && kept ? "ok" : "sent_not_confirmed", tag: name, readback: { tagged, otherTagsKept: kept, countBefore: before.length, countAfter: after.length } };
+  return { status: tagged === add && kept ? "ok" : "sent_not_confirmed", sentAttempted: true, tag: name, readback: { tagged, otherTagsKept: kept, countBefore: before.length, countAfter: after.length } };
 }
 
 // Template body as the web client puts it in the send box: <br> -> new line, tags dropped, entities decoded.
@@ -313,8 +320,16 @@ async function resolveProduct(req, deps) {
   if (!query) return null;
   const found = await (deps.send || sender).searchProducts(deps.cookies, { query });
   const total = found.count == null ? found.products.length : Number(found.count);
-  if (total !== 1 || found.products.length !== 1 || !/^\d+$/.test(String(found.products[0]?.id || "")))
-    throw new CliError(`상품 검색 결과가 ${total}개라서 확정할 수 없다. --product-id 로 하나 지정`, 64);
+  if (total === 0) {
+    const all = await (deps.send || sender).searchProducts(deps.cookies, {});
+    const listed = all.count == null ? all.products.length : Number(all.count);
+    throw new CliError(`상품 검색 결과가 0개라서 보낼 수 없다: 제목에 "${query}" 가 든 상품 없음(이 계정 표시 중 승인 상품 ${listed}개, 제목 단어로 찾음). --product-id 로 지정`, 64);
+  }
+  if (total !== 1 || found.products.length !== 1) {
+    const picks = found.products.slice(0, 10).map((p) => `${p.id} ${String(p.subject || "").slice(0, 60)}`).join(" | ");
+    throw new CliError(`상품 검색 결과가 ${total}개라서 보낼 수 없다. --product-id 로 하나 지정: ${picks}`, 64);
+  }
+  if (!/^\d+$/.test(String(found.products[0]?.id || ""))) throw new CliError("상품 검색 결과에 유효한 상품 ID 없음", 64);
   return String(found.products[0].id);
 }
 
@@ -344,7 +359,6 @@ async function previewIdentity(req, r, conv, inquiry, deps) {
 }
 
 async function verifyWrite(req, r, conv, inquiry, deps) {
-  if (!req.strictInquiry && !req.confirmToken && !req.resolvedCid && !req.idempotencyKey) return null;
   const current = await previewIdentity(req, r, conv, inquiry, deps);
   if (current.status !== "dry_run" || !req.confirmToken || req.confirmToken !== current.confirmToken ||
       !req.idempotencyKey || req.idempotencyKey !== current.idempotencyKey)
@@ -390,15 +404,18 @@ export async function run(op, req, r, deps = {}) {
   if (!["draft", "inspect", "buyer", "messages", "preview", "send", "mark-read", "mark-unread", "tag-add", "tag-remove"].includes(op)) throw new CliError("모르는 명령: " + op, 64);
   if (op === "draft" && req.draftKind && !["reply", "summary"].includes(req.draftKind)) throw new CliError("--draft-kind reply|summary", 64);
   if (op.startsWith("mark-") && !req.inquiryId && !req.tradeId) throw new CliError("읽음 처리는 문의 지정이 필요하다: --inquiry-id N | --trade-id N", 64);
+  const writeOp = ["send", "mark-read", "mark-unread", "tag-add", "tag-remove"].includes(op);
   const { conv, inq } = await resolveTarget(r, req);
-  if ((req.inquiryId || req.tradeId) && !inq) return { status: "inquiry_not_found" };
-  const inquiry = inq || (conv && ["preview", "draft", "inspect"].includes(op) ? await r.inquiryFor(conv, Number(req.maxPages) || 30) : null);
+  if ((req.inquiryId || req.tradeId) && !inq) return writeOp ? attempted({ status: "inquiry_not_found" }, false) : { status: "inquiry_not_found" };
+  const inquiry = inq || (conv && (["preview", "draft", "inspect"].includes(op) || writeOp)
+    ? await r.inquiryFor(conv, Number(req.maxPages) || 30) : null);
   if (op === "preview") {
-    if (!conv && !op.startsWith("mark-") && !String(req.operation || "").startsWith("mark-")) return { status: "conversation_not_found" };
+    if (!conv && !op.startsWith("mark-") && !String(req.operation || "").startsWith("mark-"))
+      return req.operation ? attempted({ status: "conversation_not_found" }, false) : { status: "conversation_not_found" };
     return previewIdentity(req, r, conv, inquiry, deps);
   }
   if (op.startsWith("mark-")) { await verifyWrite(req, r, conv, inquiry, deps); return markRead(r, inq, op === "mark-read" ? "read" : "unread"); }
-  if (!conv) return { status: "conversation_not_found" };
+  if (!conv) return writeOp ? attempted({ status: "conversation_not_found" }, false) : { status: "conversation_not_found" };
   if (op === "draft") {
     const result = await r.draft(conv, inquiry, messageRows(await r.messages(conv, 20)), req.draftKind || "reply");
     return result.draft == null ? result : { ...result, draft: mask(result.draft) };
@@ -457,7 +474,8 @@ export async function main(argv, stdin, { output = (s) => process.stdout.write(s
     const login = e.status >= 300 && e.status < 400 || e.httpStatus >= 300 && e.httpStatus < 400;
     const code = login ? 2 : e.code === 64 || e.code === 2 ? e.code : 1;
     // one line, no request data; transport errors name the endpoint and status only
-    output(JSON.stringify({ status: "error", error: login ? "로그인 필요(쿠키 만료): alibaba-data login" : String(e.message || e).replace(/\?.*$/s, "").slice(0, 200) }));
+    output(JSON.stringify({ status: "error", sentAttempted: e.sentAttempted === true,
+      error: login ? "로그인 필요(쿠키 만료): alibaba-data login" : String(e.message || e).replace(/\?.*$/s, "").slice(0, 200) }));
     return code;
   } finally {
     client?.close?.();

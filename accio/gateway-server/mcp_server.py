@@ -71,7 +71,7 @@ TOOLS.insert(1, {"name": "seller_cli", "description": "모든 Seller CLI 명령�
  "inputSchema": {"type": "object", "properties": {
    "program": {"type": "string", "enum": ["data", "inquiry", "manage", "accio", "ads"]},
    "command": {"type": "string"}, "args": {"type": "array", "items": {"type": "string"}},
-   "account": {"type": "string"}, "confirm": {"type": "boolean"}, "confirm_token": {"type": "string"}},
+   "account": {"type": "string"}, "confirm": {"type": "boolean"}},
    "required": ["program", "command", "account"], "additionalProperties": False}})
 TOOLS.insert(2, {"name": "seller_ads_locked", "description": "광고 쓰기/캠페인 생성 명령. 오너 지시로 모두 잠겨 있으며 항상 exit 69 동등 오류를 반환.",
  "inputSchema": {"type": "object", "properties": {"command": {"type": "string"}, "args": {"type": "array", "items": {"type": "string"}}, "account": {"type": "string"}, "confirm": {"type": "boolean"}}, "required": ["command", "account", "confirm"], "additionalProperties": False}})
@@ -98,6 +98,16 @@ TOOLS.extend({
 } for name, (description, fields) in TASK_TOOLS.items())
 
 INQUIRY_WRITES = frozenset(("reply", "send-card", "send-file", "send-product", "mark-read", "mark-unread", "template send", "tag add", "tag remove"))
+SEND_FLAGS = frozenset(("--send", "--confirm-token", "--flow-token", "--key", "--yes", "--dry-run"))
+
+
+def has_send_flag(extra):
+    """MCP never accepts caller-controlled send/approval switches, including --x=value."""
+    for value in extra:
+        flag, sep, assigned = value.partition("=")
+        if flag in SEND_FLAGS and (flag != "--dry-run" or sep and assigned.lower() == "false"):
+            return True
+    return False
 
 JOBS = {}
 JOBS_LOCK = threading.Lock()
@@ -143,12 +153,16 @@ def grouped_cli(args):
         return result({"success": False, "reason": "account_refused"}, True)
     if not command or not isinstance(extra, list) or not all(isinstance(x, str) for x in extra):
         return result({"success": False, "reason": "bad_command_or_args"}, True)
+    if program == "inquiry" and command in ("unblock", "inquiry unblock"):
+        return result({"success": False, "rc": 64, "reason": "inquiry_unblock_refused_via_mcp"}, True)
     if program == "ads" and command != "backups":
         return result({"success": False, "rc": 69, "reason": "ads_write_locked", "command": command}, True)
     combined = " ".join([command, *extra]).strip()
     inquiry_write = any(combined == x or combined.startswith(x + " ") for x in (*INQUIRY_WRITES, "flow", "flow run"))
     is_write = (program == "manage" or program == "inquiry" and inquiry_write
                 or program == "data" and command == "auth refresh")
+    if is_write and has_send_flag(extra):
+        return result({"success": False, "rc": 64, "reason": "send_flag_refused_via_mcp"}, True)
     if is_write and args.get("confirm") is not True:
         return result({"success": False, "rc": 64, "reason": "confirm_true_required"}, True)
     node, data_cli = cli_argv()

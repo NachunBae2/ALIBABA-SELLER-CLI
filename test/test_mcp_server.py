@@ -38,6 +38,8 @@ class McpCoverage(unittest.TestCase):
                 self.assertFalse(entry['inputSchema']['additionalProperties'])
         programs = next(t for t in tools if t['name'] == 'seller_cli')['inputSchema']['properties']['program']['enum']
         self.assertEqual(set(programs), {'data', 'inquiry', 'manage', 'accio', 'ads'})
+        schema = next(t for t in tools if t['name'] == 'seller_cli')['inputSchema']['properties']
+        self.assertNotIn('confirm_token', schema)
 
     def test_ads_write_and_campaign_create_are_exit_69_without_execution(self):
         for command in ('campaign create', 'campaign set-budget'):
@@ -73,6 +75,32 @@ class McpCoverage(unittest.TestCase):
                 self.assertNotIn('agent-visible-token', argv)
                 self.assertIn('--dry-run', argv)
                 self.assertIn('CLI', answer['content'][-1]['text'])
+
+    def test_send_and_approval_flags_are_refused_before_any_cli_execution(self):
+        cases = [
+            ('inquiry', 'flow run', ['fixture-flow', '--send', '--confirm-token', 'token']),
+            ('inquiry', 'flow run', ['fixture-flow', '--send=true']),
+            ('inquiry', 'reply', ['--confirm-token=token']),
+            ('inquiry', 'reply', ['--dry-run=false']),
+            ('manage', 'products hide', ['--yes']),
+            ('manage', 'products hide', ['--flow-token=token']),
+        ]
+        with patch.object(MCP, 'started') as started:
+            for program, command, extra in cases:
+                answer = MCP.grouped_cli({'program': program, 'command': command, 'args': extra,
+                                          'account': 'fixture', 'confirm': True})
+                self.assertTrue(answer['isError'], (program, command, extra))
+                self.assertEqual(body(answer)['reason'], 'send_flag_refused_via_mcp')
+            started.assert_not_called()
+
+    def test_inquiry_unblock_is_never_reachable_through_mcp(self):
+        with patch.object(MCP, 'started') as started:
+            for command in ('unblock', 'inquiry unblock'):
+                answer = MCP.grouped_cli({'program': 'inquiry', 'command': command,
+                                          'args': ['--reason', 'fixture'], 'account': 'fixture', 'confirm': True})
+                self.assertTrue(answer['isError'])
+                self.assertEqual(body(answer)['reason'], 'inquiry_unblock_refused_via_mcp')
+            started.assert_not_called()
 
     def test_ads_group_is_locked_before_cli_lookup(self):
         answer = MCP.grouped_cli({'program': 'ads', 'command': 'campaign create',
