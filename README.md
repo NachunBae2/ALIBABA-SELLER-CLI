@@ -1054,6 +1054,10 @@ alibaba-data ads brand-groups --from <덤프> --csv
 
 바이어 이름·연락처·주소와 은행·결제 식별 정보는 저장·출력 allowlist에서 제외합니다. 금액은 응답 원값을 유지하고 없는 필드는 빈칸과 사유를 남깁니다. 인증 목록은 HTTP 200 빈 본문, 정산은 `500 / site config exception.`이 관측되어 현재 성공 데이터 계약은 미검증입니다.
 
+인증 목록의 출력 필드 21개는 `certId`, `certName`, `certNo`, `certOrg`, `certType`, `certCategory`, `canCertCategory`, `relatedCategory`, `productPostingCategories`, `origin`, `isCompliance`, `certStatus`, `certExistStatus`, `verifyErrorMsg`, `availableDate`, `createDate`, `lastUpdDate`, `bindingProductCount`, `bindingProductMaxCount`, `bindProdAction`, `canAmountNotBindProd`이며, `companyId`, `memo`, `description`은 제외합니다. 허용 필드라도 객체나 객체를 담은 목록은 값 대신 컨테이너 종류와 하위 키 이름만 표시하고, `verifyErrorMsg`의 이메일·전화번호는 가립니다.
+
+인증 목록 행은 `availableDate`를 `available_date`로 내보내고, `_blank_reasons` 대신 `missing_fields`, `unknown_fields`, `unknown_fields_observed`를 제공합니다. `missing_fields`와 `unknown_fields`는 JSON에서는 목록, CSV와 `--out` 파일에서는 `; `로 이은 문자열입니다. 변경 전 덤프처럼 미지 필드 관측 여부를 알 수 없으면 `unknown_fields`는 `null`, `unknown_fields_observed`는 `false`입니다.
+
 ### 광고·상품·상점 운영 조회
 
 | 명령 | 언제 쓰는지 |
@@ -1070,3 +1074,5 @@ alibaba-data ads brand-groups --from <덤프> --csv
 | `knowledge files` | 지식베이스 폴더·파일의 메타데이터를 볼 때 |
 
 `alibaba-data <명령> --account A --transport api --json`으로 조회하고, `--out DIR`로 표별 CSV를 저장합니다. 키워드 성과(`ads brand`)만 기간을 선택합니다(기본 최근 7일). 원본 응답을 저장하거나 로그인하지 않습니다. 표와 제한은 [명령 레퍼런스](docs/REFERENCE.md#광고상품상점-운영-조회)를 참고하세요.
+
+인증의 화면 상세·인라인 첨부를 조회하는 API는 아직 확인되지 않았습니다.
