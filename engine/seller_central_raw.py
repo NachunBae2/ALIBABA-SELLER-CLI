@@ -434,6 +434,27 @@ def scan(paths):
     return hits
 
 
+MANIFEST_SUM_METRICS = ('collectionTabOpens', 'refreshTabOpens', 'httpRequests', 'asideCalls',
+                        'cookieRefreshes', 'replBatches', 'elapsedSeconds')
+
+
+def valid_manifest_page(page):
+    """Whether a cached page has the minimum schema needed by merge and aggregation."""
+    if not isinstance(page, dict) or not isinstance(page.get("key"), str) or not page["key"]:
+        return False
+    if not isinstance(page.get("status"), str):
+        return False
+    if any(not isinstance(page.get(field), int) or isinstance(page[field], bool) or page[field] < 0
+           for field in ("records", "replays", "tables")):
+        return False
+    metrics = page.get("metrics", {})
+    if not isinstance(metrics, dict):
+        return False
+    return all(key not in metrics or
+               (isinstance(metrics[key], (int, float)) and not isinstance(metrics[key], bool))
+               for key in MANIFEST_SUM_METRICS)
+
+
 def main(argv=None):
     a = parse_args(argv if argv is not None else sys.argv[1:])
     pages = load_pages()
@@ -535,6 +556,7 @@ def main(argv=None):
     prior_manifest = None
     prior_manifest_path = os.path.join(out_dir, "manifest.json")
     manifest_problem = None
+    discarded_manifest_pages = 0
     if os.path.isfile(prior_manifest_path):
         try:
             with open(prior_manifest_path, encoding="utf-8") as fh:
@@ -544,8 +566,9 @@ def main(argv=None):
             elif not isinstance(candidate.get("pages"), list):
                 manifest_problem = "resume manifest pages must be a list"
             else:
-                candidate["pages"] = [page for page in candidate["pages"]
-                                      if isinstance(page, dict) and isinstance(page.get("key"), str)]
+                cached_pages = candidate["pages"]
+                candidate["pages"] = [page for page in cached_pages if valid_manifest_page(page)]
+                discarded_manifest_pages += len(cached_pages) - len(candidate["pages"])
                 if (candidate.get("start"), candidate.get("end")) == (a.start_d.isoformat(), a.end_d.isoformat()):
                     existing_manifest = candidate
                 else:
@@ -642,14 +665,24 @@ def main(argv=None):
     if merge_manifest:  # rerun of some pages into an existing folder: keep valid cached page entries
         done = {p["key"] for p in manifest["pages"]}
         retained = [p for p in merge_manifest["pages"]
-                    if isinstance(p, dict) and isinstance(p.get("key"), str)
+                    if valid_manifest_page(p)
                     if p.get("key") not in done
                     and (not a.resume or p.get("status") != "ok"
                          or os.path.isfile(os.path.join(out_dir, "raw", str(p.get("key")) + ".jsonl")))]
         manifest["pages"] = retained + manifest["pages"]
-    manifest['metrics'] = {key: sum(page.get('metrics', {}).get(key, 0) for page in manifest['pages'])
-                           for key in ('collectionTabOpens', 'refreshTabOpens', 'httpRequests', 'asideCalls', 'cookieRefreshes', 'replBatches', 'elapsedSeconds')}
-    manifest['transport'] = sorted({p.get('metrics', {}).get('transport', a.transport) for p in manifest['pages']})
+    if discarded_manifest_pages:
+        print("ignored %d invalid manifest page entries" % discarded_manifest_pages, file=sys.stderr)
+    manifest['metrics'] = {
+        key: sum(value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
+                 for page in manifest['pages']
+                 for value in [page.get('metrics', {}).get(key, 0)])
+        for key in MANIFEST_SUM_METRICS
+    }
+    manifest['transport'] = sorted({
+        value if isinstance(value, str) else a.transport
+        for page in manifest['pages']
+        for value in [page.get('metrics', {}).get('transport', a.transport)]
+    })
     with open(mp, "w", encoding="utf-8") as fh:
         json.dump(manifest, fh, ensure_ascii=False, indent=1)
     files.append(mp)

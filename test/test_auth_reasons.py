@@ -225,6 +225,59 @@ class AuthReasons(unittest.TestCase):
                 self.assertNotIn("Traceback", stderr)
                 self.assertEqual(manifest["pages"], [retained, summary])
 
+    def test_malformed_manifest_page_schema_is_dropped_and_rerunnable(self):
+        page = {"key": "fresh", "url": "https://invalid.test"}
+        malformed = [
+            {"key": "bad"},
+            {"key": "bad", "status": "ok"},
+            {"key": "bad", "status": "ok", "records": 0, "replays": 0,
+             "tables": 0, "metrics": []},
+            {"key": "bad", "status": "ok", "records": "0", "replays": 0,
+             "tables": 0},
+            {"key": "bad", "status": "ok", "records": 0, "replays": 0,
+             "tables": None},
+        ]
+        capture_result = {"key": "fresh", "status": "ok", "records": []}
+        for resume in (False, True):
+            with self.subTest(resume=resume), tempfile.TemporaryDirectory() as td:
+                args = ["--out", td, "--start", "2026-11-08", "--end", "2026-12-07"]
+                if resume:
+                    args.append("--resume")
+                Path(td, "manifest.json").write_text(json.dumps({
+                    "start": "2026-11-08", "end": "2026-12-07", "pages": malformed}))
+                first = self.invoke_raw(args, load_pages=Mock(return_value=[page]),
+                                        run_capture=Mock(return_value=capture_result),
+                                        scan=Mock(return_value=[]))
+                first_manifest = json.loads(Path(td, "manifest.json").read_text())
+                second = self.invoke_raw(args, load_pages=Mock(return_value=[page]),
+                                         run_capture=Mock(return_value=capture_result),
+                                         scan=Mock(return_value=[]))
+                second_manifest = json.loads(Path(td, "manifest.json").read_text())
+                self.assertEqual((first[0], second[0]), (0, 0))
+                self.assertNotIn("Traceback", first[2] + second[2])
+                self.assertEqual(first[2].splitlines(),
+                                 ["ignored 5 invalid manifest page entries"])
+                self.assertEqual(first_manifest["pages"], second_manifest["pages"])
+                self.assertEqual(first_manifest["pages"][0]["key"], "fresh")
+                self.assertEqual(first_manifest["pages"][0]["records"], 0)
+
+    def test_non_resume_different_range_does_not_retain_old_pages(self):
+        page = {"key": "fresh", "url": "https://invalid.test"}
+        old = {"key": "old", "status": "ok", "records": 4, "replays": 1,
+               "tables": 2, "metrics": {}}
+        with tempfile.TemporaryDirectory() as td:
+            Path(td, "manifest.json").write_text(json.dumps({
+                "start": "2000-01-01", "end": "2000-01-02", "pages": [old]}))
+            rc, _, stderr = self.invoke_raw(
+                ["--out", td, "--start", "2026-11-08", "--end", "2026-12-07"],
+                load_pages=Mock(return_value=[page]),
+                run_capture=Mock(return_value={"key": "fresh", "status": "ok", "records": []}),
+                scan=Mock(return_value=[]))
+            manifest = json.loads(Path(td, "manifest.json").read_text())
+        self.assertEqual(rc, 0)
+        self.assertNotIn("Traceback", stderr)
+        self.assertEqual([entry["key"] for entry in manifest["pages"]], ["fresh"])
+
     def test_failed_recollection_replaces_prior_ok_manifest_entry(self):
         page = {"key": "missing", "url": "https://invalid.test"}
         with tempfile.TemporaryDirectory() as td:
