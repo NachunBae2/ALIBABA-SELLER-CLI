@@ -112,6 +112,16 @@ class SellerTasks(unittest.TestCase):
                     else:
                         self.assertEqual(contents['data'], fixture)
 
+    def test_missing_date_metadata_is_primary_full_week_failure_signal(self):
+        fixture = {'account_day': [], 'missing_dates': ['2026-01-10'], 'incomplete': True,
+                   'reason': 'partial_period'}
+        proc = subprocess.CompletedProcess([], 0, json.dumps(fixture), '')
+        with patch.object(MCP.subprocess, 'run', return_value=proc):
+            out = MCP.execute_cli(['node', str(PATH)], require_full_week=True)
+        self.assertFalse(out['success'])
+        self.assertTrue(out['incomplete'])
+        self.assertEqual(out['reason'], 'partial_period')
+
     def test_tasks_refuse_extra_missing_and_malformed_arguments_before_cli_lookup(self):
         with patch.object(MCP, 'cli_argv') as cli:
             self.assertEqual(body(tool('seller_onboarding_status'))['reason'], 'bad_arguments')
@@ -246,6 +256,17 @@ class SellerTasks(unittest.TestCase):
         self.assertTrue(out['success'])
         self.assertEqual(out['data']['campaigns'][0]['campaign_day'][0]['clicks'], 2)
         self.assertEqual(out['data']['sources'], ['ads campaigns', 'ads report'])
+
+    def test_campaign_without_daily_rows_has_unknown_spend(self):
+        responses = [
+            {'success': True, 'rc': 0, 'data': {'campaigns': [{'campaign_id': 'c1'}]}, 'stderr': ''},
+            {'success': True, 'rc': 0, 'data': {'campaign_day': []}, 'stderr': ''},
+        ]
+        with patch.object(MCP, 'execute_cli', side_effect=responses):
+            out = MCP.campaign_report('node', 'fixture.mjs', 'fixture', '2026-01-01', '2026-01-07')
+        campaign = out['data']['campaigns'][0]
+        self.assertIsNone(campaign['period_spend'])
+        self.assertEqual(campaign['period_spend_reason'], 'no_raw_rows')
 
 
 class JobFailures(unittest.TestCase):

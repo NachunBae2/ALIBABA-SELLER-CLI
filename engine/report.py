@@ -758,8 +758,80 @@ def cmd_ads_product_inquiries(dump, a):
 
 
 def cmd_ads_report(dump, a):
-    return {level + "_day": daily_output(dump, level)
-            for level in ("account", "campaign", "product", "keyword")}
+    tables = {level + "_day": daily_output(dump, level)
+              for level in ("account", "campaign", "product", "keyword")}
+    coverage = ads_period_coverage(dump, tables)
+    account_totals = period_metrics(tables["account_day"])
+    return {**tables, **coverage,
+            "period_totals": account_totals,
+            "period_total_basis": "covered_dates_only" if coverage["missing_dates"] else "requested_period",
+            # A seven-day value is deliberately unknown when even one requested date has no raw row.
+            "seven_day_totals": None if coverage["missing_dates"] else account_totals}
+
+
+def _iso_dates(start, end):
+    if not start or not end:
+        return []
+    first, last = dt.date.fromisoformat(start), dt.date.fromisoformat(end)
+    return [(first + dt.timedelta(days=n)).isoformat() for n in range((last - first).days + 1)]
+
+
+def _server_available_until(dump):
+    """Latest endDateTime advertised by ads filter metadata (not the request body)."""
+    found = []
+
+    def visit(value, in_query=False):
+        if isinstance(value, dict):
+            query = in_query or "queryResult" in value
+            for key, child in value.items():
+                if query and key == "endDateTime" and isinstance(child, str) and re.match(r"^\d{4}-\d{2}-\d{2}", child):
+                    found.append(child[:10])
+                visit(child, query or key == "queryResult")
+        elif isinstance(value, list):
+            for child in value:
+                visit(child, in_query)
+
+    for record in dump.records("ads-report"):
+        # Filter metadata is a response. Request payload times must not be mistaken for availability.
+        visit((record.get("json") or {}).get("data"))
+    return max(found) if found else None
+
+
+def period_metrics(rows):
+    """Account-period sums; only explicit raw rows can establish a numeric zero."""
+    fields = ("spend", "spend_usd", "impressions", "clicks", "conversions", "inquiries", "tm_chats", "orders")
+    if not rows:
+        return {field: None for field in fields}
+    return {field: (sum(r[field] for r in rows if r.get(field) is not None)
+                    if any(r.get(field) is not None for r in rows) else None) for field in fields}
+
+
+def ads_period_coverage(dump, tables):
+    requested = _iso_dates(dump.start, dump.end)
+    available_until = _server_available_until(dump)
+    by_table = {}
+    for name, rows in tables.items():
+        actual = sorted({str(row.get("date") or "")[:10] for row in rows if row.get("date")})
+        missing = [day for day in requested if day not in actual]
+        missing_reasons = [{"date": day, "reason": ("after_server_range" if available_until and day > available_until
+                                                       else "no_raw_rows" if available_until else "unknown")}
+                           for day in missing]
+        by_table[name] = {"rows": len(rows), "first_date": actual[0] if actual else None,
+                          "last_date": actual[-1] if actual else None, "covered_dates": actual,
+                          "missing_dates": missing, "missing_date_reasons": missing_reasons,
+                          **({"reason": "no_raw_rows"} if not rows else {})}
+    # Account rows are the only account-total authority; campaign/product/keyword tables may be sparse by nature.
+    covered = by_table["account_day"]["covered_dates"]
+    missing = by_table["account_day"]["missing_dates"]
+    reasons = [{"date": day, "reason": ("after_server_range" if available_until and day > available_until
+                                                   else "no_raw_rows" if available_until else "unknown")}
+               for day in missing]
+    return {"report_timezone": "America/Los_Angeles",
+            "server_timezone_note": "서버 메타에 시간대 없음",
+            "requested_dates": requested, "covered_dates": covered, "missing_dates": missing,
+            "missing_date_reasons": reasons, "table_coverage": by_table,
+            "server_available_until": available_until,
+            **({"incomplete": True, "reason": "partial_period"} if missing else {})}
 
 
 def range_completeness(dump):
@@ -1540,7 +1612,13 @@ def zero_notices(dump, command):
         if not rows:
             out.append("안내: 이 기간(%s) 광고 일별표 0행 — 광고 기록 없음" % period)
         elif all(v == 0 for v in cost) and all(v == 0 for v in clicks):
-            out.append("안내: 이 기간(%s) 광고비·클릭 0(운영 상태는 별도 raw 필요) — 계정·캠페인·상품 일별표 %d행이 전부 0" % (period, len(rows)))
+            account = daily_output(dump, "account")
+            requested = _iso_dates(dump.start, dump.end)
+            covered = sorted({r["date"] for r in account})
+            missing = [day for day in requested if day not in covered]
+            suffix = ("covered %d일 0, %s 미집계" % (len(covered), ",".join(missing))) if missing else "%d일 전부 0" % len(covered)
+            out.append("안내: 이 기간(%s) 광고비·클릭 %s(운영 상태는 별도 raw 필요) — 계정·캠페인·상품 일별표 %d행" %
+                       (period, suffix, len(rows)))
     if command in INQUIRY_COMMANDS and not dump.inquiries:
         times = [fnum(it.get("createTime")) for it in dump.inquiries_all if it.get("createTime")]
         if times:
@@ -1609,7 +1687,8 @@ def ratio_evidence(row):
 
 def emit(tables, a, *, raw=False):
     if not raw and getattr(a, "command", None) not in ADS_EXTRA_COMMANDS:
-        tables = {k: [ratio_evidence(r) for r in v] if isinstance(v, list) else v for k, v in tables.items()}
+        tables = {k: [ratio_evidence(r) for r in v] if isinstance(v, list) and all(isinstance(r, dict) for r in v) else v
+                  for k, v in tables.items()}
     if a.out:
         os.makedirs(a.out, exist_ok=True)
         for name, rows in tables.items():

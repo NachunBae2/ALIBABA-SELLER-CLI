@@ -82,9 +82,9 @@ TASK_TOOLS = {
     "seller_onboarding_guidance": (
         "운영자에게 안내할 인증·인허가 서류 등록 및 심사 확인 절차를 반환합니다.", ()),
     "seller_weekly_ads": (
-        "지정한 연속 7일의 광고 실적표를 조회합니다. 기간은 미국 태평양 날짜입니다.", ("account", "start", "end")),
+        "지정한 연속 7일의 광고 실적표를 조회합니다. report_timezone은 America/Los_Angeles입니다.", ("account", "start", "end")),
     "seller_weekly_report": (
-        "지정한 연속 7일의 광고·상점·문의 리포트 원천표와 조회 상태를 반환합니다.", ("account", "start", "end")),
+        "지정한 연속 7일의 광고·상점·문의 리포트 원천표와 조회 상태를 반환합니다. 광고 report_timezone은 America/Los_Angeles입니다.", ("account", "start", "end")),
     "seller_campaigns": (
         "지정 기간의 읽기 전용 캠페인 설정과 일별 성과를 반환합니다.", ("account", "start", "end")),
 }
@@ -246,8 +246,12 @@ def execute_cli(argv, require_full_week=False):
         passed = {"mode": _count(data)[0], "rows": _count(data)[1], "stderr": _pattern(proc.stderr)}
         out = {"success": proc.returncode == 0, "rc": proc.returncode, "data": data,
                "stdout": proc.stdout, "stderr": proc.stderr[-20000:], "passed": passed}
-        if require_full_week and out["success"] and "아직 집계 전" in proc.stderr:
-            out.update(success=False, reason="period_clipped")
+        if require_full_week and out["success"]:
+            missing = data.get("missing_dates") if isinstance(data, dict) else None
+            if missing:
+                out.update(success=False, reason="partial_period", incomplete=True)
+            elif "아직 집계 전" in proc.stderr:  # compatibility fallback for older CLI output
+                out.update(success=False, reason="period_clipped", incomplete=True)
     except subprocess.TimeoutExpired:
         out = {"success": False, "rc": None, "reason": "timeout_1800s", "data": None}
     except OSError as e:
@@ -347,6 +351,13 @@ def weekly_report(node, cli, account, start, end):
             campaign_rows = data.get("campaign_day")
             sections[table]["account_spend_basis"] = "campaign_day sum (account tables overlap by source_table)"
             sections[table]["campaign_day"] = campaign_rows if isinstance(campaign_rows, list) else None
+            for key in ("report_timezone", "server_timezone_note", "server_available_until",
+                        "covered_dates", "missing_dates", "missing_date_reasons", "table_coverage",
+                        "incomplete", "period_total_basis", "period_totals", "seven_day_totals"):
+                if key in data:
+                    sections[table][key] = data[key]
+            if data.get("missing_dates"):
+                sections[table].update(success=False, reason="partial_period", incomplete=True)
         if reason:
             sections[table]["reason"] = reason
     success = all(section["success"] for section in sections.values())
@@ -411,14 +422,26 @@ def campaign_report(node, cli, account, start, end):
     performance = {}
     for row in days or []:
         performance.setdefault(str(row.get("campaign_id") or ""), []).append(row)
-    joined = [{**campaign, "campaign_day": performance.get(str(campaign.get("campaign_id") or ""), [])}
+    def attach(campaign, rows):
+        values = [row.get("spend") for row in rows if row.get("spend") is not None]
+        return {**campaign, "campaign_day": rows,
+                "period_spend": sum(values) if rows and values else None,
+                **({"period_spend_reason": "no_raw_rows"} if not rows else {})}
+
+    joined = [attach(campaign, performance.get(str(campaign.get("campaign_id") or ""), []))
               for campaign in campaigns or []]
     known = {str(c.get("campaign_id") or "") for c in campaigns or []}
-    joined.extend({"campaign_id": cid, "campaign_title": "", "campaign_title_reason": "campaign_not_found",
-                   "campaign_day": rows} for cid, rows in performance.items() if cid not in known)
-    return {"success": success, "rc": 0 if success else 1, "data": {
+    joined.extend(attach({"campaign_id": cid, "campaign_title": "", "campaign_title_reason": "campaign_not_found"}, rows)
+                  for cid, rows in performance.items() if cid not in known)
+    ads = outputs["ads report"].get("data") or {}
+    partial = bool(ads.get("missing_dates"))
+    return {"success": success and not partial, "rc": 0 if success and not partial else 1,
+            **({"reason": "partial_period", "incomplete": True} if partial else {}), "data": {
         "requested_period": {"start": start, "end": end}, "campaigns": joined,
-        "join_key": "campaign_id", "sources": ["ads campaigns", "ads report"]}}
+        "join_key": "campaign_id", "sources": ["ads campaigns", "ads report"],
+        **{key: ads[key] for key in ("report_timezone", "server_timezone_note", "server_available_until",
+                                     "covered_dates", "missing_dates", "missing_date_reasons", "table_coverage",
+                                     "period_total_basis") if key in ads}}}
 
 
 class InvalidParams(ValueError):

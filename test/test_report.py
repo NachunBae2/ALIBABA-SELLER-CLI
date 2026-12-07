@@ -329,6 +329,53 @@ class ZeroNotices(unittest.TestCase):
         self.assertIn("기간 안 문의 0건(마지막 문의 2026-07-01", line)
 
 
+class AdsPeriodCoverage(unittest.TestCase):
+    def account_record(self, days, available_until=None):
+        record = range_record("component_ggs_whole_site_offline_account", [
+            {"timeUs": m(day), "cost": m(0), "clickCnt": m(0), "impsCnt": m(0), "cvr3": m(0)}
+            for day in days])
+        if available_until:
+            record["json"]["data"]["dynamic"] = {"filter": {"data": {"calendar": {
+                "queryResult": {"beginDateTime": "2026-06-08 00:00:00",
+                                "endDateTime": available_until + " 00:00:00"}}}}}
+        return record
+
+    def test_six_of_seven_days_marks_server_range_partial_and_keeps_only_covered_total(self):
+        days = ["2026-11-%02d" % day for day in (30,)] + ["2026-12-%02d" % day for day in range(1, 6)]
+        dump = write_dump({"ads-report": [self.account_record(days, "2026-12-05")]},
+                          start="2026-11-30", end="2026-12-06")
+        out = run("ads-report", [dump], start="2026-11-30", end="2026-12-06")
+        self.assertEqual(out["covered_dates"], days)
+        self.assertEqual(out["missing_dates"], ["2026-12-06"])
+        self.assertEqual(out["missing_date_reasons"], [{"date": "2026-12-06", "reason": "after_server_range"}])
+        self.assertTrue(out["incomplete"])
+        self.assertEqual(out["reason"], "partial_period")
+        self.assertEqual(out["server_available_until"], "2026-12-05")
+        self.assertEqual(out["period_total_basis"], "covered_dates_only")
+        self.assertEqual(out["period_totals"]["spend"], 0)
+        self.assertIsNone(out["seven_day_totals"])
+        self.assertEqual(out["report_timezone"], "America/Los_Angeles")
+        self.assertEqual(out["server_timezone_note"], "서버 메타에 시간대 없음")
+
+    def test_all_seven_days_keeps_complete_total(self):
+        days = ["2026-11-30"] + ["2026-12-%02d" % day for day in range(1, 7)]
+        dump = write_dump({"ads-report": [self.account_record(days, "2026-12-06")]},
+                          start="2026-11-30", end="2026-12-06")
+        out = run("ads-report", [dump], start="2026-11-30", end="2026-12-06")
+        self.assertNotIn("incomplete", out)
+        self.assertEqual(out["missing_dates"], [])
+        self.assertEqual(out["seven_day_totals"]["spend"], 0)
+
+    def test_empty_campaign_table_does_not_assert_zero_spend(self):
+        days = ["2026-11-30"] + ["2026-12-%02d" % day for day in range(1, 7)]
+        dump = write_dump({"ads-report": [self.account_record(days),
+                                          range_record("component_ggs_whole_site_offline_campaign", [])]},
+                          start="2026-11-30", end="2026-12-06")
+        out = run("ads-report", [dump], start="2026-11-30", end="2026-12-06")
+        self.assertEqual(out["table_coverage"]["campaign_day"]["reason"], "no_raw_rows")
+        self.assertEqual(out["campaign_day"], [])
+
+
 def pa_month(month, products):
     return {"url": "https://mydata.alibaba.com/self/.json", "replay": {"kind": "extra", "tag": "product_stats.month." + month},
             "json": {"value": {"products": {"data": [
