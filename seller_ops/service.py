@@ -82,7 +82,7 @@ class SellerOps:
     def company_get(self, **a):
         return self._get("company", self.company_id)
 
-    def doc_add(self, file, kind, title, idempotency_key=None, **a):
+    def doc_add(self, file, kind, title, language="en", version="1", approved=False, idempotency_key=None, **a):
         if kind not in ("brochure", "proposal", "other"):
             raise OpsError("invalid_kind", "invalid document kind")
         source = Path(file)
@@ -98,13 +98,16 @@ class SellerOps:
                 "id": oid,
                 "kind": kind,
                 "title": title,
+                "language": language,
+                "version": str(version),
+                "approved": bool(approved),
                 "sha256": digest,
                 "file": str(target),
                 "created_at": now(),
             }
 
         return self._idem(
-            "doc", key, {"sha256": digest, "kind": kind, "title": title}, create
+            "doc", key, {"sha256": digest, "kind": kind, "title": title, "language": language, "version": str(version), "approved": bool(approved)}, create
         )
 
     def doc_list(self, **a):
@@ -123,6 +126,8 @@ class SellerOps:
     ):
         self._get("case", case_id)
         doc = self._get("doc", doc_id)
+        if not doc.get("approved", False):
+            raise OpsError("document_not_approved", "only an approved document version may be sent")
         key = idempotency_key or case_id + ":" + doc["sha256"]
         payload = {"case_id": case_id, "doc_id": doc_id, "sha256": doc["sha256"]}
         if not send:
@@ -140,6 +145,41 @@ class SellerOps:
                 kind="document",
             ),
         )
+
+    def pricelist_set(self, items, notes=None, source_doc_id=None, **a):
+        if source_doc_id:
+            self._get("doc", source_doc_id)
+        for item in items:
+            for tier in item.get("tiers", []):
+                if int(tier["min_qty"]) < 1 or __import__("decimal").Decimal(str(tier["unit_price"])) < 0:
+                    raise OpsError("invalid_pricelist", "invalid quantity tier")
+        value = {"id": "current", "items": items, "notes": notes or [], "source_doc_id": source_doc_id, "updated_at": now()}
+        return self.s.put("pricelist", "current", value)
+
+    def pricelist_get(self, **a):
+        return self._get("pricelist", "current")
+
+    def setup_check(self, stage, mock=None, **a):
+        if stage not in ("account", "materials", "rules", "channels", "test", "active"):
+            raise OpsError("invalid_stage", "unknown setup stage")
+        checks = {"account": bool(mock or self.s.get("setup", "account")), "materials": bool(self.s.list("doc") and self.s.get("pricelist", "current")), "rules": any(x.get("active") for x in self.s.list("flow")), "channels": bool(self.s.list("channel")), "test": bool(self.s.get("setup", "test")), "active": any(x.get("active") for x in self.s.list("flow"))}
+        passed = checks[stage]
+        evidence = {"checked_at": now(), "result": "passed" if passed else "failed"}
+        self.s.put("setup", stage, {"id": stage, "passed": passed, "evidence": evidence})
+        return {"stage": stage, "state": "done" if passed else "blocked", "evidence": evidence}
+
+    def setup_status(self, **a):
+        labels = {"account":"계정 연결", "materials":"소개서/제안서·상품 자료·가격표", "rules":"영업 규칙", "channels":"알림 채널", "test":"미리보기 시험", "active":"활성화"}
+        rows = []
+        for stage, label in labels.items():
+            saved = self.s.get("setup", stage); passed = bool(saved and saved.get("passed"))
+            if stage == "materials": passed = bool(self.s.list("doc") and self.s.get("pricelist", "current"))
+            elif stage == "rules": passed = bool(self.s.list("flow"))
+            elif stage == "channels": passed = bool(self.s.list("channel"))
+            elif stage == "active": passed = any(x.get("active") for x in self.s.list("flow"))
+            blockers = [] if passed else [{"code": stage + "_required", "message": label + " 필요", "fix_tool": "setup_check"}]
+            rows.append({"stage": stage, "label": label, "state": "done" if passed else ("blocked" if stage == "account" else "todo"), "blockers": blockers, "evidence": (saved or {}).get("evidence")})
+        return {"stages": rows}
 
     def case_ingest(
         self,
@@ -191,7 +231,9 @@ class SellerOps:
         return {"processed": 1, "case": public_case(case)}
 
     def case_get(self, case_id, **a):
-        return public_case(self._get("case", case_id))
+        case = public_case(self._get("case", case_id))
+        case["extraction"] = self.case_extract(case_id)
+        return case
 
     def case_list(
         self,
@@ -293,19 +335,42 @@ class SellerOps:
         **a,
     ):
         self._get("case", case_id)
-        try:
-            computed = total(items, shipping_fee)
-        except ValueError as e:
-            raise OpsError("invalid_money", str(e))
+        price = self.s.get("pricelist", "current")
+        resolved, needs_review = [], False
+        for item in items:
+            row = dict(item); qty = int(row.get("qty", 0))
+            if row.get("unit_price") is None and price:
+                product = next((x for x in price["items"] if x["sku"] == row.get("sku")), None)
+                tiers = [x for x in (product or {}).get("tiers", []) if qty >= int(x["min_qty"])]
+                if tiers:
+                    tier = max(tiers, key=lambda x: int(x["min_qty"])); row["unit_price"] = str(tier["unit_price"]); row["currency"] = product["currency"]
+            if row.get("unit_price") is None: needs_review = True
+            resolved.append(row)
+        freight_pending = not shipping_fee or shipping_fee.get("status") == "pending"
+        if freight_pending:
+            currencies = {x.get("currency") for x in resolved if x.get("currency")}
+            if any(x.get("unit_price") is None for x in resolved) or len(currencies) != 1:
+                subtotal = None
+            else:
+                subtotal = {"amount": str(sum(__import__("decimal").Decimal(str(x["unit_price"])) * int(x["qty"]) for x in resolved).quantize(__import__("decimal").Decimal("0.01"))), "currency": currencies.pop()}
+            computed = None
+            shipping_fee = {"status": "pending"}
+        else:
+            try: computed = total(resolved, shipping_fee)
+            except ValueError as e: raise OpsError("invalid_money", str(e))
+            subtotal = {"amount": str(__import__("decimal").Decimal(computed["amount"]) - __import__("decimal").Decimal(shipping_fee["amount"])), "currency": computed["currency"]}
         if total_amount and total_amount != computed:
             raise OpsError("total_mismatch", "provided total does not match")
         payload = {
             "case_id": case_id,
-            "items": items,
+            "items": resolved,
             "shipping_fee": shipping_fee,
             "incoterm": incoterm,
             "valid_until": valid_until,
+            "items_subtotal": subtotal,
+            "final_total": computed,
             "total": computed,
+            "needs_review": needs_review or freight_pending,
         }
         return self._idem(
             "order",
@@ -330,17 +395,20 @@ class SellerOps:
 
     def quote_create(self, order_id, valid_until, idempotency_key, **a):
         order = self._get("order", order_id)
-        try:
-            computed = total(order["items"], order["shipping_fee"])
-        except ValueError as e:
-            raise OpsError("invalid_money", str(e))
-        if computed != order["total"]:
-            raise OpsError("total_mismatch", "order snapshot total mismatch")
+        pending = order["shipping_fee"].get("status") == "pending"
+        if pending: computed = None
+        else:
+            try: computed = total(order["items"], order["shipping_fee"])
+            except ValueError as e: raise OpsError("invalid_money", str(e))
+            if computed != order["total"]: raise OpsError("total_mismatch", "order snapshot total mismatch")
         payload = {
             "order_id": order_id,
             "valid_until": valid_until,
             "order_snapshot": order,
             "total": computed,
+            "items_subtotal": order.get("items_subtotal"),
+            "freight": order["shipping_fee"],
+            "final_total": computed,
         }
         return self._idem(
             "quote",
@@ -443,6 +511,9 @@ class SellerOps:
                 self.s.put("flow", other["id"], other)
         flow["active"] = True
         self.s.put("flow", flow_id, flow)
+        evidence = {"checked_at": now(), "result": "passed"}
+        self.s.put("setup", "active", {"id": "active", "passed": True, "evidence": evidence})
+        self.s.put("setup", "rules", {"id": "rules", "passed": True, "evidence": evidence})
         return flow
 
     def flow_deactivate(self, flow_id, **a):
@@ -450,6 +521,34 @@ class SellerOps:
         flow["active"] = False
         self.s.put("flow", flow_id, flow)
         return flow
+
+    def flow_describe(self, flow_id, **a):
+        flow = self._get("flow", flow_id)
+        nodes, edges = [], []
+        for index, step in enumerate(flow["steps"]):
+            config = step.get("config", {})
+            nodes.append({"id": step["id"], "kind": step["kind"], "label": config.get("label", step["kind"]), "question": config.get("question"), "fields": config.get("fields", [])})
+            if index + 1 < len(flow["steps"]):
+                edges.append({"from": step["id"], "to": flow["steps"][index + 1]["id"], "condition": "next"})
+            if step["kind"] == "condition":
+                for branch in ("then", "else"):
+                    if config.get(branch): edges.append({"from": step["id"], "to": config[branch], "condition": {branch: config.get("when")}})
+        return {"id": flow["id"], "name": flow["name"], "version": flow["version"], "active": flow["active"], "nodes": nodes, "edges": edges}
+
+    def flow_preview(self, sample_message, flow_id=None, active=False, **a):
+        flow = self._get("flow", flow_id) if flow_id else next((x for x in self.s.list("flow") if x.get("active")), None)
+        if not flow: raise OpsError("not_found", "flow not found")
+        info = extract([sample_message], self.s.list("field")); path, questions, drafts = [], [], []
+        for step in flow["steps"]:
+            path.append(step["id"]); config = step.get("config", {})
+            if step["kind"] == "ask_missing":
+                missing = [x for x in config.get("fields", []) if x not in info["fields_present"]]
+                if missing: questions.append({"fields": missing, "question": config.get("question")})
+            if step["kind"] in ("send_document", "reply"): drafts.append(config.get("text", ""))
+        previous = self.s.get("setup", "test") or {}
+        count = previous.get("evidence", {}).get("preview_count", 0) + 1
+        self.s.put("setup", "test", {"id":"test", "passed":True, "evidence":{"checked_at":now(), "result":"passed", "preview_count":count}})
+        return {"flow_id": flow["id"], "version": flow["version"], "path": path, "extracted": info, "questions": questions, "drafts": drafts, "next_action": questions[0] if questions else "complete", "deliveries": 0}
 
     def flow_run_event(self, event, max_retries=3, now_value=None, sleep=None, **a):
         """Ingest an event and create or resume one deterministic flow run."""
@@ -532,6 +631,13 @@ class SellerOps:
             )
         ]
         fields = self.case_extract(case_id)["fields_present"]
+        extraction = self.case_extract(case_id)
+        handoff = [x for x in extraction.get("intents", []) if x in ("price_negotiation", "delivery_guarantee")]
+        if handoff:
+            run.update(state="needs_review", assignee="sales_owner", next_action="가격·납기 확인", due_at=now_value or now(), intents=handoff)
+            run["steps"].append({"step_id": "handoff", "kind": "handoff", "status": "needs_review", "result": {"intents": handoff, "draft": {"text": "담당자가 확인 후 답변하겠습니다.", "needsReview": True}}})
+            self.s.put("run", run["id"], run)
+            return {"processed": 1, "runs_created": 0 if waiting else 1, "run": run, "deliveries": 0}
         index_by_id = {step["id"]: i for i, step in enumerate(flow["steps"])}
         index = start_index
         while index < len(flow["steps"]):
@@ -645,6 +751,22 @@ class SellerOps:
     def case_timeline(self, case_id, **a):
         self._get("case", case_id)
         return {"case_id": case_id, "runs": self.run_list(case_id)["items"]}
+
+    def ops_board(self, filters=None, **a):
+        items = []
+        for case in self.s.list("case"):
+            runs = self.run_list(case["id"])["items"]
+            run = runs[-1] if runs else {}
+            waiting = run.get("waiting_for", {})
+            items.append({"case_id": case["id"], "current_stage": run.get("current_step_id", run.get("state", "new")), "waiting_reason": "missing_fields" if waiting.get("fields") else None, "next_action": run.get("next_action") or waiting or None, "assignee": run.get("assignee"), "due_at": run.get("due_at"), "last_message_at": case.get("updated_at"), "fields": {key: {"state": "present", "masked": str(value)[:1] + "***"} for key, value in self.case_extract(case["id"])["fields_present"].items()}})
+        return {"items": items}
+
+    def case_position(self, case_id, **a):
+        self._get("case", case_id)
+        runs = self.run_list(case_id)["items"]
+        if not runs: return {"case_id": case_id, "current_node": None, "path": [], "waiting": None}
+        run = runs[-1]
+        return {"case_id": case_id, "flow": self.flow_describe(run["flow_id"]), "current_node": run.get("current_step_id"), "path": [x["step_id"] for x in run.get("steps", [])], "waiting": run.get("waiting_for")}
 
     def channel_add(self, name, kind="mock", idempotency_key=None, **a):
         """Add a mock notification channel."""

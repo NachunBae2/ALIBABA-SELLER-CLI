@@ -16,8 +16,9 @@ def parser():
     root = argparse.ArgumentParser(prog="alibaba-ops")
     root.add_argument("--company", required=True)
     areas = root.add_subparsers(dest="domain", required=True, title="areas")
+    descriptions = {"setup":"세팅: 계정 연결·자료·가격표·단계별 상태", "flow":"플로우: 영업 정책·단계·미리보기", "sales":"영업: 문의·답변·진행 상태", "deal":"거래: 주문 초안·견적", "notify":"알림: mock 채널·알림 기록", "ads":"광고: 내보낸 보고서 조회", "cert":"인증: 공식 연동 상태", "report":"보고: 운영 성과 요약"}
     for domain, tools in DOMAINS.items():
-        area = areas.add_parser(domain, help=domain + " operations")
+        area = areas.add_parser(domain, help=descriptions[domain], description=descriptions[domain])
         commands = area.add_subparsers(dest="command", required=True)
         groups = {}
         for spec in tools:

@@ -13,4 +13,6 @@ TOOLS = [
     tool("validate", "flow_validate", "Validate flow", ("flow_id",), True),
     tool("activate", "flow_activate", "Activate flow", ("flow_id",)),
     tool("deactivate", "flow_deactivate", "Deactivate flow", ("flow_id",)),
+    tool("preview", "flow_preview", "기록·발송 없는 플로우 미리보기", ("sample_message",), True),
+    tool("describe", "flow_describe", "앱 표시용 플로우 그래프", ("flow_id",), True),
 ]

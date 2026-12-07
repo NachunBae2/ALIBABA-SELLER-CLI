@@ -30,4 +30,6 @@ TOOLS = [
     tool("run_event", "flow_run_event", "Run event", ("event",)),
     tool("run_get", "run_get", "Get run", ("run_id",), True),
     tool("run_list", "run_list", "List runs", read_only=True),
+    tool("board", "ops_board", "문의 운영 보드(가린 값)", read_only=True),
+    tool("case_position", "case_position", "플로우 위 문의 위치", ("case_id",), True),
 ]
