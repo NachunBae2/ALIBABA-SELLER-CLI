@@ -122,6 +122,37 @@ class AuthReasons(unittest.TestCase):
                          ["saved_cookie_unavailable", "not_attempted", "not_attempted"])
         self.assertIn("미시도(not_attempted)", stdout)
 
+    def test_all_interruptions_mark_remaining_pages_not_attempted(self):
+        pages = [{"key": key, "url": "https://invalid.test"} for key in ("first", "second", "third")]
+        for status, expected_rc in (("login_expired", 3), ("bot_blocked", 5), ("wrong_account", 3)):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as td:
+                summary = {"key": "first", "status": status, "records": 1,
+                           "replays": 0, "tables": 0, "metrics": {}}
+                rc, stdout, _ = self.invoke_raw(["--out", td], load_pages=Mock(return_value=pages),
+                    run_capture=Mock(return_value={"status": status, "records": [{}]}),
+                    write_page=Mock(return_value=(summary, [])), scan=Mock(return_value=[]))
+                manifest = json.loads((Path(td) / "manifest.json").read_text())
+                self.assertEqual(rc, expected_rc)
+                self.assertEqual([p["status"] for p in manifest["pages"]],
+                                 [status, "not_attempted", "not_attempted"])
+                self.assertEqual(stdout.count("미시도(not_attempted)"), 2)
+
+    def test_resume_retries_manifest_pages_marked_not_attempted(self):
+        pages = [{"key": key, "url": "https://invalid.test"} for key in ("first", "second")]
+        summaries = [({"key": key, "status": "ok", "records": 1,
+                      "replays": 0, "tables": 0, "metrics": {}}, []) for key in ("first", "second")]
+        capture = Mock(side_effect=[{"status": "ok", "records": [{}]},
+                                    {"status": "ok", "records": [{}]}])
+        with tempfile.TemporaryDirectory() as td:
+            Path(td, "manifest.json").write_text(json.dumps({
+                "start": "2026-11-08", "end": "2026-12-07", "pages": [
+                    {"key": "first", "status": "ok"},
+                    {"key": "second", "status": "not_attempted"}]}))
+            rc, _, _ = self.invoke_raw(["--out", td, "--resume"], load_pages=Mock(return_value=pages),
+                run_capture=capture, write_page=Mock(side_effect=summaries), scan=Mock(return_value=[]))
+        self.assertEqual(rc, 0)
+        self.assertEqual([call.args[0]["key"] for call in capture.call_args_list], ["first", "second"])
+
     def test_cookie_reads_ignore_four_unusable_credential_sources(self):
         accounts = (
             {"keychainService": "browser-saved-login:chrome", "keychainAccount": "ref"},

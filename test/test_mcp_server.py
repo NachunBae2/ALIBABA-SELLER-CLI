@@ -2,6 +2,7 @@ from hashlib import sha256
 import importlib.util
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -26,6 +27,52 @@ def tool(name, **arguments):
 
 
 class McpCoverage(unittest.TestCase):
+    def run_isolated_server(self, root, config=None):
+        server = Path(root) / 'gateway' / 'mcp_server.py'
+        server.parent.mkdir(parents=True)
+        shutil.copy2(PATH, server)
+        config_path = Path(root) / 'gateway-config.json'
+        if config is not None:
+            config_path.write_text(json.dumps(config), encoding='utf-8')
+        request = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}) + '\n'
+        env = {'SELLER_GW_CONFIG': str(config_path)}
+        return subprocess.run([sys.executable, str(server)], input=request, text=True,
+                              capture_output=True, cwd=PATH.parents[2], env=env, check=False)
+
+    def test_standalone_server_without_registry_starts_and_lists_tools(self):
+        with tempfile.TemporaryDirectory() as td:
+            proc = self.run_isolated_server(td)
+        self.assertEqual(proc.returncode, 0)
+        self.assertTrue(json.loads(proc.stdout)['result']['tools'])
+        self.assertEqual(proc.stderr.count('warning: auth reason registry unavailable'), 1)
+
+    def test_server_finds_registry_via_configured_seller_cli(self):
+        with tempfile.TemporaryDirectory() as td:
+            proc = self.run_isolated_server(td, {'SELLER_CLI': str(PATH.parents[2] / 'bin' / 'alibaba-data.mjs')})
+        self.assertEqual(proc.returncode, 0)
+        self.assertTrue(json.loads(proc.stdout)['result']['tools'])
+        self.assertEqual(proc.stderr, '')
+
+    def test_nonliteral_registry_warns_but_server_starts(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / 'seller'
+            (root / 'engine').mkdir(parents=True)
+            (root / 'bin').mkdir()
+            (root / 'engine' / 'auth_reasons.py').write_text('AUTH_REASONS = dict()\n', encoding='utf-8')
+            proc = self.run_isolated_server(Path(td) / 'install',
+                                            {'SELLER_CLI': str(root / 'bin' / 'alibaba-data.mjs')})
+        self.assertEqual(proc.returncode, 0)
+        self.assertTrue(json.loads(proc.stdout)['result']['tools'])
+        self.assertEqual(proc.stderr.count('warning: auth reason registry unavailable'), 1)
+
+    def test_node_marker_and_mcp_ast_read_identical_registry(self):
+        script = "import('./lib/cli.mjs').then(m => console.log(JSON.stringify(m.authReasons())))"
+        node = subprocess.run(['node', '-e', script], cwd=PATH.parents[2], text=True,
+                              capture_output=True, check=True)
+        registry = json.loads(node.stdout)
+        self.assertEqual(MCP.AUTH_REASON_NEXT,
+                         {reason: fields['next'] for reason, fields in registry.items()})
+
     def test_execute_cli_extracts_machine_readable_auth_failure(self):
         contract = {"auth_reason": "no_browser_session", "account": "fixture", "next": "브라우저 로그인"}
         proc = subprocess.CompletedProcess([], 3, "", "detail\n" + json.dumps(contract, ensure_ascii=False) + "\n")
@@ -45,6 +92,11 @@ class McpCoverage(unittest.TestCase):
             with self.subTest(invalid=invalid):
                 line = json.dumps({"auth_reason": invalid})
                 self.assertEqual(MCP.auth_failure(line, 3), {})
+
+    def test_missing_registry_forwards_reason_without_next(self):
+        line = json.dumps({'auth_reason': 'no_browser_session', 'next': 'untrusted'})
+        with patch.object(MCP, 'AUTH_REASON_NEXT', {}):
+            self.assertEqual(MCP.auth_failure(line, 3), {'auth_reason': 'no_browser_session'})
 
     def test_read_tools_preserve_auth_contract_and_redact_secrets(self):
         failure = {"success": False, "rc": 3, "auth_reason": "no_browser_session",

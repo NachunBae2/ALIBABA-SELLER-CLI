@@ -523,6 +523,14 @@ def main(argv=None):
     manifest = {"account": a.account, "start": a.start_d.isoformat(), "end": a.end_d.isoformat(),
                 "generatedAt": dt.datetime.now().astimezone().isoformat(timespec="seconds"), "pages": []}
     files, code = [], 0
+    def mark_remaining_not_attempted(page_index):
+        for pending in pages[page_index + 1:]:
+            summary = {"key": pending["key"], "status": "not_attempted", "records": 0,
+                       "replays": 0, "tables": 0, "metrics": {}}
+            summary.update(page_meta(pending, a))
+            manifest["pages"].append(summary)
+            print("%-28s %-15s 미시도(not_attempted)" %
+                  (pending["key"], "not_attempted"), flush=True)
     for page_index, pg in enumerate(pages):
         previous = []
         prior_path = os.path.join(out_dir, "raw", pg["key"] + ".jsonl")
@@ -590,21 +598,19 @@ def main(argv=None):
             break
         if st == "wrong_account":
             code = EXIT_ACCOUNT
+            mark_remaining_not_attempted(page_index)
             break
         if st == "login_expired":
             code = EXIT_LOGIN
+            mark_remaining_not_attempted(page_index)
             break
         if st == "saved_cookie_unavailable":
             code = EXIT_LOGIN
-            for pending in pages[page_index + 1:]:
-                summary = {"key": pending["key"], "status": "not_attempted", "records": 0,
-                           "replays": 0, "tables": 0, "metrics": {}}
-                summary.update(page_meta(pending, a))
-                manifest["pages"].append(summary)
-                print("%-28s %-15s 미시도(not_attempted)" % (pending["key"], "not_attempted"), flush=True)
+            mark_remaining_not_attempted(page_index)
             break
         if st == "bot_blocked":
             code = EXIT_BLOCKED
+            mark_remaining_not_attempted(page_index)
             break
         if st != "ok":  # a runner that died (aside_failed, chrome_failed, ...) is a failure, not an empty page
             print("%s: %s %s" % (pg["key"], st, res.get("detail") or ""), file=sys.stderr)

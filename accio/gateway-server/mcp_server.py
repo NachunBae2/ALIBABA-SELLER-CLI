@@ -40,20 +40,26 @@ ACCOUNT = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 def _auth_reason_next():
     """Read the Python-owned registry without maintaining an MCP-side copy."""
-    roots = [Path(HERE), Path.cwd()]
+    roots = [Path(HERE)]
     config_path = Path(os.environ.get("SELLER_GW_CONFIG") or Path(HERE) / "config.json")
     try:
         roots.append(Path(json.loads(config_path.read_text(encoding="utf-8"))["SELLER_CLI"]))
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    candidates = (ancestor / "engine" / "auth_reasons.py"
-                  for root in roots for ancestor in (root, *root.parents))
-    registry = next(path for path in candidates if path.is_file())
-    tree = ast.parse(registry.read_text(encoding="utf-8"), filename=str(registry))
-    assignment = next(node for node in tree.body if isinstance(node, ast.Assign)
-                      and any(isinstance(target, ast.Name) and target.id == "AUTH_REASONS"
-                              for target in node.targets))
-    return {reason: fields["next"] for reason, fields in ast.literal_eval(assignment.value).items()}
+    try:
+        candidates = (ancestor / "engine" / "auth_reasons.py"
+                      for root in roots for ancestor in (root, *root.parents))
+        registry = next(path for path in candidates if path.is_file())
+        tree = ast.parse(registry.read_text(encoding="utf-8"), filename=str(registry))
+        assignment = next(node for node in tree.body if isinstance(node, ast.Assign)
+                          and any(isinstance(target, ast.Name) and target.id == "AUTH_REASONS"
+                                  for target in node.targets))
+        value = ast.literal_eval(assignment.value)
+        return {reason: fields["next"] for reason, fields in value.items()}
+    except (OSError, SyntaxError, ValueError, TypeError, KeyError, AttributeError, StopIteration) as exc:
+        print("warning: auth reason registry unavailable; forwarding reason codes without next (%s)" %
+              type(exc).__name__, file=sys.stderr)
+        return {}
 
 
 AUTH_REASON_NEXT = _auth_reason_next()
@@ -245,6 +251,8 @@ def auth_failure(stderr, rc=None):
         reason = value.get("auth_reason") if isinstance(value, dict) else None
         if not isinstance(reason, str):
             continue
+        if not AUTH_REASON_NEXT:
+            return {"auth_reason": reason}
         if reason in AUTH_REASON_NEXT:
             return {"auth_reason": reason, "next": AUTH_REASON_NEXT[reason]}
     return {}
