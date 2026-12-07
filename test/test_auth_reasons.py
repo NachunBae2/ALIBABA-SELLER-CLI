@@ -124,7 +124,11 @@ class AuthReasons(unittest.TestCase):
 
     def test_all_interruptions_mark_remaining_pages_not_attempted(self):
         pages = [{"key": key, "url": "https://invalid.test"} for key in ("first", "second", "third")]
-        for status, expected_rc in (("login_expired", 3), ("bot_blocked", 5), ("wrong_account", 3)):
+        cases = (("session_expired", 2), ("session_expired_or_captcha", 2),
+                 ("login_expired", 3), ("saved_cookie_unavailable", 3),
+                 ("bot_blocked", 5), ("wrong_account", 3))
+        self.assertEqual({status for status, _ in cases}, set(raw.AUTH_INTERRUPTION_EXITS))
+        for status, expected_rc in cases:
             with self.subTest(status=status), tempfile.TemporaryDirectory() as td:
                 summary = {"key": "first", "status": status, "records": 1,
                            "replays": 0, "tables": 0, "metrics": {}}
@@ -144,14 +148,23 @@ class AuthReasons(unittest.TestCase):
         capture = Mock(side_effect=[{"status": "ok", "records": [{}]},
                                     {"status": "ok", "records": [{}]}])
         with tempfile.TemporaryDirectory() as td:
+            raw_dir = Path(td, "raw")
+            raw_dir.mkdir()
+            first_record = {"seq": 0, "text": "existing raw"}
+            Path(raw_dir, "first.jsonl").write_text(json.dumps(first_record) + "\n")
             Path(td, "manifest.json").write_text(json.dumps({
                 "start": "2026-11-08", "end": "2026-12-07", "pages": [
                     {"key": "first", "status": "ok"},
                     {"key": "second", "status": "not_attempted"}]}))
-            rc, _, _ = self.invoke_raw(["--out", td, "--resume"], load_pages=Mock(return_value=pages),
+            rc, _, _ = self.invoke_raw(["--out", td, "--resume", "--start", "2026-11-08",
+                                        "--end", "2026-12-07"], load_pages=Mock(return_value=pages),
                 run_capture=capture, write_page=Mock(side_effect=summaries), scan=Mock(return_value=[]))
+            manifest = json.loads(Path(td, "manifest.json").read_text())
         self.assertEqual(rc, 0)
         self.assertEqual([call.args[0]["key"] for call in capture.call_args_list], ["first", "second"])
+        self.assertEqual(capture.call_args_list[0].args[3], [first_record])
+        self.assertEqual(capture.call_args_list[1].args[3], [])
+        self.assertEqual(next(page for page in manifest["pages"] if page["key"] == "second")["status"], "ok")
 
     def test_cookie_reads_ignore_four_unusable_credential_sources(self):
         accounts = (

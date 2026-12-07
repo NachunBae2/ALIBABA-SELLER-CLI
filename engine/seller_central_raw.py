@@ -40,6 +40,14 @@ REDACT = re.compile(r"((?:[\w-]*(?:csrf|xsrf|token)[\w-]*|_m_h5_tk(?:_enc)?)=)[^
 REDACT_JSON = re.compile(r"(\\?\"[\w-]*(?:csrf|xsrf)[\w-]*\\?\"\s*:\s*\\?\")[^\"\\]+", re.I)
 EXIT_SESSION, EXIT_ACCOUNT, EXIT_SECRET, EXIT_BLOCKED = 2, 3, 4, 5
 EXIT_LOGIN = 3  # login needed: no saved cookies, or still expired after one re-read from the browser
+AUTH_INTERRUPTION_EXITS = {
+    "session_expired": EXIT_SESSION,
+    "session_expired_or_captcha": EXIT_SESSION,
+    "wrong_account": EXIT_ACCOUNT,
+    "login_expired": EXIT_LOGIN,
+    "saved_cookie_unavailable": EXIT_LOGIN,
+    "bot_blocked": EXIT_BLOCKED,
+}
 LOGIN_URL = re.compile(r"^https?://(?:login|passport)\.(?:[\w-]+\.)*alibaba\.com", re.I)
 
 
@@ -523,6 +531,15 @@ def main(argv=None):
     manifest = {"account": a.account, "start": a.start_d.isoformat(), "end": a.end_d.isoformat(),
                 "generatedAt": dt.datetime.now().astimezone().isoformat(timespec="seconds"), "pages": []}
     files, code = [], 0
+    prior_manifest = None
+    prior_manifest_path = os.path.join(out_dir, "manifest.json")
+    if a.resume and os.path.isfile(prior_manifest_path):
+        with open(prior_manifest_path, encoding="utf-8") as fh:
+            prior_manifest = json.load(fh)
+        if (prior_manifest.get("start"), prior_manifest.get("end")) != (a.start_d.isoformat(), a.end_d.isoformat()):
+            raise SystemExit("resume range differs from existing dump; choose a separate output folder")
+    prior_page_status = {p.get("key"): p.get("status") for p in (prior_manifest or {}).get("pages", [])}
+
     def mark_remaining_not_attempted(page_index):
         for pending in pages[page_index + 1:]:
             summary = {"key": pending["key"], "status": "not_attempted", "records": 0,
@@ -534,11 +551,9 @@ def main(argv=None):
     for page_index, pg in enumerate(pages):
         previous = []
         prior_path = os.path.join(out_dir, "raw", pg["key"] + ".jsonl")
+        if a.resume and prior_page_status.get(pg["key"]) == "ok" and not os.path.isfile(prior_path):
+            continue
         if a.resume and os.path.isfile(prior_path):
-            with open(os.path.join(out_dir, "manifest.json"), encoding="utf-8") as fh:
-                prior_manifest = json.load(fh)
-            if (prior_manifest.get("start"), prior_manifest.get("end")) != (a.start_d.isoformat(), a.end_d.isoformat()):
-                raise SystemExit("resume range differs from existing dump; choose a separate output folder")
             with open(prior_path, encoding="utf-8") as fh:
                 previous = [json.loads(line) for line in fh if line.strip()]
         res = run_capture(pg, acc, a, previous)
@@ -593,23 +608,8 @@ def main(argv=None):
         print("%-28s %-15s records=%s replays=%s tables=%s" % (pg["key"], st, summary["records"], summary["replays"], summary["tables"]), flush=True)
         if st != "ok":
             code = code or (3 if pg.get("rangeReplay") or pg.get("operationLogs") else 5)
-        if st in ("session_expired", "session_expired_or_captcha"):
-            code = EXIT_SESSION
-            break
-        if st == "wrong_account":
-            code = EXIT_ACCOUNT
-            mark_remaining_not_attempted(page_index)
-            break
-        if st == "login_expired":
-            code = EXIT_LOGIN
-            mark_remaining_not_attempted(page_index)
-            break
-        if st == "saved_cookie_unavailable":
-            code = EXIT_LOGIN
-            mark_remaining_not_attempted(page_index)
-            break
-        if st == "bot_blocked":
-            code = EXIT_BLOCKED
+        if st in AUTH_INTERRUPTION_EXITS:
+            code = AUTH_INTERRUPTION_EXITS[st]
             mark_remaining_not_attempted(page_index)
             break
         if st != "ok":  # a runner that died (aside_failed, chrome_failed, ...) is a failure, not an empty page
