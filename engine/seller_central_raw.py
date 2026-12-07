@@ -534,12 +534,27 @@ def main(argv=None):
     prior_manifest = None
     prior_manifest_path = os.path.join(out_dir, "manifest.json")
     if a.resume and os.path.isfile(prior_manifest_path):
-        with open(prior_manifest_path, encoding="utf-8") as fh:
-            prior_manifest = json.load(fh)
-        if (prior_manifest.get("start"), prior_manifest.get("end")) != (a.start_d.isoformat(), a.end_d.isoformat()):
-            raise SystemExit("resume range differs from existing dump; choose a separate output folder")
-    prior_page_status = {p.get("key"): p.get("status") for p in (prior_manifest or {}).get("pages", [])}
-
+        reusable_raw = any(os.path.isfile(os.path.join(out_dir, "raw", pg["key"] + ".jsonl"))
+                           for pg in pages)
+        problem = None
+        try:
+            with open(prior_manifest_path, encoding="utf-8") as fh:
+                candidate = json.load(fh)
+            if not isinstance(candidate, dict):
+                problem = "resume manifest must be a JSON object"
+            elif not isinstance(candidate.get("pages"), list):
+                problem = "resume manifest pages must be a list"
+            elif (candidate.get("start"), candidate.get("end")) != (a.start_d.isoformat(), a.end_d.isoformat()):
+                problem = "resume range differs from existing dump; choose a separate output folder"
+            else:
+                prior_manifest = candidate
+        except (OSError, ValueError):
+            problem = "resume manifest is unreadable or invalid JSON"
+        if problem and reusable_raw:
+            print(problem, file=sys.stderr)
+            return 1
+        # With no cache to reuse, the manifest cannot contribute any progress.  Ignore a broken or
+        # differently ranged one and restore the fresh-collection behavior.
     def mark_remaining_not_attempted(page_index):
         for pending in pages[page_index + 1:]:
             summary = {"key": pending["key"], "status": "not_attempted", "records": 0,
@@ -551,8 +566,6 @@ def main(argv=None):
     for page_index, pg in enumerate(pages):
         previous = []
         prior_path = os.path.join(out_dir, "raw", pg["key"] + ".jsonl")
-        if a.resume and prior_page_status.get(pg["key"]) == "ok" and not os.path.isfile(prior_path):
-            continue
         if a.resume and os.path.isfile(prior_path):
             with open(prior_path, encoding="utf-8") as fh:
                 previous = [json.loads(line) for line in fh if line.strip()]
@@ -618,14 +631,13 @@ def main(argv=None):
                 print(note, file=sys.stderr)
             code = code or 1
     mp =os.path.join(out_dir, "manifest.json")
-    if os.path.exists(mp):  # rerun of some pages into an existing folder: keep the other pages' entries
-        try:
-            with open(mp, encoding="utf-8") as fh:
-                prev = json.load(fh)
-            done = {p["key"] for p in manifest["pages"]}
-            manifest["pages"] = [p for p in prev.get("pages", []) if p.get("key") not in done] + manifest["pages"]
-        except (OSError, ValueError):
-            pass
+    if prior_manifest:  # rerun of some pages into an existing folder: keep valid cached page entries
+        done = {p["key"] for p in manifest["pages"]}
+        retained = [p for p in prior_manifest["pages"]
+                    if p.get("key") not in done
+                    and (p.get("status") != "ok"
+                         or os.path.isfile(os.path.join(out_dir, "raw", str(p.get("key")) + ".jsonl")))]
+        manifest["pages"] = retained + manifest["pages"]
     manifest['metrics'] = {key: sum(page.get('metrics', {}).get(key, 0) for page in manifest['pages'])
                            for key in ('collectionTabOpens', 'refreshTabOpens', 'httpRequests', 'asideCalls', 'cookieRefreshes', 'replBatches', 'elapsedSeconds')}
     manifest['transport'] = sorted({p.get('metrics', {}).get('transport', a.transport) for p in manifest['pages']})

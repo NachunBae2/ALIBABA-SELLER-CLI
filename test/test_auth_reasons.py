@@ -166,6 +166,87 @@ class AuthReasons(unittest.TestCase):
         self.assertEqual(capture.call_args_list[1].args[3], [])
         self.assertEqual(next(page for page in manifest["pages"] if page["key"] == "second")["status"], "ok")
 
+    def test_resume_recollects_ok_page_when_raw_is_missing(self):
+        page = {"key": "missing", "url": "https://invalid.test"}
+        capture = Mock(return_value={"key": "missing", "status": "ok", "records": []})
+        with tempfile.TemporaryDirectory() as td:
+            Path(td, "manifest.json").write_text(json.dumps({
+                "start": "2026-11-08", "end": "2026-12-07",
+                "pages": [{"key": "missing", "status": "ok"}]}))
+            rc, _, _ = self.invoke_raw(["--out", td, "--resume", "--start", "2026-11-08",
+                                        "--end", "2026-12-07"], load_pages=Mock(return_value=[page]),
+                                       run_capture=capture, scan=Mock(return_value=[]))
+            manifest = json.loads(Path(td, "manifest.json").read_text())
+            raw_files = {p.stem for p in Path(td, "raw").glob("*.jsonl")}
+            self.assertTrue(Path(td, "raw", "missing.jsonl").is_file())
+        self.assertEqual(rc, 0)
+        capture.assert_called_once_with(page, unittest.mock.ANY, unittest.mock.ANY, [])
+        self.assertEqual({p["key"] for p in manifest["pages"] if p["status"] == "ok"}, raw_files)
+
+    def test_failed_recollection_replaces_prior_ok_manifest_entry(self):
+        page = {"key": "missing", "url": "https://invalid.test"}
+        with tempfile.TemporaryDirectory() as td:
+            Path(td, "manifest.json").write_text(json.dumps({
+                "start": "2026-11-08", "end": "2026-12-07",
+                "pages": [{"key": "missing", "status": "ok"}]}))
+            rc, _, _ = self.invoke_raw(["--out", td, "--resume", "--start", "2026-11-08",
+                                        "--end", "2026-12-07"], load_pages=Mock(return_value=[page]),
+                run_capture=Mock(return_value={"key": "missing", "status": "aside_failed", "records": []}),
+                scan=Mock(return_value=[]))
+            manifest = json.loads(Path(td, "manifest.json").read_text())
+        self.assertNotEqual(rc, 0)
+        self.assertEqual([(p["key"], p["status"]) for p in manifest["pages"]],
+                         [("missing", "aside_failed")])
+
+    def test_zero_record_ok_page_writes_empty_raw_and_is_reused(self):
+        page = {"key": "empty", "url": "https://invalid.test"}
+        capture = Mock(return_value={"key": "empty", "status": "ok", "records": []})
+        with tempfile.TemporaryDirectory() as td:
+            args = ["--out", td, "--resume", "--start", "2026-11-08", "--end", "2026-12-07"]
+            first = self.invoke_raw(args, load_pages=Mock(return_value=[page]),
+                                    run_capture=capture, scan=Mock(return_value=[]))
+            second = self.invoke_raw(args, load_pages=Mock(return_value=[page]),
+                                     run_capture=capture, scan=Mock(return_value=[]))
+            raw_path = Path(td, "raw", "empty.jsonl")
+            self.assertTrue(raw_path.is_file())
+            self.assertEqual(raw_path.read_text(), "")
+        self.assertEqual((first[0], second[0]), (0, 0))
+        self.assertEqual(capture.call_args_list[1].args[3], [])
+
+    def test_bad_or_different_manifest_without_raw_is_ignored(self):
+        page = {"key": "fresh", "url": "https://invalid.test"}
+        cases = ("{", "[]", json.dumps({"pages": {}}),
+                 json.dumps({"start": "2000-01-01", "end": "2000-01-02", "pages": []}))
+        for content in cases:
+            with self.subTest(content=content), tempfile.TemporaryDirectory() as td:
+                Path(td, "manifest.json").write_text(content)
+                capture = Mock(return_value={"key": "fresh", "status": "ok", "records": []})
+                rc, _, stderr = self.invoke_raw(["--out", td, "--resume", "--start", "2026-11-08",
+                                                  "--end", "2026-12-07"], load_pages=Mock(return_value=[page]),
+                                                 run_capture=capture, scan=Mock(return_value=[]))
+                self.assertEqual(rc, 0)
+                self.assertNotIn("Traceback", stderr)
+                capture.assert_called_once()
+
+    def test_different_or_invalid_manifest_with_raw_stops_on_one_line(self):
+        page = {"key": "cached", "url": "https://invalid.test"}
+        cases = ("{", "[]", json.dumps({"pages": {}}),
+                 json.dumps({"start": "2000-01-01", "end": "2000-01-02", "pages": []}))
+        for content in cases:
+            with self.subTest(content=content), tempfile.TemporaryDirectory() as td:
+                raw_dir = Path(td, "raw")
+                raw_dir.mkdir()
+                Path(raw_dir, "cached.jsonl").write_text("")
+                Path(td, "manifest.json").write_text(content)
+                capture = Mock(side_effect=AssertionError("capture should not run"))
+                rc, _, stderr = self.invoke_raw(["--out", td, "--resume", "--start", "2026-11-08",
+                                                  "--end", "2026-12-07"], load_pages=Mock(return_value=[page]),
+                                                 run_capture=capture, scan=Mock(return_value=[]))
+                self.assertNotEqual(rc, 0)
+                self.assertEqual(len(stderr.splitlines()), 1)
+                self.assertNotIn("Traceback", stderr)
+                capture.assert_not_called()
+
     def test_cookie_reads_ignore_four_unusable_credential_sources(self):
         accounts = (
             {"keychainService": "browser-saved-login:chrome", "keychainAccount": "ref"},
