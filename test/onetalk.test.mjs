@@ -1,12 +1,13 @@
 // 테스트 전용 파일 — CLI 실행에 쓰이지 않음. 안의 ID·금액·클릭 수는 동작 확인용 예시 값이며 실제 셀러·고객 데이터가 아님.
 process.env.ALIBABA_SELLER_PYTHON = "python3"; // same launcher name on every OS in these offline tests
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn as spawnChild } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { ONETALK, apiRequest, apiPlan, runApi, Refused } from "../lib/onetalk.mjs";
-import { readSends, sendLogPath, flowAlreadySent } from "../lib/sendlog.mjs";
+import { alreadySent, appendSend, readSends, reserveSend, sendLogPath, flowAlreadySent } from "../lib/sendlog.mjs";
 import { whyNot, fill, runFlowOn, loadFlows } from "../lib/flow.mjs";
 import { main } from "../lib/cli.mjs";
 
@@ -62,14 +63,17 @@ test("API: dry-run plan shows the text length and file name, not the text; an un
   assert.ok(!bad.detail.includes(PRIVATE) && !bad.detail.includes("4000000000001"));
 });
 
-test.skip("mark-read needs an inquiry (--inquiry-id | --trade-id); conversations needs no target", () => {
+test("mark-read needs an inquiry (--inquiry-id | --trade-id); conversations needs no target", () => {
   const { cfg } = cliFixture([]);
   assert.throws(() => main(["mark-read", "--account", "fixture", "--config", cfg, "--buyer-ali-id", "4000000000001"], { spawn: () => ({}), log() {}, err() {}, gatewayRead() { throw new Error("off"); } }), /문의 지정/);
   const ops = [];
-  const spawn = withStore((c, a, o) => { ops.push([apiOp(a), reqOf(o)]); return { stdout: '{"status":"ok","count":0,"conversations":[]}' }; });
+  const spawn = withStore((c, a, o) => { ops.push([apiOp(a), reqOf(o)]); return { stdout: apiOp(a) === "preview"
+    ? JSON.stringify({ status: "dry_run", confirmToken: "mark-token", idempotencyKey: "mark-key" })
+    : '{"status":"ok","count":0,"conversations":[]}' }; });
   assert.equal(main(["conversations", "--account", "fixture", "--config", cfg, "--count", "5"], { spawn, log() {}, err() {} }), 0);
-  assert.equal(main(["mark-read", "--account", "fixture", "--config", cfg, "--inquiry-id", "5"], { spawn, log() {}, err() {} }), 0);
-  assert.deepEqual(ops, [["conversations", { count: 5 }], ["mark-read", { inquiryId: "5" }]]);
+  assert.equal(main(["mark-read", "--account", "fixture", "--config", cfg, "--inquiry-id", "5", "--send", "--confirm-token", "mark-token"],
+    { spawn, env: { ALIBABA_SELLER_ALLOW_SEND: "owner-approved" }, log() {}, err() {} }), 0);
+  assert.deepEqual(ops.map(([op]) => op), ["conversations", "preview", "mark-read"]);
   // the engine's own exit code for an expired login (2) or a bad argument (64) comes through; other failures are 1
   const fail = (status) => ({ spawn: withStore(() => ({ status, stdout: '{"status":"error","error":"x"}' })), log() {}, err() {} });
   assert.equal(main(["conversations", "--account", "fixture", "--config", cfg], fail(2)), 2);
@@ -77,15 +81,15 @@ test.skip("mark-read needs an inquiry (--inquiry-id | --trade-id); conversations
   assert.equal(main(["conversations", "--account", "fixture", "--config", cfg], fail(3)), 1);
 });
 
-test.skip("template send --dry-run only looks the template up (read-only op); template list and failed tag changes exit by status", () => {
+test("template send --dry-run only looks the template up (read-only op); template list and failed tag changes exit by status", () => {
   const { cfg } = cliFixture([]);
   const ops = [];
   const answer = (out, status = 0) => withStore((c, a, o) => { ops.push([apiOp(a), reqOf(o)]); return { status, stdout: JSON.stringify(out) }; });
   const logs = [];
   const io = (spawn) => ({ spawn, log: (s) => logs.push(s), err() {} });
   const send = ["template", "send", "--account", "fixture", "--config", cfg, "--buyer-ali-id", "4000000000001", "--template", "Fixture Brand", "--dry-run"];
-  assert.equal(main(send, io(answer({ status: "ok", template: "Fixture Brand line", id: "7001", textLength: 42 }))), 0);
-  assert.deepEqual(ops, [["template-find", { buyerAliId: "4000000000001", kind: "template", template: "Fixture Brand" }]]);
+  assert.equal(main(send, io(answer({ status: "dry_run", lookup: { template: "Fixture Brand line", id: "7001", textLength: 42 }, confirmToken: "template-token" }))), 0);
+  assert.deepEqual(ops, [["preview", { buyerAliId: "4000000000001", kind: "template", template: "Fixture Brand", account: "fixture", strictInquiry: true }]]);
   assert.equal(JSON.parse(logs[0]).lookup.textLength, 42);
   assert.equal(main(send, io(answer({ status: "template_not_found", template: "Fixture Brand" }))), 1);
   ops.length = 0;
@@ -110,25 +114,32 @@ function cliFixture(items) {
 }
 
 
-test.skip("CLI: send-card goes to the API at once (no browser, no lookup dump); --dry-run spawns nothing", () => {
+test("CLI: send-card previews by default and sends only after preview-token confirmation", () => {
   const { cfg } = cliFixture([]);
   const calls = [];
-  const spawn = withStore((c, a, o) => { calls.push([isApi(a), apiOp(a), reqOf(o)]); return { stdout: '{"status":"ok"}' }; });
-  assert.equal(main(["send-card", "--account", "fixture", "--config", cfg, "--inquiry-id", "5"], { spawn, log() {}, err() {} }), 0);
+  const spawn = withStore((c, a, o) => { calls.push([isApi(a), apiOp(a), reqOf(o)]); return { stdout: apiOp(a) === "preview"
+    ? '{"status":"dry_run","confirmToken":"card-token","idempotencyKey":"card-key"}' : '{"status":"ok"}' }; });
+  assert.equal(main(["send-card", "--account", "fixture", "--config", cfg, "--inquiry-id", "5", "--send", "--confirm-token", "card-token"],
+    { spawn, env: { ALIBABA_SELLER_ALLOW_SEND: "owner-approved" }, log() {}, err() {} }), 0);
   assert.equal(main(["send-card", "--account", "fixture", "--config", cfg, "--inquiry-id", "5", "--dry-run"], { spawn, log() {}, err() {} }), 0);
-  assert.deepEqual(calls, [[true, "send", { inquiryId: "5", kind: "card" }]]);
+  assert.deepEqual(calls.map((c) => c[1]), ["preview", "send", "preview"]);
 });
 
-test.skip("CLI: every send is logged (reply body, no buyer contact); dry-run is not; `log --days` reads it back", () => {
+test("CLI: every send is logged (reply body, no buyer contact); dry-run is not; `log --days` reads it back", () => {
   const { cfg, account } = cliFixture([]);
-  const deps = (status) => ({ spawn: withStore(() => ({ stdout: JSON.stringify({ status, readback: { messageType: 1, seen: status === "ok", textSeen: status === "ok" } }) })), log() {}, err() {}, gatewayRead() { throw new Error("off"); } });
-  main(["reply", "--account", "fixture", "--config", cfg, "--inquiry-id", "6", "--text", "Hello there"], deps("ok"));
-  main(["send-card", "--account", "fixture", "--config", cfg, "--inquiry-id", "6"], deps("sent_not_confirmed"));
+  const deps = (status, token, key) => ({ spawn: withStore((c, a) => ({ stdout: JSON.stringify(apiOp(a) === "preview"
+    ? { status: "dry_run", confirmToken: token, idempotencyKey: key }
+    : { status, readback: { messageType: 1, seen: status === "ok", textSeen: status === "ok" } }) })),
+    env: { ALIBABA_SELLER_ALLOW_SEND: "owner-approved" }, log() {}, err() {} });
+  main(["reply", "--account", "fixture", "--config", cfg, "--inquiry-id", "6", "--text", "Hello there", "--send", "--confirm-token", "reply-token"], deps("ok", "reply-token", "reply-key"));
+  main(["send-card", "--account", "fixture", "--config", cfg, "--inquiry-id", "6", "--send", "--confirm-token", "card-token"], deps("sent_not_confirmed", "card-token", "card-key"));
   main(["reply", "--account", "fixture", "--config", cfg, "--inquiry-id", "6", "--text", "preview", "--dry-run"], deps("ok"));
   const rows = readSends(account);
-  assert.deepEqual(rows.map((r) => [r.inquiryId, r.item, r.result, r.text]), [["6", "reply", "success", "Hello there"], ["6", "card", "fail", null]]);
-  assert.equal(rows[0].account, "fixture");
-  assert.equal(rows[0].readback.textSeen, true);
+  assert.deepEqual(rows.map((r) => r.result), ["pending", "success", "pending", "ambiguous"]);
+  const terminal = rows.filter((r) => r.result !== "pending");
+  assert.deepEqual(terminal.map((r) => [r.inquiryId, r.item, r.result, r.text]), [["6", "reply", "success", "Hello there"], ["6", "card", "ambiguous", null]]);
+  assert.equal(terminal[0].account, "fixture");
+  assert.equal(terminal[0].readback.textSeen, true);
   assert.ok(existsSync(sendLogPath(account)));
   let out = "";
   assert.equal(main(["log", "--account", "fixture", "--config", cfg, "--days", "1"], { log: (x) => { out += x; }, err() {} }), 0);
@@ -150,7 +161,7 @@ test("flow: conditions (spam skipped by default, country, level, first inquiry, 
   assert.ok(loadFlows().some((f) => f.name === "first-reply-product"));
 });
 
-test.skip("flow run: API check, then reply / card / product in order, PDF skipped when missing; the same flow never twice", () => {
+test("flow run: API check, then reply / card / product in order, PDF skipped when missing; the same flow never twice", () => {
   const { account, cfg } = cliFixture([]);
   const flow = { ...loadFlows().find((f) => f.name === "first-reply-product") };
   const actions = [];
@@ -160,31 +171,33 @@ test.skip("flow run: API check, then reply / card / product in order, PDF skippe
       actions.push(["api", "inspect"]);
       return { stdout: JSON.stringify({ status: "ok", transport: "api", found: { products: [{ id: "900000001", title: "Fixture Tea" }] } }) };
     }
-    actions.push(["api", reqOf(o).kind]); return { stdout: '{"status":"ok"}' };
+    actions.push(["api", reqOf(o).kind]); return { stdout: JSON.stringify(apiOp(a) === "preview"
+      ? { status: "dry_run", confirmToken: "flow-token", idempotencyKey: `flow-${reqOf(o).kind}` }
+      : { status: "ok" }) };
   });
-  const ctx = { account, configPath: cfg, log() {}, spawn, quiet: true };
+  const ctx = { account, configPath: cfg, log() {}, spawn, quiet: true, env: { ALIBABA_SELLER_ALLOW_SEND: "owner-approved" } };
   const row = { inquiry_id: "11", buyer_country: "US", spam: false, reply_status: "0" };
-  const r = runFlowOn(flow, row, {}, ctx);
-  assert.deepEqual(actions, [["api", "inspect"], ["api", "text"], ["api", "card"], ["api", "product"]]);
+  const r = runFlowOn(flow, row, { send: true, "confirm-token": "flow-token" }, ctx);
+  assert.deepEqual(actions, [["api", "inspect"], ["api", "text"], ["api", "text"], ["api", "card"], ["api", "card"], ["api", "product"], ["api", "product"]]);
   assert.deepEqual(r.steps.map((s) => s.do), ["check", "reply", "card", "product", "file"]);
   assert.equal(r.steps.at(-1).skipped, "파일 없음");
   assert.equal(readSends(account).find((e) => e.item === "reply").text.includes("Fixture Tea"), true);
   assert.equal(readSends(account).find((e) => e.item === "product").productId, "900000001");
   assert.ok(flowAlreadySent(account, flow.name, "11"));
   actions.length = 0;
-  assert.match(runFlowOn(flow, row, {}, ctx).skipped, /이미/);
+  assert.match(runFlowOn(flow, row, { send: true, "confirm-token": "flow-token" }, ctx).skipped, /이미/);
   assert.deepEqual(actions, []);
   assert.match(runFlowOn(flow, { ...row, inquiry_id: "12", spam: true }, {}, ctx).skipped, /스팸/);
 });
 
-test.skip('flow dry-run checks live API facts but never sends; missing panel cannot satisfy viewedProduct none', () => {
+test('flow dry-run checks live API facts but never sends; missing panel cannot satisfy viewedProduct none', () => {
   const { account, cfg } = cliFixture([]);
   const flow = { name: 'fixture-check', when: { viewedProduct: 'any' }, steps: [{ do: 'check' }, { do: 'reply', text: '{product_title}' }] };
   const row = { inquiry_id: '11' }, ops = [];
   const ctx = { account, configPath: cfg, log() {}, quiet: true,
     spawn: withStore((c, a) => { ops.push(apiOp(a)); return { stdout: JSON.stringify({ status: 'ok', transport: 'api', found: { products: [{ id: '900000001', title: 'Fixture Tea' }] } }) }; }) };
   const result = runFlowOn(flow, row, { 'dry-run': true }, ctx);
-  assert.deepEqual(ops, ['inspect']);
+  assert.deepEqual(ops, ['inspect', 'preview']);
   assert.equal(result.steps[0].products.length, 1);
   assert.equal(readSends(account).length, 0);
   ctx.inspect = () => ({ status: 'ok', found: { products: null, productsReason: 'missing' } });
@@ -210,7 +223,7 @@ for (const scenario of [
   { name: 'known empty panel + no row product satisfies none', panel: [], viewed: 'none', plans: true },
   { name: 'known empty panel + row product satisfies any', panel: [], rowProduct: true, viewed: 'any', plans: true },
 ]) {
-  test.skip(`flow dry-run (test-only): ${scenario.name}`, () => {
+  test(`flow dry-run (test-only): ${scenario.name}`, () => {
     const { account, cfg } = cliFixture([]);
     const reason = '고객 패널 방문 상품 필드 없음(API 응답에 productVisitHistory 없음)';
     const row = { inquiry_id: '11', ...(scenario.rowProduct ? { product_id: '900000001', viewed_products: '900000001 Fixture Tea' } : {}) };
@@ -221,7 +234,11 @@ for (const scenario of [
     let inspections = 0;
     const result = runFlowOn(flow, row, { 'dry-run': true }, {
       account, configPath: cfg, log: (line) => logs.push(line),
-      spawn: () => { assert.fail('test-only dry-run must not spawn or send'); },
+      spawn: withStore((c, a, o) => {
+        assert.equal(apiOp(a), 'preview');
+        const req = reqOf(o);
+        return { status: 0, stdout: JSON.stringify({ ...apiPlan({ op: 'send' }, req), confirmToken: 'fixture-token', idempotencyKey: 'fixture-key' }) };
+      }),
       inspect: (op, req) => {
         inspections++;
         assert.equal(op, 'inspect');
@@ -248,7 +265,7 @@ for (const scenario of [
   });
 }
 
-test.skip('inspect and draft route to HTTP; dry-run spawns nothing; UI command and options are rejected', () => {
+test('inspect and draft route to read-only HTTP even with --dry-run; UI command and options are rejected', () => {
   const { cfg } = cliFixture([]), ops = [];
   const spawn = withStore((c, a, o) => { assert.ok(isApi(a)); ops.push([apiOp(a), reqOf(o)]); return { stdout: '{"status":"ok"}' }; });
   const context = { spawn, log() {}, err() {} };
@@ -256,7 +273,7 @@ test.skip('inspect and draft route to HTTP; dry-run spawns nothing; UI command a
   assert.equal(main(['inspect', ...args], context), 0);
   assert.equal(main(['draft', ...args, '--draft-kind', 'summary'], context), 0);
   assert.equal(main(['draft', ...args, '--dry-run'], context), 0);
-  assert.deepEqual(ops, [['inspect', { buyerAliId: '4000000000001' }], ['draft', { buyerAliId: '4000000000001', draftKind: 'summary' }]]);
+  assert.deepEqual(ops, [['inspect', { buyerAliId: '4000000000001' }], ['draft', { buyerAliId: '4000000000001', draftKind: 'summary' }], ['draft', { buyerAliId: '4000000000001' }]]);
   for (const option of ['runner', 'shot', 'button']) assert.throws(() => main(['inspect', ...args, '--'+option, 'x'], context), /삭제된 UI 옵션/);
   assert.equal(main(['ui', 'probe', ...args], context), 64);
 });
@@ -297,4 +314,68 @@ test("successful and ambiguous idempotency keys both block a second send", async
   const { alreadySent } = await import("../lib/sendlog.mjs");
   assert.equal(alreadySent(account, "success-key"), true);
   assert.equal(alreadySent(account, "ambiguous-key"), true);
+});
+
+test("reply, file, card, product, template, tag add/remove all preview then use that token to send", () => {
+  const cases = [
+    ["reply", ["reply", "--text", "fixture reply"]],
+    ["send-file", ["send-file", "--path", null]],
+    ["send-card", ["send-card"]],
+    ["send-product", ["send-product", "--product-id", "900000001"]],
+    ["template", ["template", "send", "--template", "Fixture Template"]],
+    ["tag-add", ["tag", "add", "--tag", "Fixture Tag"]],
+    ["tag-remove", ["tag", "remove", "--tag", "Fixture Tag"]],
+  ];
+  for (const [name, original] of cases) {
+    const { cfg } = cliFixture([]), logs = [], ops = [];
+    const args = [...original];
+    if (name === "send-file") {
+      const file = path.join(path.dirname(cfg), "fixture.pdf"); writeFileSync(file, "fixture"); args[2] = file;
+    }
+    const token = `${name}-token`, key = `${name}-key`;
+    const spawn = withStore((c, a) => {
+      ops.push(apiOp(a));
+      return { status: 0, stdout: JSON.stringify(apiOp(a) === "preview"
+        ? { status: "dry_run", confirmToken: token, idempotencyKey: key }
+        : { status: "ok" }) };
+    });
+    const base = [...args, "--account", "fixture", "--config", cfg, "--inquiry-id", "55"];
+    assert.equal(main(base, { spawn, log: (line) => logs.push(line), err() {} }), 0, name);
+    const preview = JSON.parse(logs[0]);
+    assert.equal(main([...base, "--send", "--confirm-token", preview.confirmToken],
+      { spawn, env: { ALIBABA_SELLER_ALLOW_SEND: "owner-approved" }, log() {}, err() {} }), 0, name);
+    assert.deepEqual(ops, ["preview", "preview", name.startsWith("tag-") ? name : "send"], name);
+  }
+});
+
+test("send-log lock waits for a contender and then appends", async () => {
+  const { account } = cliFixture([]), lock = sendLogPath(account) + ".lock";
+  mkdirSync(lock, { recursive: true });
+  writeFileSync(path.join(lock, "owner.json"), JSON.stringify({ pid: 999999, createdAt: Date.now() }));
+  const child = spawnChild(process.execPath, ["-e", `setTimeout(() => require('fs').rmSync(${JSON.stringify(lock)}, {recursive:true,force:true}), 80)`]);
+  appendSend(account, { at: new Date().toISOString(), idempotencyKey: "contended", result: "success" }, { timeoutMs: 1000, retryMs: 10 });
+  await new Promise((resolve) => child.once("exit", resolve));
+  assert.equal(alreadySent(account, "contended"), true);
+});
+
+test("send-log reclaims a stale lock containing pid and creation time", () => {
+  const { account } = cliFixture([]), lock = sendLogPath(account) + ".lock";
+  mkdirSync(lock, { recursive: true });
+  writeFileSync(path.join(lock, "owner.json"), JSON.stringify({ pid: 999999, createdAt: Date.now() - 1000 }));
+  appendSend(account, { at: new Date().toISOString(), idempotencyKey: "stale", result: "success" }, { timeoutMs: 50, retryMs: 5 });
+  assert.equal(existsSync(lock), false);
+  assert.equal(alreadySent(account, "stale"), true);
+});
+
+test("pending reservation blocks a second reservation and survives terminal-log failure", () => {
+  const { account } = cliFixture([]), entry = { at: new Date().toISOString(), idempotencyKey: "pending-key", item: "reply" };
+  assert.equal(reserveSend(account, entry), true);
+  assert.equal(reserveSend(account, entry), false);
+  const lock = sendLogPath(account) + ".lock";
+  mkdirSync(lock, { recursive: true });
+  writeFileSync(path.join(lock, "owner.json"), JSON.stringify({ pid: process.pid, createdAt: Date.now() }));
+  assert.throws(() => appendSend(account, { ...entry, result: "success" }, { timeoutMs: 20, retryMs: 5 }), /제한 시간/);
+  rmSync(lock, { recursive: true, force: true });
+  assert.equal(alreadySent(account, "pending-key"), true);
+  assert.equal(reserveSend(account, entry), false);
 });
