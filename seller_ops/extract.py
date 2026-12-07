@@ -14,6 +14,8 @@ def extract(messages, definitions):
                 break
     keys = [x["key"] for x in definitions]
     history, quantities = [], []
+    sensitive = {"street", "postal_code", "recipient", "phone", "name", "buyer_name", "company_name", "city", "country"}
+    snapshots = []
     for message in messages:
         company = re.search(r"\bWe are\s+([A-Z][\w &.-]+?)(?=[.,]|\s+(?:and|from)\b)", message, re.I)
         company = company or re.search(r"\bThis is\s+.+?\s+from\s+([A-Z][\w &.-]+?)(?=[.,]|$)", message, re.I)
@@ -27,6 +29,14 @@ def extract(messages, definitions):
                 re.I,
             )
         )
+        current = {}
+        for field in definitions:
+            for pattern in field.get("patterns", []):
+                match = re.search(pattern, message, re.I | re.M)
+                if match:
+                    current[field["key"]] = (match.group(1) if match.groups() else match.group(0)).strip()
+                    break
+        snapshots.append(current)
     if quantities:
         found["quantity"] = quantities[-1]
         history = [{"field": "quantity", "from": a, "to": b} for a, b in zip(quantities, quantities[1:]) if a != b]
@@ -43,6 +53,13 @@ def extract(messages, definitions):
         match = re.search(pattern, text, re.I)
         if match:
             found[key] = match.group(1).strip()
+    previous = {}
+    for snapshot in snapshots:
+        for key, value in snapshot.items():
+            if key in previous and previous[key] != value:
+                mask = lambda item: "가림" if key in sensitive else item
+                history.append({"field": key, "from": mask(previous[key]), "to": mask(value)})
+            previous[key] = value
     rules = {"brochure_request": r"company profile|brochure|proposal", "sample_request": r"\bsamples?\b", "shipping_quote": r"quote delivery|shipping quote", "price_quote": r"\bquote\b|price", "freight_request": r"\bfreight\b", "price_negotiation": r"can you do\s+\d|target price|discount", "delivery_guarantee": r"guarantee (?:arrival|delivery)|arrive by"}
     intents = [tag for tag, pattern in rules.items() if re.search(pattern, text, re.I)]
     return {

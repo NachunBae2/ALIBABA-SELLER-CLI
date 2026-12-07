@@ -1,16 +1,17 @@
-"""Mock-only notification operations."""
+"""Notification channel operations."""
 
 from ._tools import tool
 
 TOOLS = [
-    tool("channel_add", "channel_add", "Add mock channel", ("name",)),
+    tool("channel_add", "channel_add", "Add channel", ("name",)),
+    tool("channel_get", "channel_get", "Get channel", ("channel_id",), True),
     tool("channel_list", "channel_list", "List channels", read_only=True),
     tool("channel_test", "channel_test", "Test mock channel", ("channel_id",)),
     tool(
         "send",
         "notify_send",
         "Send mock notification",
-        ("channel_id", "message", "idempotency_key"),
+        ("channel_id", "event_type", "case_id", "idempotency_key"),
     ),
     tool("log", "notify_log", "Notification log", read_only=True),
 ]

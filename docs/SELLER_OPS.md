@@ -45,3 +45,27 @@ alibaba-ops --company synthetic analytics_summary --input '{"start":"2026-01-01"
 각 input schema는 `company_id`와 주요 필수 입력을 명시한다.
 
 공식 주문 API는 아직 `unverified`이며 요청 필드와 네트워크 구현은 의도적으로 비워 두었다.
+
+## 알림 채널과 신규 문의 감시
+
+`notify channel-add`는 `slack`, `telegram`, `mock`을 지원한다.
+
+Slack incoming webhook 또는 `chat.postMessage` 채널 ID를 `target`으로 지정한다.
+
+Telegram은 `chat_id`를 `target`으로 지정한다.
+
+비밀 원문 대신 `env:SLACK_WEBHOOK_A`, `env:SLACK_BOT_TOKEN_A`, `env:TELEGRAM_BOT_A` 또는 `keychain:service/account` 형식의 `secret_ref`만 등록한다.
+
+운영자는 해당 환경 변수나 키체인 항목에 토큰을 별도로 준비해야 한다.
+
+기본 실행은 네트워크를 사용하지 않는 mock이며 실제 발송은 `SELLER_OPS_NOTIFY_LIVE=1`을 명시한 경우에만 허용된다.
+
+신규 문의 감시는 상주 프로세스가 아니라 `sales watch --source snapshot.json --once true`로 한 번 실행한다.
+
+cron 예시는 `*/5 * * * * alibaba-ops --company seller-a sales watch --source /safe/inquiries.json --once true`이다.
+
+launchd에서는 같은 명령을 `ProgramArguments`에 두고 `StartInterval`을 운영 정책에 맞게 설정한다.
+
+소스 JSON은 완전한 경우 `{"complete":true,"items":[...]}`이고 페이지가 덜 읽힌 경우 `complete:false`로 표시한다.
+
+불완전한 스냅샷은 `partial:true`를 반환하며 커서를 전진시키지 않는다.

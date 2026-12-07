@@ -75,6 +75,8 @@ class Handler(BaseHTTPRequestHandler):
             page = pieces[2]
             if len(pieces) == 3 and page == "setup":
                 kind, data = "setup", views.setup(company)
+            elif len(pieces) == 3 and page == "channels":
+                kind, data = "channels", views.channels(company)
             elif len(pieces) == 3 and page == "flow":
                 kind, data = "flow", views.flow(company)
             elif len(pieces) == 3 and page == "board":

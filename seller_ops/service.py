@@ -1,7 +1,7 @@
 """The single application-service API used by both CLI and MCP."""
 
 from datetime import datetime, timezone
-import hashlib, json, shutil, uuid
+import hashlib, json, shutil, uuid, subprocess, time
 from pathlib import Path
 from .store import Store
 from .money import total
@@ -9,6 +9,7 @@ from .extract import extract
 from .transports import deliver
 from .official import STATUS as OFFICIAL_STATUS
 from .flows import condition_matches, validate as validate_flow
+from .notifications import TransportError, secret_label, send as send_notification
 
 
 class OpsError(Exception):
@@ -168,7 +169,7 @@ class SellerOps:
     def setup_check(self, stage, mock=None, **a):
         if stage not in ("account", "materials", "rules", "channels", "test", "active"):
             raise OpsError("invalid_stage", "unknown setup stage")
-        checks = {"account": bool(mock or self.s.get("setup", "account")), "materials": bool(self.s.list("doc") and self.s.get("pricelist", "current")), "rules": any(x.get("active") for x in self.s.list("flow")), "channels": bool(self.s.list("channel")), "test": bool(self.s.get("setup", "test")), "active": any(x.get("active") for x in self.s.list("flow"))}
+        checks = {"account": bool(mock or self.s.get("setup", "account")), "materials": bool(self.s.list("doc") and self.s.get("pricelist", "current")), "rules": any(x.get("active") for x in self.s.list("flow")), "channels": any(x.get("last_test", {}).get("ok") for x in self.s.list("channel")), "test": bool(self.s.get("setup", "test")), "active": any(x.get("active") for x in self.s.list("flow"))}
         passed = checks[stage]
         evidence = {"checked_at": now(), "result": "passed" if passed else "failed"}
         self.s.put("setup", stage, {"id": stage, "passed": passed, "evidence": evidence})
@@ -182,7 +183,7 @@ class SellerOps:
             saved = self.s.get("setup", stage); passed = bool(saved and saved.get("passed"))
             if stage == "materials": passed = bool(self.s.list("doc") and self.s.get("pricelist", "current"))
             elif stage == "rules": passed = bool(self.s.list("flow"))
-            elif stage == "channels": passed = bool(self.s.list("channel"))
+            elif stage == "channels": passed = any(x.get("last_test", {}).get("ok") for x in self.s.list("channel"))
             elif stage == "active": passed = any(x.get("active") for x in self.s.list("flow"))
             blockers = [] if passed else [{"code": stage + "_required", "message": label + " 필요", "fix_tool": fix_tools[stage]}]
             rows.append({"stage": stage, "label": label, "state": "done" if passed else ("blocked" if stage == "account" else "todo"), "blockers": blockers, "evidence": (saved or {}).get("evidence")})
@@ -472,6 +473,7 @@ class SellerOps:
         return flow
 
     def flow_step_add(self, flow_id, kind, config=None, index=None, **a):
+        self._validate_step_references(kind, config or {})
         step = {"id": uid("step"), "kind": kind, "config": config or {}}
         return self._flow_edit(
             flow_id,
@@ -488,9 +490,16 @@ class SellerOps:
             if kind is not None:
                 step["kind"] = kind
             if config is not None:
+                self._validate_step_references(kind or step["kind"], config)
                 step["config"] = config
 
         return self._flow_edit(flow_id, edit)
+
+    def _validate_step_references(self, kind, config):
+        if kind == "notify" and config.get("channel_id"):
+            self._get("channel", config.get("channel_id"))
+        if kind == "send_document":
+            self._get("doc", config.get("doc_id"))
 
     def flow_step_move(self, flow_id, step_id, index, **a):
         def edit(f):
@@ -626,6 +635,10 @@ class SellerOps:
             if not flows:
                 return {"processed": 1, "runs_created": 0, "case_id": case_id}
             flow = flows[0]
+            preview_case = self._get("case", case_id)
+            preview_case["message_bodies"] = [event.get("body", "")]
+            if flow.get("match") and not condition_matches({"when": flow["match"]}, preview_case, self.case_extract(case_id)["fields_present"]):
+                return {"processed": 1, "runs_created": 0, "case_id": case_id, "deliveries": 0}
             run = {
                 "id": uid("run"),
                 "flow_id": flow["id"],
@@ -638,12 +651,8 @@ class SellerOps:
             }
             start_index = 0
             channels = self.s.list("channel")
-            if channels:
-                self.notify_send(
-                    channels[0]["id"],
-                    "신규 문의 /c/" + self.company_id + "/case/" + case_id,
-                    "new-inquiry:" + case_id,
-                )
+            if channels and not any(step["kind"] == "notify" for step in flow["steps"]):
+                self.notify_send(channels[0]["id"], event_type="new_inquiry", case_id=case_id, idempotency_key="new-inquiry:" + case_id)
         case = self._get("case", case_id)
         case["message_bodies"] = [
             row[0]
@@ -783,8 +792,9 @@ class SellerOps:
                 elif kind == "notify":
                     action["result"] = self.notify_send(
                         config.get("channel_id"),
-                        config.get("message", "flow notification"),
-                        run["id"] + ":" + step["id"],
+                        event_type=config.get("event_type", "new_inquiry"),
+                        case_id=case_id,
+                        idempotency_key=case_id + ":" + config.get("event_type", "new_inquiry") + ":" + config.get("channel_id", ""),
                     )
                 else:
                     action["result"] = {"mock": True, **config}
@@ -799,8 +809,9 @@ class SellerOps:
                         if kind == "notify":
                             action["result"] = self.notify_send(
                                 config.get("channel_id"),
-                                config.get("message", "flow notification"),
-                                run["id"] + ":" + step["id"],
+                                event_type=config.get("event_type", "new_inquiry"),
+                                case_id=case_id,
+                                idempotency_key=case_id + ":" + config.get("event_type", "new_inquiry") + ":" + config.get("channel_id", ""),
                             )
                             action["attempts"] = attempts
                         break
@@ -859,9 +870,21 @@ class SellerOps:
         run = runs[-1]
         return {"case_id": case_id, "flow": self.flow_describe(run["flow_id"]), "current_node": run.get("current_step_id"), "path": [x["step_id"] for x in run.get("steps", [])], "waiting": run.get("waiting_for")}
 
-    def channel_add(self, name, kind="mock", idempotency_key=None, **a):
-        """Add a mock notification channel."""
-        payload = {"name": name, "kind": kind}
+    def channel_add(self, name, kind="mock", target=None, secret_ref=None, idempotency_key=None, **a):
+        """Add a safely referenced notification channel."""
+        if kind not in ("mock", "slack", "telegram"):
+            raise OpsError("invalid_kind", "invalid channel kind")
+        if kind != "mock" and (not target or not secret_ref):
+            raise OpsError("invalid_channel", "target and secret_ref are required")
+        try:
+            label = secret_label(secret_ref)
+        except ValueError as exc:
+            raise OpsError("invalid_secret_ref", str(exc)) from None
+        # Incoming webhook URLs are credentials, so only the reference is persisted.
+        stored_target = "incoming_webhook" if kind == "slack" and str(target).startswith(("http://", "https://")) else target
+        payload = {"name": name, "kind": kind, "target": stored_target, "secret_ref": secret_ref, "secret": label}
+        if kind == "mock":
+            payload["last_test"] = {"ok": True, "error_code": None, "retryable": False, "checked_at": now()}
         return self._idem(
             "channel",
             idempotency_key or name,
@@ -871,34 +894,108 @@ class SellerOps:
 
     def channel_list(self, **a):
         """List notification channels."""
-        return {"items": self.s.list("channel")}
+        return {"items": [self._public_channel(item) for item in self.s.list("channel")]}
+
+    def channel_get(self, channel_id, **a):
+        return self._public_channel(self._get("channel", channel_id))
+
+    @staticmethod
+    def _public_channel(channel):
+        public = {key: value for key, value in channel.items() if key != "secret_ref"}
+        target = str(public.get("target") or "")
+        public["target"] = (target[:3] + "***" + target[-2:]) if target else None
+        return public
 
     def channel_test(self, channel_id, **a):
         """Test a channel without contacting a network."""
-        self._get("channel", channel_id)
-        return {"channel_id": channel_id, "status": "sent", "transport": "mock"}
+        channel = self._get("channel", channel_id)
+        checked = now()
+        try:
+            send_notification(channel, "seller_ops connection test")
+            result = {"ok": True, "error_code": None, "retryable": False, "checked_at": checked}
+        except TransportError as exc:
+            result = {"ok": False, "error_code": exc.code, "retryable": exc.retryable, "checked_at": checked}
+        channel["last_test"] = result
+        self.s.put("channel", channel_id, channel)
+        self.s.put("setup", "channels", {"id": "channels", "passed": result["ok"], "evidence": result})
+        return {"channel_id": channel_id, **result}
 
-    def notify_send(self, channel_id, message, idempotency_key, **a):
-        """Record one mock notification."""
-        if channel_id:
-            self._get("channel", channel_id)
-        payload = {"channel_id": channel_id, "message": message}
-        return self._idem(
-            "notification",
-            idempotency_key,
-            payload,
-            lambda: dict(
-                payload,
-                id=uid("notification"),
-                status="sent",
-                transport="mock",
-                created_at=now(),
-            ),
-        )
+    def notify_send(self, channel_id, event_type=None, case_id=None, idempotency_key=None, message=None, max_retries=3, sleep=None, **a):
+        """Send a redacted template and persist one terminal delivery record."""
+        if not channel_id:
+            channels = self.s.list("channel")
+            if not channels:
+                raise OpsError("not_found", "channel not found")
+            channel_id = channels[0]["id"]
+        channel = self._get("channel", channel_id)
+        case = self._get("case", case_id) if case_id else None
+        event_type = event_type or "notification"
+        key = idempotency_key or f"{case_id}:{event_type}:{channel_id}"
+        existing = self.s.cx.execute("SELECT object_id FROM idempotency WHERE kind='notification' AND key=?", (key,)).fetchone()
+        if existing:
+            return dict(self._get("notification", existing[0]), duplicate=True)
+        company = self.s.get("company", self.company_id) or {}
+        stage = "new"
+        if case:
+            runs = self.run_list(case_id)["items"]
+            stage = runs[-1].get("state", "new") if runs else "new"
+        safe_message = message or f"신규 문의 1건 | {company.get('display_name', self.company_id)} | 단계 {stage} | /c/{self.company_id}/case/{case_id}"
+        attempts, status, code = 0, "failed", None
+        while attempts < int(max_retries):
+            attempts += 1
+            try:
+                send_notification(channel, safe_message)
+                status = "sent"
+                break
+            except TransportError as exc:
+                code = exc.code
+                if exc.ambiguous:
+                    status = "ambiguous"
+                    break
+                if not exc.retryable or attempts >= int(max_retries):
+                    status = "failed"
+                    break
+                (sleep or time.sleep)(float(exc.retry_after or 2 ** (attempts - 1)))
+        obj = {"id": uid("notification"), "channel_id": channel_id, "event_type": event_type, "case_id": case_id, "message": safe_message, "status": status, "attempts": attempts, "error_code": code, "created_at": now()}
+        self.s.put("notification", obj["id"], obj)
+        fingerprint = hashlib.sha256(json.dumps({"channel_id": channel_id, "event_type": event_type, "case_id": case_id}, sort_keys=True).encode()).hexdigest()
+        self.s.cx.execute("INSERT INTO idempotency VALUES(?,?,?,?)", ("notification", key, fingerprint, obj["id"]))
+        self.s.cx.commit()
+        return dict(obj, duplicate=False)
 
-    def notify_log(self, **a):
+    def notify_log(self, channel_id=None, event_type=None, status=None, case_id=None, **a):
         """List mock notification deliveries."""
-        return {"items": self.s.list("notification")}
+        items = self.s.list("notification")
+        for key, value in (("channel_id", channel_id), ("event_type", event_type), ("status", status), ("case_id", case_id)):
+            if value is not None:
+                items = [item for item in items if item.get(key) == value]
+        return {"items": items}
+
+    def sales_watch(self, source, once=True, **a):
+        """Incrementally ingest a finite JSON snapshot without advancing partial cursors."""
+        if not once:
+            raise OpsError("once_required", "only --once is supported")
+        if Path(source).is_file():
+            data = json.loads(Path(source).read_text())
+        else:
+            completed = subprocess.run(source, shell=True, check=True, capture_output=True, text=True)
+            data = json.loads(completed.stdout)
+        items = data if isinstance(data, list) else data.get("items", data.get("messages", []))
+        complete = True if isinstance(data, list) else bool(data.get("complete", not data.get("partial", False)))
+        cursor = self.s.get("cursor", source)
+        processed = 0
+        for event in items:
+            result = self.flow_run_event(event=event)
+            processed += result["processed"]
+            case_id = result.get("case_id") or (result.get("run") or {}).get("case_id") or (result.get("case") or {}).get("id")
+            if case_id and result["processed"]:
+                case = self._get("case", case_id)
+                case["watch"] = {"source": source, "detected_at": now()}
+                self.s.put("case", case_id, case)
+        if complete:
+            marker = {"id": source, "last_timestamp": max((x.get("timestamp", "") for x in items), default=(cursor or {}).get("last_timestamp")), "last_id": max((x.get("message_id", "") for x in items), default=(cursor or {}).get("last_id")), "updated_at": now()}
+            self.s.put("cursor", source, marker)
+        return {"processed": processed, "partial": not complete, "cursor_advanced": complete, "cursor": self.s.get("cursor", source)}
 
     def ads_report(self, path, **a):
         """Attach a previously exported alibaba-data ads JSON report."""

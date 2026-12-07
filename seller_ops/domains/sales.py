@@ -32,4 +32,5 @@ TOOLS = [
     tool("run_list", "run_list", "List runs", read_only=True),
     tool("board", "ops_board", "문의 운영 보드(가린 값)", read_only=True),
     tool("case_position", "case_position", "플로우 위 문의 위치", ("case_id",), True),
+    tool("watch", "sales_watch", "증분 문의 소스 1회 감시", ("source",)),
 ]
