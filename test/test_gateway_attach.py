@@ -89,7 +89,7 @@ class TestAttach(unittest.TestCase):
                               capture_output=True, check=True, timeout=10)
         skills = json.loads(proc.stdout)["result"]["skills"]
         names = {item["frontmatter"]["name"] for item in skills}
-        self.assertEqual(names, {"seller-onboarding", "seller-weekly-ads", "seller-weekly-report"})
+        self.assertEqual(names, {"seller-onboarding", "seller-weekly-ads", "seller-weekly-report", "seller-inquiry"})
         for name in names:
             source = Path(self.repo) / "skills" / name / "SKILL.md"
             attached = Path(self.home) / "server" / "skills" / name / "SKILL.md"

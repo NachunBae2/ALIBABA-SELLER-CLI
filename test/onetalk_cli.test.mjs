@@ -4,12 +4,25 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { brief, convBrief, main, mask, reader, run, templateText, TYPES } from "../engine/onetalk_cli.mjs";
+import { brief, convBrief, main, mask, reader, run as engineRun, templateText, TYPES } from "../engine/onetalk_cli.mjs";
 import { ONETALK, MESSAGE, HttpError, MtopError } from "../engine/onetalk_api.mjs";
 import { ONETALK as COMMANDS, ACCIO_OPS, apiRequest, onetalkMain } from "../lib/onetalk.mjs";
 
 const SELF = "1000000000001";
 const COOKIES = [{ name: "fixture_session", value: "fixture-cookie-value", domain: ".alibaba.com", path: "/" }];
+
+// Public write tests exercise the same preview -> bound-token -> write round trip as the CLI.
+async function run(op, req, r, deps) {
+  const writes = new Set(["send", "mark-read", "mark-unread", "tag-add", "tag-remove"]);
+  if (writes.has(op) && !req.confirmToken) {
+    const preview = await engineRun("preview", { ...req, account: req.account || "fixture",
+      operation: req.operation || (op === "send" ? req.kind : op) }, r, deps);
+    if (preview.status !== "dry_run") return preview;
+    req = { ...req, account: req.account || "fixture", operation: req.operation || (op === "send" ? req.kind : op),
+      confirmToken: preview.confirmToken, idempotencyKey: preview.idempotencyKey, resolvedCid: preview.cid };
+  }
+  return engineRun(op, req, r, deps);
+}
 
 // In-memory OneTalk + message center behind the requester's form(); records every call.
 function fakeWorld() {
@@ -95,6 +108,55 @@ test("send-card by buyer ali id posts a type 57 card and confirms it in the read
   assert.deepEqual(w.sent.map(([t, tg]) => [t, tg.conversationId, tg.recipientAliId, tg.chatToken]), [[57, "c1", "4000000000001", "chat-token-a"]]);
 });
 
+test("every opposite write pair from the command registry rejects the other operation's token", async () => {
+  const w = fakeWorld();
+  const actions = new Set(Object.values(COMMANDS).filter((x) => x.write).map((x) => x.action));
+  const pairs = [...actions].flatMap((action) => {
+    const opposite = action.endsWith("-add") ? action.replace(/-add$/, "-remove") :
+      action.endsWith("-read") ? action.replace(/-read$/, "-unread") : null;
+    return opposite && actions.has(opposite) ? [[action, opposite]] : [];
+  });
+  assert.deepEqual(pairs, [["mark-read", "mark-unread"], ["tag-add", "tag-remove"]]);
+  for (const [a, b] of pairs) {
+    const req = a.startsWith("tag-") ? { buyerAliId: w.convs[0].contactAliId, tag: "VIP" } : { inquiryId: "900000001" };
+    const pa = await run("preview", { ...req, account: "fixture", operation: a }, w.r, w.deps);
+    const pb = await run("preview", { ...req, account: "fixture", operation: b }, w.r, w.deps);
+    assert.equal(pa.kind, a); assert.equal(pb.kind, b);
+    assert.notEqual(pa.confirmToken, pb.confirmToken);
+    assert.notEqual(pa.idempotencyKey, pb.idempotencyKey);
+    await assert.rejects(engineRun(b, { ...req, account: "fixture", operation: a, confirmToken: pa.confirmToken,
+      idempotencyKey: pa.idempotencyKey, resolvedCid: pa.cid }, w.r, w.deps), /토큰/);
+  }
+});
+
+test("engine rejects a changed resolved conversation before any send", async () => {
+  const w = fakeWorld();
+  const req = { buyerAliId: w.convs[0].contactAliId, account: "fixture", operation: "card", kind: "card", strictInquiry: true };
+  const preview = await run("preview", req, w.r, w.deps);
+  w.convs[0].cid = "changed-cid";
+  await assert.rejects(run("send", { ...req, confirmToken: preview.confirmToken, idempotencyKey: preview.idempotencyKey,
+    resolvedCid: preview.cid }, w.r, w.deps), /대상|토큰/);
+  assert.equal(w.sent.length, 0);
+});
+
+test("product search result and template body are re-bound by engine token verification", async () => {
+  const w = fakeWorld(); let product = "11000000000001";
+  w.send.searchProducts = async () => ({ products: [{ id: product }], count: 1 });
+  const productReq = { buyerAliId: w.convs[0].contactAliId, account: "fixture", operation: "product", kind: "product", product: "Tea", strictInquiry: true };
+  const pp = await run("preview", productReq, w.r, w.deps);
+  assert.equal(pp.productId, product);
+  product = "11000000000002";
+  await assert.rejects(run("send", { ...productReq, confirmToken: pp.confirmToken, idempotencyKey: pp.idempotencyKey, resolvedCid: pp.cid }, w.r, w.deps), /토큰/);
+  assert.equal(w.sent.length, 0);
+
+  const templateReq = { buyerAliId: w.convs[0].contactAliId, account: "fixture", operation: "template", kind: "template", template: "Fixture Brand", strictInquiry: true };
+  const tp = await run("preview", templateReq, w.r, w.deps);
+  assert.equal(tp.templateBodySha256.length, 64);
+  w.templates[0].content = "Changed body";
+  await assert.rejects(run("send", { ...templateReq, confirmToken: tp.confirmToken, idempotencyKey: tp.idempotencyKey, resolvedCid: tp.cid }, w.r, w.deps), /토큰/);
+  assert.equal(w.sent.length, 0);
+});
+
 test("text and product are each confirmed by their own message in the read-back", async () => {
   const w = fakeWorld();
   const t = await run("send", { buyerAliId: "4000000000001", kind: "text", text: "Thanks for your message." }, w.r, w.deps);
@@ -113,6 +175,16 @@ test("a send the conversation does not show is sent_not_confirmed", async () => 
   assert.equal(res.status, "sent_not_confirmed");
   assert.equal(res.sentMessage, true);
   assert.equal(res.readback.seen, false);
+});
+
+test("read-back exceptions after transport return sent_not_confirmed with sentAttempted", async () => {
+  const w = fakeWorld();
+  const messages = w.r.messages.bind(w.r); let calls = 0;
+  w.r.messages = async (...args) => { if (++calls > 1) throw new Error("fixture readback failure"); return messages(...args); };
+  const res = await run("send", { buyerAliId: "4000000000001", kind: "card" }, w.r, w.deps);
+  assert.equal(res.status, "sent_not_confirmed");
+  assert.equal(res.sentAttempted, true);
+  assert.equal(res.readback.error, "readback_failed");
 });
 
 test("file: a PDF goes out as a file card (53), an image as an image message (60)", async () => {
@@ -149,13 +221,13 @@ test("unknown inquiry and unknown buyer are reported, nothing is sent", async ()
 test("mark-read / mark-unread flip the inquiry's unread flag and read its row back", async () => {
   const w = fakeWorld();
   const a = await run("mark-read", { inquiryId: "900000001" }, w.r, w.deps);
-  assert.deepEqual(a, { status: "ok", readback: { hasUnreadBefore: true, hasUnreadAfter: false } });
+  assert.deepEqual(a, { status: "ok", sentAttempted: true, readback: { hasUnreadBefore: true, hasUnreadAfter: false } });
   const b = await run("mark-unread", { tradeId: "800000001" }, w.r, w.deps);
-  assert.deepEqual(b, { status: "ok", readback: { hasUnreadBefore: false, hasUnreadAfter: true } });
+  assert.deepEqual(b, { status: "ok", sentAttempted: true, readback: { hasUnreadBefore: false, hasUnreadAfter: true } });
   // already unread: no call (the endpoint answers 400 to a no-op), same answer
   const n = w.calls.filter(([u]) => u.endsWith("markRead.htm")).length;
   const c = await run("mark-unread", { inquiryId: "900000001" }, w.r, w.deps);
-  assert.deepEqual(c, { status: "ok", unchanged: true, readback: { hasUnreadBefore: true, hasUnreadAfter: true } });
+  assert.deepEqual(c, { status: "ok", sentAttempted: false, unchanged: true, readback: { hasUnreadBefore: true, hasUnreadAfter: true } });
   assert.equal(w.calls.filter(([u]) => u.endsWith("markRead.htm")).length, n);
   const mark = w.calls.find(([u]) => u.endsWith("markRead.htm"));
   assert.deepEqual(mark[1], { readStatus: "read", data: [{ secTradeId: "sec-1" }], listMode: "REC_AGGREGATED" });
@@ -285,7 +357,7 @@ test("missing one buyer row preserves the other rows and group chats skip lookup
   assert.equal(w.calls.filter(([api]) => api.startsWith("mtop.")).length, 0);
 });
 
-test("send-product searches once, sends the sole result, and confirms its resolved id", async () => {
+test("send-product revalidates the sole search result and confirms its resolved id", async () => {
   const w = fakeWorld();
   const queries = [];
   w.send.searchProducts = async (cookies, args) => {
@@ -297,13 +369,13 @@ test("send-product searches once, sends the sole result, and confirms its resolv
   const result = await run("send", req, w.r, w.deps);
   assert.equal(result.status, "ok");
   assert.equal(result.readback.productSeen, true);
-  assert.deepEqual(queries, [{ query: "Fixture Tea" }]);
+  assert.deepEqual(queries, [{ query: "Fixture Tea" }, { query: "Fixture Tea" }]);
   assert.equal(w.sent.length, 1);
   assert.equal(req.productId, undefined);
   assert.equal(req.productIdResolved, undefined);
   const explicit = await run("send", { ...req, productId: "11000000000002" }, w.r, w.deps);
   assert.equal(explicit.readback.productSeen, true);
-  assert.equal(queries.length, 1, "explicit product id does not search");
+  assert.equal(queries.length, 2, "explicit product id does not search");
 });
 
 test("send-product refuses zero, multiple, paginated and invalid results without sending", async () => {
@@ -321,8 +393,8 @@ test("send-product refuses zero, multiple, paginated and invalid results without
       return args.query ? { products: [], count: 0 } : { products: [{ id: "11000000000001", subject: "Fixture Mug" }], count: 1 };
     };
     await assert.rejects(run("send", { buyerAliId: w.convs[0].contactAliId, kind: "product", product: "Other Brand" }, w.r, w.deps),
-      (e) => e.code === 64 && e.message.includes('"Other Brand"') && e.message.includes("승인 상품 1개"));
-    assert.deepEqual(queries, [{ query: "Other Brand" }, {}]);
+      (e) => e.code === 64 && e.status === "product_not_found" && e.message.includes('"Other Brand"'));
+    assert.deepEqual(queries, [{ query: "Other Brand" }], "empty results stop without a second product lookup");
     w.send.searchProducts = async () => ({ products: [{ id: "11000000000001", subject: "Fixture Mug" }, { id: "11000000000002", subject: "Fixture Cup" }], count: 2 });
     await assert.rejects(run("send", { buyerAliId: w.convs[0].contactAliId, kind: "product", product: "Fixture" }, w.r, w.deps),
       (e) => e.code === 64 && e.message.includes("11000000000001 Fixture Mug | 11000000000002 Fixture Cup"));
@@ -360,9 +432,11 @@ test("buyer and product search use the existing public API command wiring", () =
   assert.equal(COMMANDS.buyer.conversation, true);
   assert.deepEqual(apiRequest(COMMANDS.buyer, { "trade-id": "800000001" }), { tradeId: "800000001" });
   const opt = { "buyer-ali-id": "4000000000001", product: "Fixture Tea", "dry-run": true };
-  assert.deepEqual(apiRequest(COMMANDS["send-product"], opt), { buyerAliId: "4000000000001", kind: "product", product: "Fixture Tea" });
+  assert.deepEqual(apiRequest(COMMANDS["send-product"], opt), { operation: "product", buyerAliId: "4000000000001", kind: "product", product: "Fixture Tea" });
   const log = [];
-  const code = onetalkMain(COMMANDS["send-product"], opt, { account: { name: "fixture" }, log: (line) => log.push(line), spawn: () => assert.fail("dry-run must not spawn") });
+  const code = onetalkMain(COMMANDS["send-product"], opt, { account: { name: "fixture" }, log: (line) => log.push(line), spawn: (cmd, args) =>
+    args.some((a) => String(a).endsWith("cookie_store.py")) ? { status: 0, stdout: JSON.stringify(COOKIES) } :
+      { status: 0, stdout: JSON.stringify({ status: "dry_run", product: "Fixture Tea", confirmToken: "fixture-token" }) } });
   assert.equal(code, 0);
   assert.equal(JSON.parse(log[0]).product, "Fixture Tea");
 });
@@ -495,4 +569,19 @@ test('draft dispatch masks generated contacts and never enters send', async () =
   assert.deepEqual(calls, ['summary']);
   assert.equal(out.sent, false);
   await assert.rejects(run('draft', { buyerAliId: '4000000000001', draftKind: 'enhance' }, r), /draft-kind/);
+});
+
+test("inquiries all fails closed when pagination cannot reach totalCount", async () => {
+  const r = { inquiries: async () => ({ items: [{ id: "fixture-inquiry", replyStatus: 0 }], total: 3 }) };
+  await assert.rejects(run("inquiries", { all: true, maxPages: 2 }, r), /완결성 실패/);
+});
+
+test("messages cursor stops when the server repeats the cursor", async () => {
+  let calls = 0;
+  const conv = { cid: "fixture-cid", contactAliId: "4000000000001", contactAccountId: "5000000000001" };
+  const r = { find: async () => conv, inquiryFor: async () => null,
+    messages: async () => { calls++; return { rows: [], cursor: 123, more: true }; } };
+  const out = await run("messages", { buyerAliId: "4000000000001", maxPages: 20 }, r);
+  assert.equal(out.status, "ok");
+  assert.equal(calls, 2);
 });

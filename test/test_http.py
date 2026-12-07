@@ -47,6 +47,13 @@ class DirectHTTP(unittest.TestCase):
         self.assertNotIn('fixture-secret', json.dumps(safe))
         self.assertEqual(json.loads(safe['data']), {'ok': 1})
 
+    def test_scrub_preserves_non_secret_numeric_data(self):
+        source = '2026-12-07 id 1601234567890 amount 1234.56 ip 192.0.2.10 token=fixture-secret'
+        self.assertEqual(
+            scrub(source),
+            '2026-12-07 id 1601234567890 amount 1234.56 ip 192.0.2.10 token=***')
+        self.assertEqual(scrub({'d': '2026-12-07'}), {'d': '2026-12-07'})
+
     def test_page_parameters_and_dates_and_exact_total(self):
         s = FakeSession([result([{'v': 1}, {'v': 2}], 3), result([{'v': 3}], 3)])
         r = collect(ads_page(), args(), s, {})

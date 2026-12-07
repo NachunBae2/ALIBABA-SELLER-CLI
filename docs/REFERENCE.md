@@ -13,7 +13,7 @@
 | `alibaba-inquiry tag add --account A --inquiry-id N --tag "VIP"` | `alibaba-data ads quality --account A --start 2026-06-01 --end 2026-11-15` | `alibaba-accio call <도구> --arg k=v` |
 
 - 데이터 명령은 읽기만 한다. 광고·입찰·예산·캠페인을 바꾸는 코드는 없다.
-- 문의창 발송 명령은 실행하면 바로 보낸다(관문·환경변수 없음). `--dry-run` = 요청 요약만 출력하고 아무것도 부르지 않는다. 명함·파일·상품 카드는 OneTalk 대화 메시지로만 보낸다(메일 등 다른 경로 없음).
+- 문의창 쓰기 명령은 기본 미리보기이며 실제 대화를 조회해 수신처와 본문을 확인한다. 실발송은 `--send --confirm-token <토큰>`과 `ALIBABA_SELLER_ALLOW_SEND=owner-approved`가 모두 필요하다. 명함·파일·상품 카드는 OneTalk 대화 메시지로만 보낸다(메일 등 다른 경로 없음).
 - 광고 분석 스킬: [`skills/alibaba-ad-analysis/`](../skills/alibaba-ad-analysis/SKILL.md) (이 레포 안).
 - 옛 이름 `alibaba-seller <명령>` 도 그대로 된다(두 CLI 명령 전부).
 - 옛 문의 데이터 이름 `alibaba-inquiry list|stats|by-product`(·`inquiry list` …)도 그대로 동작한다. 실제로는 `alibaba-data inquiries …` 를 돌리고 stderr 에 새 이름을 한 줄 알린다.
@@ -690,7 +690,7 @@ HTTP 오류나 업무 오류는 stderr에 원문 코드·메시지를 표시하�
 - 오류: HTTP 302, 업무 code/responseCode 오류, HTTP 200 빈 본문, SSE 필수 이벤트 누락은 실패입니다. 정상 0행과 구분하고 코드·메시지를 출력합니다.
 - `reviews counts`: SSE의 `interplay.reviewmananger.tab.reviewcount`만 사용합니다. 목록·평점 모듈이 반환되지 않은 상태를 리뷰 0건으로 추정하지 않습니다.
 - `funds settlements`: 화면 컨텍스트의 site/memberType/locale와 저장 쿠키의 중첩 ctoken을 바인딩합니다. Pending funds 화면의 목록 조회도 `code=500`, `message="site config exception."`를 반환했습니다. 화면의 `No Data` 표시를 정상 빈 목록으로 해석하지 않으며, CLI는 원문 오류와 exit 5를 유지합니다. 성공 데이터 스키마는 미검증입니다.
-- `certifications list`: Auth Center 토큰을 선행 조회하고 `_csrf_token` 폼 인자로 보냅니다. `hasError=false`인 응답의 `content.certInfoVoList`를 읽으며, 인증 ID·이름·분류·유형·상태·날짜·상품 연결 수를 서버 필드명 그대로 출력합니다. 누락 필드는 빈칸+사유이며 빈 본문·오류·목록 형식 불일치는 실패 종료합니다.
+- `certifications list`: Auth Center 토큰을 선행 조회하고 `_csrf_token` 폼 인자로 보냅니다. `hasError=false`인 응답의 `content.certInfoVoList`를 허용 목록으로 제한해 출력합니다. 행별 누락은 `null`과 `missing_fields`, 새 키는 이름만 `unknown_fields`로 표시합니다. `availableDate`는 `available_date`로 내되 만료일이 아닌 미검증 값으로 표시하고, 상태 관련 값의 의미를 판정하지 않습니다. 빈 본문·오류·목록 형식 불일치는 실패 종료합니다.
 - 콘텐츠 채널 개통 여부(설정) 명령은 계정 데이터가 아니므로 제외했습니다.
 - hz 광고 별도 화면은 호스트 DNS 해석 실패로 조회 계약 미검증이며 새 명령을 추가하지 않았습니다.
 

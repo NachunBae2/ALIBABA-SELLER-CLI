@@ -16,7 +16,7 @@
 | report | `summary` | `alibaba-data` | read-only |
 
 내 알리바바 스토어 데이터를 뽑습니다. 문의·광고·키워드·상품을 분석합니다.
-OneTalk에서 답장·명함·파일·상품 카드를 보내고, 대화 목록·대화 내용·읽음 상태를 다룹니다. 명령을 실행하면 바로 보냅니다(미리보기만 = `--dry-run`).
+OneTalk에서 답장·명함·파일·상품 카드를 보내고, 대화 목록·대화 내용·읽음 상태를 다룹니다. 기본은 실제 대화를 조회하는 미리보기입니다. 실발송은 `--send --confirm-token <미리보기 토큰>`과 `ALIBABA_SELLER_ALLOW_SEND=owner-approved`가 모두 필요합니다.
 
 ## 무엇을 할 수 있나
 
@@ -663,7 +663,8 @@ alibaba-data bundle --resume <번들폴더>                     # 실패·건너
 
 ### 문의 답장·명함·카탈로그(PDF)·상품 카드 보내기
 
-**아래 명령은 실행하면 바로 보냅니다.** 먼저 확인만 하려면 끝에 `--dry-run`을 붙입니다(아무것도 보내지 않음).
+**아래 명령은 기본 미리보기입니다.** 실제 대화·가린 수신처·본문과 확인 토큰을 확인한 뒤 `--send --confirm-token <토큰>`을 붙이고 승인 환경변수를 설정해야 발송합니다.
+미리보기 토큰은 같은 호출자에게 반환되므로 그 자체는 사람 승인 증빙이 아닙니다. 실제 사람 확인은 로컬에서 내용을 검토한 뒤 `ALIBABA_SELLER_ALLOW_SEND=owner-approved`(`SEND_ENV`)를 설정하고 CLI를 직접 실행하는 절차입니다. MCP에서는 실제 발송 승인을 할 수 없습니다.
 OneTalk 내부 API를 로그인 정보로 직접 부릅니다. 브라우저 클릭은 없습니다. 보낸 뒤 대화를 다시 읽어 새 메시지가 올라왔는지 확인합니다.
 문의 목록의 ID로 `<문의ID>`를 바꿉니다. 답장 내용은 일반 텍스트로 `reply.txt`에 저장해 받은 폴더에 둡니다. `catalog.pdf`도 준비합니다.
 상품 카드의 `<상품ID>`는 내 상품 ID입니다. 이미지 파일(jpg·png)은 사진으로, 그 밖의 파일은 파일 카드로 갑니다.
@@ -837,7 +838,7 @@ ZIP으로 받았다면 GitHub에서 **Code → Download ZIP**으로 다시 받�
 ## 안전 규칙
 
 - 데이터 명령은 읽기만 합니다. 광고·입찰·예산·캠페인 설정을 바꾸지 않습니다. 광고 설정을 바꾸는 일은 `alibaba-ads` 로만 합니다(아래 '광고 조작'). `alibaba-ads` 광고 조작은 현재 잠금·이용 불가입니다(종료 69).
-- 문의창 발송 명령은 실행하면 바로 보냅니다. 먼저 보려면 `--dry-run`(아무것도 안 보냄). 보낸 기록은 `alibaba-inquiry log`로 봅니다.
+- 문의창 쓰기 명령은 기본 미리보기입니다. 실발송은 `--send`, 미리보기 확인 토큰, `ALIBABA_SELLER_ALLOW_SEND=owner-approved`가 모두 필요합니다. 보낸 기록은 `alibaba-inquiry log`로 봅니다.
 - 결과 파일에 바이어 정보가 있을 수 있습니다. 원본을 공개 레포·채팅에 공유하지 마세요.
 
 ## 광고 조작 (`alibaba-ads`) — 이용 불가(잠금)
@@ -1067,6 +1068,10 @@ alibaba-data ads brand-groups --from <덤프> --csv
 
 바이어 이름·연락처·주소와 은행·결제 식별 정보는 저장·출력 allowlist에서 제외합니다. 금액은 응답 원값을 유지하고 없는 필드는 빈칸과 사유를 남깁니다. 인증 목록은 HTTP 200 빈 본문, 정산은 `500 / site config exception.`이 관측되어 현재 성공 데이터 계약은 미검증입니다.
 
+인증 목록의 출력 필드 21개는 `certId`, `certName`, `certNo`, `certOrg`, `certType`, `certCategory`, `canCertCategory`, `relatedCategory`, `productPostingCategories`, `origin`, `isCompliance`, `certStatus`, `certExistStatus`, `verifyErrorMsg`, `availableDate`, `createDate`, `lastUpdDate`, `bindingProductCount`, `bindingProductMaxCount`, `bindProdAction`, `canAmountNotBindProd`이며, `companyId`, `memo`, `description`은 제외합니다. 허용 필드라도 객체는 값 대신 컨테이너 종류와 하위 키 이름을, 객체를 담은 목록은 원문 대신 항목 개수만 표시합니다. 객체의 키와 `unknown_fields`는 최대 20개이며 숫자로만 된 키는 `#`으로 치환하고, 넘친 경우 `keys_truncated: true`를 표시합니다. `verifyErrorMsg`의 이메일·전화번호는 가립니다. 단, 구분자 없는 번호와 8자리 이하 번호는 전화번호로 가리지 않으며, 하이픈·점으로 이어진 9~15자리 숫자는 전화번호가 아니어도 `[phone]`이 될 수 있습니다.
+
+인증 목록 행은 `availableDate`를 `available_date`로 내보내고, `_blank_reasons` 대신 `missing_fields`, `unknown_fields`, `unknown_fields_observed`를 제공합니다. `missing_fields`와 `unknown_fields`는 JSON에서는 목록, CSV와 `--out` 파일에서는 `; `로 이은 문자열입니다. 변경 전 덤프처럼 미지 필드 관측 여부를 알 수 없으면 `unknown_fields`는 `null`, `unknown_fields_observed`는 `false`입니다.
+
 ### 광고·상품·상점 운영 조회
 
 | 명령 | 언제 쓰는지 |
@@ -1083,3 +1088,5 @@ alibaba-data ads brand-groups --from <덤프> --csv
 | `knowledge files` | 지식베이스 폴더·파일의 메타데이터를 볼 때 |
 
 `alibaba-data <명령> --account A --transport api --json`으로 조회하고, `--out DIR`로 표별 CSV를 저장합니다. 키워드 성과(`ads brand`)만 기간을 선택합니다(기본 최근 7일). 원본 응답을 저장하거나 로그인하지 않습니다. 표와 제한은 [명령 레퍼런스](docs/REFERENCE.md#광고상품상점-운영-조회)를 참고하세요.
+
+인증의 화면 상세·인라인 첨부를 조회하는 API는 아직 확인되지 않았습니다.
