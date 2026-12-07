@@ -1,8 +1,9 @@
 """Redacted view models and server-rendered Korean HTML."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from html import escape
 import json
+from zoneinfo import ZoneInfo
 
 from seller_ops.service import SellerOps
 
@@ -27,6 +28,8 @@ def companies(stores):
         setup = service.setup_status()["stages"]
         flow = _active(service)
         board = service.ops_board()["items"]
+        start, end = default_report_period()
+        recent = service.analytics_summary(start, end)
         items.append({
             "company_id": company,
             "setup_done": sum(row["state"] == "done" for row in setup),
@@ -36,6 +39,9 @@ def companies(stores):
             "review_count": sum(run.get("state") == "needs_review" for run in service.s.list("run")),
             "channel_kinds": sorted({row["kind"] for row in service.s.list("channel")}),
             "notification_failures": sum(row.get("status") == "failed" for row in service.s.list("notification")),
+            "recent_period": {"start": start, "end": end},
+            "response_rate": recent["response_rate"],
+            "quote_conversion_rate": recent["quote_conversion_rate"],
         })
     return {"companies": items}
 
@@ -151,10 +157,19 @@ def ai(company):
     return {"company_id": company, "client_config": example, "tool_calls": calls}
 
 
-def report(company):
+def default_report_period():
+    today = datetime.now(ZoneInfo("America/Los_Angeles")).date()
+    days_since_saturday = (today.weekday() - 5) % 7 or 7
+    end = today - timedelta(days=days_since_saturday)
+    return (end - timedelta(days=6)).isoformat(), end.isoformat()
+
+
+def report(company, start=None, end=None):
     service = SellerOps(company)
-    result = service.analytics_summary("전체", "전체")
-    return {"company_id": company, "summary": result}
+    default_start, default_end = default_report_period()
+    start, end = start or default_start, end or default_end
+    result = service.report_dashboard(start, end)
+    return {"company_id": company, "start": start, "end": end, "summary": result}
 
 
 def _layout(company, title, content):
@@ -166,8 +181,9 @@ def html_page(kind, data):
     company = data.get("company_id")
     e = lambda value: escape("" if value is None else str(value))
     if kind == "home":
-        rows = "".join(f'<tr><td><a href="/c/{e(x["company_id"])}/setup">{e(x["company_id"])}</a></td><td>{x["setup_done"]}/{x["setup_total"]}</td><td>{e((x["active_flow"] or {}).get("name"))} v{e((x["active_flow"] or {}).get("version"))}</td><td>{x["waiting_count"]}</td><td>{x["review_count"]}</td><td>{e(", ".join(x["channel_kinds"]))}</td><td>{x["notification_failures"]}</td></tr>' for x in data["companies"])
-        return _layout(None, "고객사 목록", f'<table><tr><th>고객사</th><th>세팅 진행</th><th>활성 플로우</th><th>답변 대기</th><th>검토 필요</th><th>알림 채널</th><th>최근 전송 실패</th></tr>{rows}</table>')
+        ratio = lambda r: "—" if not r["denominator"] else f'{r["numerator"]}/{r["denominator"]} ({r["value"]:.0%})'
+        rows = "".join(f'<tr><td><a href="/c/{e(x["company_id"])}/setup">{e(x["company_id"])}</a></td><td>{x["setup_done"]}/{x["setup_total"]}</td><td>{e((x["active_flow"] or {}).get("name"))} v{e((x["active_flow"] or {}).get("version"))}</td><td>{x["waiting_count"]}</td><td>{x["review_count"]}</td><td>{e(ratio(x["response_rate"]))}</td><td>{e(ratio(x["quote_conversion_rate"]))}</td><td>{x["notification_failures"]}</td></tr>' for x in data["companies"])
+        return _layout(None, "고객사 목록", f'<table><tr><th>고객사</th><th>세팅 진행</th><th>활성 플로우</th><th>답변 대기</th><th>검토 필요</th><th>최근 주 응대율</th><th>최근 주 견적 전환율</th><th>최근 전송 실패</th></tr>{rows}</table>')
     if kind == "setup":
         rows = "".join(f'<tr><td>{e(x["stage"])} · {e(x["label"])}</td><td>{e(x["state"])}</td><td>{e("; ".join(b["message"] for b in x["blockers"]))}</td><td>{e(", ".join(b["fix_tool"] for b in x["blockers"]))}</td><td>{e((x.get("evidence") or {}).get("checked_at"))} {e((x.get("evidence") or {}).get("result"))}</td></tr>' for x in data["stages"])
         return _layout(company, "단계별 세팅", f'<p>AI에게 시킬 다음 일을 확인합니다.</p><table><tr><th>단계</th><th>상태</th><th>막힘 사유</th><th>고칠 도구</th><th>마지막 검증</th></tr>{rows}</table>')
@@ -205,8 +221,17 @@ def html_page(kind, data):
         rows = "".join(f'<tr><td>{e(x["called_at"])}</td><td>{e(x["tool_name"])}</td><td>{e(x["area"])}</td><td>{e(x["access"])}</td><td>{"성공" if x["success"] else "오류 " + e(x["error_code"])}</td></tr>' for x in data["tool_calls"])
         return _layout(company, "AI 연결", f'<h2>MCP 클라이언트 설정 예시</h2><pre>{e(json.dumps(data["client_config"], ensure_ascii=False, indent=2))}</pre><h2>최근 도구 호출 50건</h2><table><tr><th>시각</th><th>도구 이름</th><th>영역</th><th>읽기/쓰기</th><th>결과</th></tr>{rows}</table>')
     summary = data["summary"]
-    rows = f'<tr><td>응답률</td><td>{summary["response_rate"]["numerator"]}</td><td>{summary["response_rate"]["denominator"]}</td></tr><tr><td>문의</td><td>{summary["inquiries"]}</td><td>{summary["inquiries"]}</td></tr>'
-    return _layout(company, "운영 보고 요약", f'<p>묶음3에서 대시보드를 제공합니다.</p><table><tr><th>항목</th><th>분자</th><th>분모</th></tr>{rows}</table>')
+    ratio = lambda r: "—" if not r["denominator"] else f'{r["numerator"]}/{r["denominator"]} ({r["value"]:.0%})'
+    cards = "".join(f'<div class="card"><strong>{label}</strong><br>{value}</div>' for label, value in (("신규 문의", str(summary["inquiries"])), ("응대율", ratio(summary["response_rate"])), ("견적 전환율", ratio(summary["quote_conversion_rate"])), ("견적 대비 확정 주문", ratio(summary["quote_to_confirmed_rate"]))))
+    amounts = "".join(f'<tr><td>{e(currency)}</td><td>{money(row["quote_subtotal"])}</td><td>{money(row["confirmed_order_amount"])}</td><td>{row["unconfirmed_count"]}</td></tr>' for currency, row in sorted(summary["amounts"].items()))
+    ads = summary["ads"]
+    spend = "".join(f'<tr><td>{e(currency)}</td><td>{money(value)}</td><td>{"—" if ads["total_by_currency"] is None else money(ads["total_by_currency"].get(currency))}</td></tr>' for currency, value in sorted(ads["covered_total_by_currency"].items()))
+    links = "".join(f'<tr><td>{e(x["from"])}→{e(x["to"])}</td><td>{x["numerator"]}{"/" + str(x["denominator"]) if x["denominator"] is not None else ""}</td><td>{e(x.get("reason"))}</td></tr>' for x in summary["data_links"])
+    stages = "".join(f'<tr><td><a href="/c/{e(company)}/board?node={e(node)}">{e(node)}</a></td><td>{count}</td></tr>' for node, count in summary["flow_stages"].items())
+    definitions = "".join(f'<li><strong>{e(key)}</strong>: {e(value)}</li>' for key, value in summary["definitions"].items())
+    form = f'<form method="get"><label>시작 <input type="date" name="start" value="{e(data["start"])}"></label> <label>종료 <input type="date" name="end" value="{e(data["end"])}"></label> <button>조회</button></form>'
+    coverage = f'<p>{"부분 집계" if ads["partial"] else "전체 집계"} · 빠진 날짜: {e(", ".join(ads["coverage"]["missing_dates"]) or "없음")} · incomplete={e(ads["coverage"]["incomplete"])} · no_raw_rows={e(ads["coverage"]["no_raw_rows"])} · 시간대 {e(ads["report_timezone"])}</p>'
+    return _layout(company, "성과 대시보드", form + cards + f'<h2>금액</h2><table><tr><th>통화</th><th>견적 소계</th><th>확정 주문 금액</th><th>미확정 건수</th></tr>{amounts}</table><h2>광고</h2>{coverage}<table><tr><th>통화</th><th>covered 합계</th><th>기간 합계</th></tr>{spend}</table><h2>데이터 연결</h2><table><tr><th>연결</th><th>실제 링크</th><th>귀속하지 않은 이유</th></tr>{links}</table><h2>단계별 건수</h2><table>{stages}</table><h2>정의</h2><ul>{definitions}</ul><p class="muted">출처 {e(summary["source"])} · 기간 {e(data["start"])}~{e(data["end"])} · 보고 시간대 {e(summary["report_timezone"])} · {e(summary.get("timezone_difference"))}</p>')
 
 
 def money(value):

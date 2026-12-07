@@ -95,7 +95,12 @@ class Handler(BaseHTTPRequestHandler):
             elif len(pieces) == 3 and page == "ai":
                 kind, data = "ai", views.ai(company)
             elif len(pieces) == 3 and page == "report":
-                kind, data = "report", views.report(company)
+                start = query.get("start", [None])[0]
+                end = query.get("end", [None])[0]
+                if (start and (len(start) != 10 or start[4] != "-" or start[7] != "-")) or (end and (len(end) != 10 or end[4] != "-" or end[7] != "-")):
+                    self._error(404)
+                    return
+                kind, data = "report", views.report(company, start, end)
             else:
                 self._error(404)
                 return

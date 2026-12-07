@@ -3,6 +3,7 @@
 from ._tools import tool
 
 TOOLS = [
+    tool("import", "ads_import", "Import summarized alibaba-data ads JSON", ("path",)),
     tool(
         "report", "ads_report", "Read exported alibaba-data ads JSON", ("path",), True
     ),

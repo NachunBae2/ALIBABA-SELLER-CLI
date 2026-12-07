@@ -9,5 +9,6 @@ TOOLS = [
         "Seller performance summary",
         ("start", "end"),
         True,
-    )
+    ),
+    tool("dashboard", "report_dashboard", "Seller performance dashboard", ("start", "end"), True),
 ]

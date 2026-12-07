@@ -150,6 +150,8 @@ class SellerOps:
                 deliver(self.s, "send-file", payload, confirm_token, send),
                 id=uid("delivery"),
                 kind="document",
+                case_id=case_id,
+                doc_id=doc_id,
             ),
         )
 
@@ -204,6 +206,9 @@ class SellerOps:
         if self.s.cx.execute(
             "SELECT 1 FROM messages WHERE message_id=?", (message_id,)
         ).fetchone():
+            marker = self.s.get("metric", "duplicate_inquiries") or {"id": "duplicate_inquiries", "events": []}
+            marker["events"].append({"message_id": message_id, "timestamp": timestamp})
+            self.s.put("metric", marker["id"], marker)
             return {"processed": 0, "duplicate": True}
         ik = inquiry_id + ":" + cid
         row = self.s.cx.execute(
@@ -215,7 +220,7 @@ class SellerOps:
             "inquiry_id": inquiry_id,
             "cid": cid,
             "status": "open",
-            "created_at": now(),
+            "created_at": timestamp,
             "message_count": 0,
             "product_ids": [],
         }
@@ -332,6 +337,7 @@ class SellerOps:
                 deliver(self.s, "reply", payload, confirm_token, send),
                 id=uid("delivery"),
                 kind="reply",
+                case_id=case_id,
             ),
         )
 
@@ -446,6 +452,15 @@ class SellerOps:
                 if not order_id or x["order_id"] == order_id
             ]
         }
+
+    def order_confirm(self, order_id, confirmed_at, source, idempotency_key, **a):
+        """Record an internal confirmation; never call an official order API."""
+        if source not in ("manual", "official_unverified"):
+            raise OpsError("invalid_source", "source must be manual or official_unverified")
+        order = self._get("order", order_id)
+        quote = next((x for x in self.s.list("quote") if x.get("order_id") == order_id), None)
+        payload = {"order_id": order_id, "case_id": order["case_id"], "quote_id": quote.get("id") if quote else None, "confirmed_at": confirmed_at, "source": source, "final_total": order.get("final_total", order.get("total")), "official": OFFICIAL_STATUS}
+        return self._idem("confirmed_order", idempotency_key, payload, lambda: dict(payload, id=uid("confirmed"), created_at=now()))
 
     def flow_create(self, name, match=None, idempotency_key=None, **a):
         payload = {"name": name, "match": match or {}, "steps": []}
@@ -1003,8 +1018,26 @@ class SellerOps:
             self.s.put("cursor", source, marker)
         return {"processed": processed, "partial": not complete, "cursor_advanced": complete, "cursor": self.s.get("cursor", source)}
 
-    def ads_report(self, path, **a):
+    def ads_import(self, path, **a):
+        """Persist only an ads export's summary and coverage, keyed by file hash."""
+        raw = Path(path).read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        if self.s.get("ads_import", digest):
+            return {"imported": 0, "sha256": digest, "duplicate": True}
+        data = json.loads(raw)
+        coverage = data.get("coverage", {}) if isinstance(data, dict) else {}
+        period = data.get("period", {}) if isinstance(data, dict) else {}
+        spend = data.get("spend_by_currency", data.get("spend", {})) if isinstance(data, dict) else {}
+        if not spend and isinstance(data, dict) and data.get("currency") and data.get("total_spend") is not None:
+            spend = {data["currency"]: data["total_spend"]}
+        obj = {"id": digest, "sha256": digest, "source": data.get("source", "alibaba-data ads report --json"), "period": {"start": period.get("start", data.get("start")), "end": period.get("end", data.get("end"))}, "spend_by_currency": spend, "coverage": {"missing_dates": coverage.get("missing_dates", data.get("missing_dates", [])), "incomplete": bool(coverage.get("incomplete", data.get("incomplete", False))), "no_raw_rows": bool(coverage.get("no_raw_rows", data.get("no_raw_rows", False))), "collected_dates": coverage.get("collected_dates", data.get("collected_dates", []))}, "report_timezone": data.get("report_timezone", coverage.get("report_timezone", "America/Los_Angeles")), "campaign_ids": data.get("campaign_ids", []), "product_ids": data.get("product_ids", []), "imported_at": now()}
+        self.s.put("ads_import", digest, obj)
+        return {"imported": 1, "sha256": digest, "duplicate": False, "report": obj}
+
+    def ads_report(self, path=None, **a):
         """Attach a previously exported alibaba-data ads JSON report."""
+        if path is None:
+            return {"company_id": self.company_id, "items": self.s.list("ads_import")}
         data = json.loads(Path(path).read_text())
         return {"company_id": self.company_id, "source": path, "data": data}
 
@@ -1022,77 +1055,70 @@ class SellerOps:
         """Return official API research status without making API calls."""
         return OFFICIAL_STATUS
 
-    def analytics_summary(self, start, end, ad_report_path=None, **a):
-        orders = self.s.list("order")
-        quotes = self.s.list("quote")
-        totals = {}
-        for x in orders:
-            t = x["total"]
-            if t is None:
-                continue
-            totals[t["currency"]] = str(
-                __import__("decimal").Decimal(totals.get(t["currency"], "0"))
-                + __import__("decimal").Decimal(t["amount"])
-            )
-        ads = None
-        if ad_report_path:
-            ads = json.loads(Path(ad_report_path).read_text())
-        cases = self.s.list("case")
-        responses = len([x for x in self.s.list("delivery") if x["kind"] == "reply"])
+    @staticmethod
+    def _rate(numerator, denominator):
+        return {"numerator": numerator, "denominator": denominator, "value": numerator / denominator if denominator else None}
+
+    def analytics_summary(self, start, end, **a):
+        within = lambda value: value is not None and (start == "전체" or value[:10] >= start[:10]) and (end == "전체" or value[:10] <= end[:10])
+        cases = [x for x in self.s.list("case") if within(x.get("created_at"))]
+        case_ids = {x["id"] for x in cases}
+        quotes = [q for q in self.s.list("quote") if (q.get("order_snapshot") or {}).get("case_id") in case_ids]
+        quote_cases = {(q.get("order_snapshot") or {}).get("case_id") for q in quotes}
+        confirmed = [x for x in self.s.list("confirmed_order") if x.get("case_id") in case_ids and within(x.get("confirmed_at"))]
+        deliveries = [x for x in self.s.list("delivery") if x.get("case_id") in case_ids and x.get("status") == "sent"]
+        responded = {x["case_id"] for x in deliveries if x.get("kind") in ("reply", "document")}
+        amounts = {}
+        def add(currency, key, amount):
+            row = amounts.setdefault(currency, {"quote_subtotal": "0.00", "confirmed_order_amount": "0.00", "unconfirmed_count": 0})
+            row[key] = str((__import__("decimal").Decimal(row[key]) + __import__("decimal").Decimal(str(amount))).quantize(__import__("decimal").Decimal("0.01")))
+        for quote in quotes:
+            subtotal = quote.get("items_subtotal")
+            if subtotal: add(subtotal["currency"], "quote_subtotal", subtotal["amount"])
+            if quote.get("final_total") is None:
+                currency = (subtotal or {}).get("currency", "UNKNOWN")
+                amounts.setdefault(currency, {"quote_subtotal": "0.00", "confirmed_order_amount": "0.00", "unconfirmed_count": 0})["unconfirmed_count"] += 1
+        for order in confirmed:
+            value = order.get("final_total")
+            if value: add(value["currency"], "confirmed_order_amount", value["amount"])
+            else:
+                amounts.setdefault("UNKNOWN", {"quote_subtotal": "0.00", "confirmed_order_amount": "0.00", "unconfirmed_count": 0})["unconfirmed_count"] += 1
         stages = {}
-        for run in self.s.list("run"):
-            for step in run.get("steps", []):
-                stages[step["step_id"]] = stages.get(step["step_id"], 0) + 1
-        ad_rows = ads.get("campaigns", []) if isinstance(ads, dict) else []
-        campaign_ids = {
-            str(row.get("campaign_id", row.get("id")))
-            for row in ad_rows
-            if row.get("campaign_id", row.get("id")) is not None
-        }
-        product_ids = {
-            str(product) for row in ad_rows for product in row.get("product_ids", [])
-        }
-        attributed = sum(
-            1
-            for case in cases
-            if (
-                str(case.get("campaign_id")) in campaign_ids
-                or any(
-                    str(product) in product_ids
-                    for product in case.get("product_ids", [])
-                )
-            )
-        )
-        attribution = {"attributed": attributed}
-        if not attributed:
-            attribution["reason"] = "no matching campaign/product id"
-        return {
-            "period": {"start": start, "end": end},
-            "source": "seller_ops SQLite",
-            "inquiries": len(cases),
-            "responses": responses,
-            "response_rate": {
-                "numerator": responses,
-                "denominator": len(cases),
-                "value": responses / len(cases) if cases else 0,
-            },
-            "orders": len(orders),
-            "quotes": len(quotes),
-            "amounts": totals,
-            "flow_stages": stages,
-            "ads": (
-                {
-                    "source": ad_report_path,
-                    "data": ads,
-                    "partial": True,
-                    "period": {"start": start, "end": end},
-                    "currency": ads.get("currency") if isinstance(ads, dict) else None,
-                    "attribution": attribution,
-                }
-                if ad_report_path
-                else None
-            ),
-        }
+        review = 0
+        for case_id in case_ids:
+            runs = self.run_list(case_id)["items"]
+            if runs:
+                node = runs[-1].get("current_step_id") or runs[-1].get("state", "new")
+                stages[node] = stages.get(node, 0) + 1
+                review += runs[-1].get("state") == "needs_review"
+        notifications = {}
+        for item in self.s.list("notification"):
+            if item.get("case_id") in case_ids: notifications[item["status"]] = notifications.get(item["status"], 0) + 1
+        duplicate_events = (self.s.get("metric", "duplicate_inquiries") or {}).get("events", [])
+        linked = sum(bool(x.get("quote_id")) for x in confirmed)
+        count = len(cases)
+        return {"company_id": self.company_id, "period": {"start": start, "end": end}, "reported_at": now(), "report_timezone": "UTC", "source": "seller_ops SQLite", "inquiries": count, "new_inquiries": {"count": count, "duplicates_excluded": sum(within(x.get("timestamp")) for x in duplicate_events)}, "responses": len(responded), "response_rate": self._rate(len(responded), count), "quotes": len(quote_cases), "quote_conversion_rate": self._rate(len(quote_cases), count), "orders": len(confirmed), "quote_to_confirmed_rate": self._rate(linked, len(quote_cases)), "amounts": amounts, "flow_stages": stages, "review_pending": review, "notification_status": notifications, "definitions": {"new_inquiry": "message_id 기준 중복과 같은 inquiry의 후속 메시지를 제외한 신규 문의", "first_response": "해당 문의에 바이어 대상 답장 또는 문서가 1회 이상 sent된 경우. 미리보기와 needsReview 초안은 제외", "quote_conversion": "견적이 있는 문의 / 신규 문의", "quote_to_confirmed": "quote_id로 실제 연결된 확정 주문 / 견적이 있는 문의"}}
+
+    def report_dashboard(self, start, end, **a):
+        summary = self.analytics_summary(start, end)
+        imports = [x for x in self.s.list("ads_import") if not (x["period"].get("end") and x["period"]["end"] < start) and not (x["period"].get("start") and x["period"]["start"] > end)]
+        spend = {}
+        missing, incomplete, no_raw = [], False, False
+        campaign_ids, product_ids = set(), set()
+        for item in imports:
+            for currency, amount in item.get("spend_by_currency", {}).items(): spend[currency] = str(__import__("decimal").Decimal(spend.get(currency, "0")) + __import__("decimal").Decimal(str(amount)))
+            missing += item["coverage"].get("missing_dates", [])
+            incomplete |= item["coverage"].get("incomplete", False)
+            no_raw |= item["coverage"].get("no_raw_rows", False)
+            campaign_ids.update(map(str, item.get("campaign_ids", []))); product_ids.update(map(str, item.get("product_ids", [])))
+        cases = [x for x in self.s.list("case") if x["id"] in {r["case_id"] for r in self.s.list("run")} and (start <= x.get("created_at", "")[:10] <= end)]
+        attributed_cases = [x for x in cases if (x.get("campaign_id") is not None and str(x["campaign_id"]) in campaign_ids) or any(str(p) in product_ids for p in x.get("product_ids", []))]
+        reason = None if attributed_cases else "일치하는 campaign_id 또는 product_id 근거가 없음"
+        ads = {"source": "alibaba-data ads report --json", "period": {"start": start, "end": end}, "report_timezone": imports[0].get("report_timezone") if imports else "America/Los_Angeles", "spend_by_currency": spend, "covered_total_by_currency": spend, "total_by_currency": None if (missing or incomplete or no_raw) else spend, "coverage": {"missing_dates": sorted(set(missing)), "incomplete": incomplete, "no_raw_rows": no_raw}, "partial": bool(missing or incomplete or no_raw), "attribution": {"attributed": len(attributed_cases), "reason": reason}}
+        summary["ads"] = ads
+        summary["timezone_difference"] = "문의는 UTC, 광고는 America/Los_Angeles 기준" if ads["report_timezone"] != "UTC" else None
+        summary["data_links"] = [{"from": "문의", "to": "견적", "numerator": summary["quotes"], "denominator": summary["inquiries"]}, {"from": "견적", "to": "확정 주문", "numerator": summary["quote_to_confirmed_rate"]["numerator"], "denominator": summary["quotes"]}, {"from": "광고", "to": "문의", "numerator": len(attributed_cases), "denominator": None, "reason": reason}]
+        return summary
 
 
 def call(name, args, audit=None):

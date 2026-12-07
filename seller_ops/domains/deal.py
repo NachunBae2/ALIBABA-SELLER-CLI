@@ -18,6 +18,7 @@ TOOLS = [
     ),
     tool("order_get", "order_draft_get", "Get order draft", ("order_id",), True),
     tool("order_list", "order_draft_list", "List order drafts", read_only=True),
+    tool("order_confirm", "order_confirm", "Record an internal confirmed order", ("order_id", "confirmed_at", "source", "idempotency_key")),
     tool(
         "quote_create",
         "quote_create",
