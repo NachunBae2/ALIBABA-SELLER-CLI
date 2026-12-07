@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from html import escape
 import json
 import os
+import sys
 from zoneinfo import ZoneInfo
 
 from seller_ops.service import SellerOps
@@ -150,11 +151,15 @@ def case(company, case_id):
     }
 
 
+def mcp_client_config():
+    return {"mcpServers": {"alibaba-seller-ops": {"command": sys.executable, "args": ["accio/gateway-server/mcp_server.py"], "env": {"SELLER_OPS_HOME": "<로컬 경로>"}}}}
+
+
 def ai(company):
     service = SellerOps(company)
     rows = service.s.cx.execute("SELECT called_at,tool_name,area,access,success,error_code FROM tool_calls ORDER BY id DESC LIMIT 50").fetchall()
     calls = [dict(row) for row in rows]
-    example = {"mcpServers": {"alibaba-seller-ops": {"command": "python3", "args": ["accio/gateway-server/mcp_server.py"], "env": {"SELLER_OPS_HOME": "<로컬 경로>"}}}}
+    example = mcp_client_config()
     return {"company_id": company, "client_config": example, "tool_calls": calls}
 
 

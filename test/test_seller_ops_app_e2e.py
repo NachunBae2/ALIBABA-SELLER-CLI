@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from seller_ops.app import views
 from test.test_seller_ops_acceptance import Acceptance
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -89,6 +90,12 @@ class AppEntryE2E(Acceptance):
         self.assertIn(review["run"]["case_id"], [item["case_id"] for item in review_payload["items"]])
 
         ai_html, ai_payload = self.both("/c/seller-a/ai")
+        generated_server = views.mcp_client_config()["mcpServers"]["alibaba-seller-ops"]
+        self.assertEqual(generated_server["command"], sys.executable)
+        self.assertEqual(generated_server["args"], ["accio/gateway-server/mcp_server.py"])
+        http_server = ai_payload["client_config"]["mcpServers"]["alibaba-seller-ops"]
+        self.assertEqual(http_server["command"], sys.executable)
+        self.assertEqual(http_server["args"], ["accio/gateway-server/mcp_server.py"])
         self.assertIn("sales_run_event", ai_html)
         self.assertTrue(any(row["tool_name"] == "sales_run_event" for row in ai_payload["tool_calls"]))
         self.assertNotIn("Example Retail", ai_html)

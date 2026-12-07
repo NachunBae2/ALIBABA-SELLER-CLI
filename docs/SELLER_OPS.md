@@ -32,9 +32,17 @@ alibaba-ops --company synthetic report summary --input '{"start":"2026-01-01","e
 
 ## MCP client
 
+AI 연결 화면은 앱을 실행 중인 Python 인터프리터의 절대 경로(`sys.executable`)를
+`command`로 사용한 설정을 생성한다. 서버 경로는 공백을 안전하게 처리하도록 `args`에
+별도로 둔다.
+
 ```json
-{"mcpServers":{"seller-ops":{"command":"python3","args":["/path/to/accio/gateway-server/mcp_server.py"],"env":{"SELLER_OPS_HOME":"/private/seller-ops"}}}}
+{"mcpServers":{"seller-ops":{"command":"/absolute/path/to/python","args":["/path/to/accio/gateway-server/mcp_server.py"],"env":{"SELLER_OPS_HOME":"/private/seller-ops"}}}}
 ```
+
+수동으로 설정할 때는 macOS/Linux에서 `command: "python3"`를 쓸 수 있다. Windows의
+Python Launcher를 쓰면 `command: "py"`, `args: ["-3", "C:\\\\path\\\\to\\\\mcp_server.py"]`로
+설정하고, launcher가 없으면 `command: "python"`과 서버 경로 `args`를 사용한다.
 
 도구는 회사(`company_init/get`), 문서(`doc_add/list/get/remove/send`), 문의
 (`case_ingest/get/list`), 추출(`field_define/case_extract`), 답변(`reply_draft/send`), 주문
