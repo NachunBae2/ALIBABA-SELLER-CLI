@@ -5937,7 +5937,8 @@
       "mode": "snapshot",
       "status": "unverified"
      },
-     "pageLocation": "params"
+     "pageLocation": "params",
+     "reportObservedFieldsOnly": true
     },
     {
      "tag": "authcenter.cert.filter.json.7b13d096",
@@ -8105,8 +8106,7 @@
      "totalPath": "total"
     }
    ]
-  }
- ,
+  },
   {
    "key": "reviews-counts",
    "url": "https://i.alibaba.com/trade/reviewList.htm",
@@ -8363,14 +8363,30 @@
     "fields": [
      "certId",
      "certName",
-     "certCategory",
+     "certNo",
+     "certOrg",
      "certType",
+     "certCategory",
+     "canCertCategory",
+     "relatedCategory",
+     "productPostingCategories",
+     "origin",
+     "isCompliance",
      "certStatus",
+     "certExistStatus",
+     "verifyErrorMsg",
      "availableDate",
+     "createDate",
      "lastUpdDate",
      "bindingProductCount",
      "bindingProductMaxCount",
-     "certExistStatus"
+     "bindProdAction",
+     "canAmountNotBindProd"
+    ],
+    "ignoredFields": [
+     "companyId",
+     "memo",
+     "description"
     ]
    },
    "period": {

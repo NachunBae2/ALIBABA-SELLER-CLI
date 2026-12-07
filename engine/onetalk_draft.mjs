@@ -22,6 +22,12 @@ export function parseDraftStream(text) {
   return { draft, ended, events };
 }
 
+export function reviewSensitive(text) {
+  const pattern = /(?:[$€£¥]\s*\d[\d,.]*|\d[\d,.]*\s*(?:USD|EUR|CNY|RMB|KRW|원|달러|days?|weeks?|일|주|MOQ|pcs?|pieces?|units?))/gi;
+  const ranges = [...String(text).matchAll(pattern)].map((m) => ({ start: m.index, end: m.index + m[0].length, text: m[0] }));
+  return { needsReview: ranges.length > 0, reviewRanges: ranges };
+}
+
 export async function generateDraft(client, conv, inquiry, messages, kind = "reply", { now = Date.now } = {}) {
   const action = { reply: "replySug", summary: "summary" }[kind];
   if (!action) throw Object.assign(new Error("--draft-kind reply|summary"), { code: 64 });
@@ -43,5 +49,5 @@ export async function generateDraft(client, conv, inquiry, messages, kind = "rep
   const result = parseDraftStream(text);
   if (!result.ended) return { status: "draft_incomplete", reason: "SSE end 이벤트 없음", events: result.events };
   if (!result.draft.trim()) return { status: "draft_empty", reason: "API 초안 내용 없음", events: result.events };
-  return { status: "ok", draft: result.draft, draftKind: kind, events: result.events, sent: false, transport: "api", asideCalls: 0, collectionTabOpens: 0 };
+  return { status: "ok", draft: result.draft, ...reviewSensitive(result.draft), draftKind: kind, events: result.events, sent: false, transport: "api", asideCalls: 0, collectionTabOpens: 0 };
 }

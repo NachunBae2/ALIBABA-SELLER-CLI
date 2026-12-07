@@ -611,7 +611,7 @@ def attach(g, name="seller-gw", cli_copy=None, home=GW_HOME):
         worktree(repo, cli)
     for f in ("mcp_server.py", "commands.json"):
         shutil.copyfile(os.path.join(repo, "accio", "gateway-server", f), os.path.join(dest, f))
-    for skill_name in ("seller-onboarding", "seller-weekly-ads", "seller-weekly-report"):
+    for skill_name in ("seller-onboarding", "seller-weekly-ads", "seller-weekly-report", "seller-inquiry"):
         skill_dir = os.path.join(dest, "skills", skill_name)
         os.makedirs(skill_dir, exist_ok=True)
         shutil.copyfile(os.path.join(repo, "skills", skill_name, "SKILL.md"), os.path.join(skill_dir, "SKILL.md"))

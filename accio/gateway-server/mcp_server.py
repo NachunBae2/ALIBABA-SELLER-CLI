@@ -68,7 +68,7 @@ RUNS = os.path.join(HERE, "runs")
 SKILLS_EXTENSION = "io.modelcontextprotocol/skills"
 SKILL_URIS = {
     f"skill://{name}/SKILL.md": name
-    for name in ("seller-onboarding", "seller-weekly-ads", "seller-weekly-report")
+    for name in ("seller-onboarding", "seller-weekly-ads", "seller-weekly-report", "seller-inquiry")
 }
 ONBOARDING_URI = "skill://seller-onboarding/SKILL.md"
 WEEKLY_REPORT_SOURCES = (
@@ -111,6 +111,9 @@ TASK_TOOLS = {
         "지정한 연속 7일의 광고 실적표를 조회합니다. 기간은 미국 태평양 날짜입니다.", ("account", "start", "end")),
     "seller_weekly_report": (
         "지정한 연속 7일의 광고·상점·문의 리포트 원천표와 조회 상태를 반환합니다.", ("account", "start", "end")),
+    "seller_inquiry_list": ("문의 목록을 읽습니다.", ("account",)),
+    "seller_inquiry_messages": ("문의 대화 이력을 읽습니다.", ("account", "inquiry_id")),
+    "seller_inquiry_draft": ("문의 답장 초안을 만들되 발송하지 않습니다.", ("account", "inquiry_id")),
 }
 TOOLS.extend({
     "name": name,
@@ -121,6 +124,80 @@ TOOLS.extend({
 } for name, (description, fields) in TASK_TOOLS.items())
 
 INQUIRY_WRITES = frozenset(("reply", "send-card", "send-file", "send-product", "mark-read", "mark-unread", "template send", "tag add", "tag remove"))
+REFUSED_OPTIONS = frozenset(("send", "confirm-token", "flow-token", "key", "yes", "ye", "no-dry-run", "allow-resend"))
+
+
+def _load_value_flags():
+    """Use the CLI parser's checked-in data file; failure makes inquiry parsing fail closed."""
+    try:
+        path = Path(HERE).parents[1] / "lib" / "flags-with-value.json"
+        values = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
+            raise ValueError("invalid flags-with-value.json")
+        return frozenset(values)
+    except (OSError, ValueError):
+        return None
+
+
+VALUE_FLAGS = _load_value_flags()
+
+
+def parse_cli_args(tokens):
+    """Mirror lib/cli.mjs parseArgs, including its intentionally non-special `--` handling."""
+    if VALUE_FLAGS is None:
+        raise ValueError("CLI value option registry unavailable")
+    pos, opt = [], {"from": [], "seed": [], "transport": "accio"}
+    i = 0
+    while i < len(tokens):
+        value = tokens[i]
+        if not value.startswith("--"):
+            pos.append(value)
+            i += 1
+            continue
+        option, separator, inline = value[2:].partition("=")
+        if option in VALUE_FLAGS:
+            if separator:
+                parsed = inline
+            else:
+                i += 1
+                if i >= len(tokens):
+                    raise ValueError("missing option value")
+                parsed = tokens[i]
+            if option in ("from", "seed"):
+                opt[option].append(parsed)
+            else:
+                opt[option] = parsed
+        else:
+            opt[option] = True
+        i += 1
+    return pos, opt
+
+
+def has_send_flag(tokens):
+    """Compatibility helper: report whether parsed arguments violate the MCP safety boundary."""
+    try:
+        _, opt = parse_cli_args(tokens)
+    except ValueError:
+        return True
+    return unsafe_cli_args(tokens, opt)
+
+
+def unsafe_cli_args(tokens, opt):
+    if REFUSED_OPTIONS.intersection(opt) or "" in opt:
+        return True
+    # Check inline dry-run values only in option positions; a value option may legitimately contain
+    # text such as "--dry-run=false".
+    skip_value = False
+    for value in tokens:
+        if skip_value:
+            skip_value = False
+            continue
+        option, separator, inline = value[2:].partition("=") if value.startswith("--") else ("", "", "")
+        if option == "dry-run" and separator and inline.lower() in ("false", "0", "no"):
+            return True
+        if option in VALUE_FLAGS and not separator:
+            skip_value = True
+    return any(value.startswith("-") and not value.startswith("--") for value in tokens)
 
 JOBS = {}
 JOBS_LOCK = threading.Lock()
@@ -166,10 +243,21 @@ def grouped_cli(args):
         return result({"success": False, "reason": "account_refused"}, True)
     if not command or not isinstance(extra, list) or not all(isinstance(x, str) for x in extra):
         return result({"success": False, "reason": "bad_command_or_args"}, True)
+    tokens = [*command.split(), *extra]
+    try:
+        pos, opt = parse_cli_args(tokens)
+    except ValueError:
+        return result({"success": False, "rc": 64, "reason": "cli_args_unparseable_via_mcp"}, True)
+    if pos and (pos[0] == "unblock" or pos[:2] == ["inquiry", "unblock"]):
+        return result({"success": False, "rc": 64, "reason": "inquiry_unblock_refused_via_mcp"}, True)
+    if unsafe_cli_args(tokens, opt):
+        return result({"success": False, "rc": 64, "reason": "send_flag_refused_via_mcp"}, True)
     if program == "ads" and command != "backups":
         return result({"success": False, "rc": 69, "reason": "ads_write_locked", "command": command}, True)
-    is_write = (program == "manage" or program == "inquiry" and (command in INQUIRY_WRITES or command == "flow")
-                or program == "data" and command == "auth refresh")
+    inquiry_write = any(pos[:len(prefix)] == prefix for prefix in
+                        (value.split() for value in (*INQUIRY_WRITES, "flow", "flow run")))
+    is_write = (program == "manage" or program == "inquiry" and inquiry_write
+                or program == "data" and pos[:2] == ["auth", "refresh"])
     if is_write and args.get("confirm") is not True:
         return result({"success": False, "rc": 64, "reason": "confirm_true_required"}, True)
     node, data_cli = cli_argv()
@@ -180,9 +268,16 @@ def grouped_cli(args):
     if not os.path.isfile(executable):
         return result({"success": False, "reason": "cli_missing", "program": program}, True)
     argv = [node, executable, *command.split(), *extra, "--account", account]
-    if is_write:
+    if program == "inquiry" and is_write:
+        # MCP inquiry writes are preview-only even if a caller supplies token/send fields.
+        # A human must copy the preview token into the local CLI.
+        argv.append("--dry-run")
+    elif is_write:
         argv.append("--yes")
-    return started(uuid.uuid4().hex[:12], argv, program + " " + command)[1]
+    answer = started(uuid.uuid4().hex[:12], argv, program + " " + command)[1]
+    if program == "inquiry" and is_write:
+        answer["content"].append({"type": "text", "text": "미리보기 전용: 사람이 CLI에서 확인 후 --send --confirm-token으로 발송하세요."})
+    return answer
 
 
 def result(value, error=False):
@@ -407,6 +502,11 @@ def task_tool(name, args):
         return result({"success": False, "reason": "account_refused"}, True)
     if name == "seller_onboarding_status":
         return read({"command": "certifications list", "account": account})
+    if name.startswith("seller_inquiry_"):
+        command = {"seller_inquiry_list": "inquiries", "seller_inquiry_messages": "messages",
+                   "seller_inquiry_draft": "draft"}[name]
+        extra = [] if name == "seller_inquiry_list" else ["--inquiry-id", args["inquiry_id"]]
+        return grouped_cli({"program": "inquiry", "command": command, "args": extra, "account": account})
     start, end = args["start"], args["end"]
     try:
         is_week = DATE.fullmatch(start) and DATE.fullmatch(end) and (date.fromisoformat(end) - date.fromisoformat(start)).days == 6

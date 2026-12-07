@@ -9,7 +9,7 @@ description: "Inspect Alibaba.com seller certification and permit registration s
 
 1. 대상 셀러 계정 키를 확인하고 `seller_onboarding_status`에 `account`를 전달한다.
 2. `state=running`이면 같은 `job_id`로 `seller_central_result`를 호출한다.
-3. 성공하면 `data.certifications_list`에서 서류명, 유형, `certStatus`, `certExistStatus`, 날짜, 연결 상품 수를 확인한다. 코드 의미가 확인되지 않으면 반환값 그대로 적는다. 빈 목록, 누락 필드, 조회 실패는 각각 표시한다.
+3. 성공하면 `data.certifications_list`의 허용 필드와 행별 `missing_fields`·`unknown_fields`를 확인한다. `available_date`는 만료일이 아니며(미검증), 상태 관련 원값의 `status_meaning`도 `unverified`로 유지한다. `bindingProductCount=null`이면 이 행 응답에 없는 값으로 표시하고, 빈 목록·조회 실패도 구분한다.
 
 ## 운영자 등록 절차
 

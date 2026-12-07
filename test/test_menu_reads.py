@@ -13,7 +13,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'engine'))
 import report
 from http_collect import collect, get_path, set_path
-from menu_reads import failure, parse_sse, project
+from menu_reads import failure, parse_sse, project, redact_free_text
 
 PAGES = [p for p in json.loads((Path(__file__).resolve().parents[1] / 'engine/pages.json').read_text())['pages'] if p.get('menuRead')]
 CONTEXT = {'code': 200, 'data': {'userInfo': {'aliId': 'fixture-seller', 'memberType': 'fixture-member', 'locale': 'en_US', 'tenantInfo': {'site': 'ZZ', 'tenant': 'ZZ'}}}}
@@ -90,7 +90,10 @@ class MenuReads(unittest.TestCase):
                         self.assertIn('0행', notice.getvalue())
                     else:
                         self.assertEqual(output[0][field], 'fixture-raw')
-                        self.assertEqual(bool(output[0]['_blank_reasons']), len(page['menuRead']['fields']) > 1)
+                        if page['key'] == 'certifications-list':
+                            self.assertIn(page['menuRead']['fields'][1], output[0]['missing_fields'])
+                        else:
+                            self.assertEqual(bool(output[0]['_blank_reasons']), len(page['menuRead']['fields']) > 1)
 
     def test_errors_and_empty_http_fail_with_original_codes(self):
         for page in PAGES:
@@ -134,27 +137,203 @@ class MenuReads(unittest.TestCase):
             result = collect(page, args(), Session([{'hasError': False, 'content': content}]), {})
             self.assertEqual(result['status'], 'api_failed')
 
-    def test_auth_center_keeps_raw_columns_and_success_on_saved_replay(self):
+    def test_auth_center_projects_variable_synthetic_rows_without_interpretation(self):
         page = next(p for p in PAGES if p['key'] == 'certifications-list')
-        row = {'certId': 'fixture-cert', 'certName': 'Fixture Certificate',
-               'certCategory': 'CERTIFICATION', 'certStatus': 'VERIFICATION_SUCCESS',
-               'bindingProductCount': 0, 'certExistStatus': False,
-               'companyId': 'PRIVATE_SENTINEL', 'certOrg': 'PRIVATE_SENTINEL'}
-        result = self.run_page(page, [row])
+        sample20 = dict.fromkeys(('availableDate bindProdAction bindingProductMaxCount canAmountNotBindProd '
+                                  'canCertCategory certCategory certExistStatus certId certName certNo certOrg '
+                                  'certType companyId createDate description isCompliance lastUpdDate memo origin '
+                                  'verifyErrorMsg').split(), 'fixture-20')
+        sample20.update(companyId='EXCLUDED-COMPANY-SENTINEL', memo='EXCLUDED-MEMO-SENTINEL',
+                        description='EXCLUDED-DESC-SENTINEL',
+                        verifyErrorMsg='contact private@example.test or +1 (415) 555-0123')
+        sample23 = dict.fromkeys(('availableDate bindProdAction bindingProductMaxCount canAmountNotBindProd '
+                                  'canCertCategory certCategory certExistStatus certId certName certNo certOrg '
+                                  'certType companyId createDate description isCompliance lastUpdDate memo origin '
+                                  'certStatus bindingProductCount relatedCategory productPostingCategories').split(), 'fixture-23')
+        sample23.update(companyId='EXCLUDED-COMPANY-SENTINEL', memo='EXCLUDED-MEMO-SENTINEL',
+                        description='EXCLUDED-DESC-SENTINEL',
+                        relatedCategory={'privateLeaf': 'NESTED-SECRET-SENTINEL', 'categoryId': 7},
+                        productPostingCategories=[{'nestedCode': 'NESTED-SECRET-SENTINEL'}],
+                        bindProdAction={'actionName': 'NESTED-SECRET-SENTINEL'})
+        partial = {'certId': 'fixture-partial', 'availableDate': 'fixture-date',
+                   'brandNewServerKey': 'PRIVATE_SENTINEL'}
+        result = self.run_page(page, [sample20, sample23, partial])
         self.assertEqual(result['status'], 'ok')
-        self.assertNotIn('PRIVATE_SENTINEL', json.dumps(result))
+        forbidden = ('PRIVATE_SENTINEL', 'NESTED-SECRET-SENTINEL', 'EXCLUDED-COMPANY-SENTINEL',
+                     'EXCLUDED-MEMO-SENTINEL', 'EXCLUDED-DESC-SENTINEL',
+                     'private@example.test', '415) 555-0123')
+        result_json = json.dumps(result)
+        for marker in forbidden:
+            self.assertNotIn(marker, result_json)
         with tempfile.TemporaryDirectory() as tmp:
             raw = Path(tmp) / 'raw'; raw.mkdir()
-            (raw / (page['key'] + '.jsonl')).write_text(''.join(json.dumps({**r, 'json': json.loads(r['text'])})+'\n' for r in result['records']))
+            dump_path = raw / (page['key'] + '.jsonl')
+            dump_path.write_text(''.join(json.dumps({**r, 'json': json.loads(r['text'])})+'\n' for r in result['records']))
+            for marker in forbidden:
+                self.assertNotIn(marker, dump_path.read_text())
             with contextlib.redirect_stderr(io.StringIO()):
                 tables = report.COMMANDS[page['key']](report.Dump([tmp]), args())
             self.assertNotIn('_exit', tables)
-            actual = tables['certifications_list'][0]
-            self.assertEqual(actual['certId'], row['certId'])
-            self.assertEqual(actual['bindingProductCount'], 0)
-            self.assertIs(actual['certExistStatus'], False)
-            self.assertEqual(actual['certType'], '')
-            self.assertIn('certType', actual['_blank_reasons'])
+            rows = tables['certifications_list']
+            self.assertEqual(len(rows), 3)
+            self.assertNotIn('companyId', json.dumps(rows))
+            self.assertNotIn('memo', json.dumps(rows))
+            self.assertNotIn('description', json.dumps(rows))
+            self.assertIsNone(rows[0]['bindingProductCount'])
+            self.assertIn('bindingProductCount', rows[0]['missing_fields'])
+            self.assertEqual(rows[0]['binding_product_count_note'], '이 행 응답에 없음')
+            self.assertEqual(rows[2]['unknown_fields'], ['brandNewServerKey'])
+            self.assertIs(rows[2]['unknown_fields_observed'], True)
+            self.assertEqual(rows[2]['available_date'], 'fixture-date')
+            self.assertEqual(rows[2]['available_date_note'], '만료일 아님(미검증)')
+            self.assertEqual(rows[2]['status_meaning'], 'unverified')
+            self.assertFalse(any('expir' in key.lower() for row in rows for key in row))
+            self.assertEqual(rows[1]['relatedCategory'],
+                             {'type': 'object', 'keys': ['categoryId', 'privateLeaf']})
+            self.assertEqual(rows[1]['productPostingCategories'],
+                             {'type': 'list', 'count': 1})
+            self.assertEqual(rows[1]['bindProdAction'],
+                             {'type': 'object', 'keys': ['actionName']})
+            self.assertEqual(rows[0]['verifyErrorMsg'], 'contact [email] or [phone]')
+
+            rendered = json.dumps(tables) + report.to_csv(rows) + report.to_table('certifications_list', rows)
+            for marker in forbidden:
+                self.assertNotIn(marker, rendered)
+            self.assertIn('certName; certNo', report.to_csv([{'fields': ['certName', 'certNo']}]))
+            out = Path(tmp) / 'out'
+            emit_args = SimpleNamespace(out=str(out), format='table', limit=30,
+                                        command='certifications-list')
+            with contextlib.redirect_stdout(io.StringIO()) as stdout:
+                report.emit(tables, emit_args)
+            saved_csv = (out / 'certifications_list.csv').read_text()
+            self.assertIn('; ', saved_csv)
+            for marker in forbidden:
+                self.assertNotIn(marker, saved_csv + stdout.getvalue())
+
+    def test_verify_error_message_uses_contact_only_redaction(self):
+        source = ('mail private@example.test, +82 10-1234-5678, (02) 123-4567; '
+                  'date 2026-12-07 id 1601234567890; 2026-12-07 10:30:00; '
+                  'expired 2026-12-07 2027-01-01; 2026-12-07T10:30:00+09:00; '
+                  '010-1234-5678; +82 10-1234-5678; a@b.co')
+        self.assertEqual(
+            redact_free_text(source),
+            'mail [email], [phone], [phone]; date 2026-12-07 id 1601234567890; '
+            '2026-12-07 10:30:00; expired 2026-12-07 2027-01-01; '
+            '2026-12-07T10:30:00+09:00; [phone]; [phone]; [email]')
+
+    def test_phone_redaction_uses_ascii_boundaries_next_to_cjk_text(self):
+        source = ('전화010-1234-5678로 연락처：+86 138-1234-5678까지 '
+                  '号码021-1234-5678请 번호(02)123-4567입니다 '
+                  '2026-12-07에 1601234567890번')
+        self.assertEqual(redact_free_text(source),
+                         '전화[phone]로 연락처：[phone]까지 号码[phone]请 번호[phone]입니다 '
+                         '2026-12-07에 1601234567890번')
+
+    def test_collection_ignores_server_unknown_field_prior_values(self):
+        page = next(p for p in PAGES if p['key'] == 'certifications-list')
+        secrets = ('임의 문장', 'x@y.z')
+        result = self.run_page(page, [{
+            'certId': 'fixture', 'unknown_fields': list(secrets),
+            'unknown_fields_observed': False,
+        }])
+        self.assertEqual(result['status'], 'ok')
+        dumped = json.dumps(result, ensure_ascii=False)
+        for secret in secrets:
+            self.assertNotIn(secret, dumped)
+        projected = json.loads(result['records'][0]['text'])
+        row = get_path(projected, page['menuRead']['path'])[0]
+        self.assertEqual(row['unknown_fields'], ['unknown_fields', 'unknown_fields_observed'])
+
+    def test_non_certification_projection_still_drops_containers(self):
+        page = next(p for p in PAGES if p['key'] == 'orders-refunds')
+        row = {'id': ['fixture-id'], 'issueStatus': {'value': 'fixture-status'}}
+        safe = project(payload(page, [row]), page)
+        projected = get_path(safe, page['menuRead']['path'])[0]
+        self.assertNotIn('id', projected)
+        self.assertNotIn('issueStatus', projected)
+
+    def test_certification_container_summaries_are_bounded_and_unspoofable(self):
+        page = next(p for p in PAGES if p['key'] == 'certifications-list')
+        numeric_and_many = {str(i): 'private' for i in range(25)}
+        numeric_and_many.update({f'key{i:02d}': 'private' for i in range(25)})
+        rows = [{
+            'relatedCategory': numeric_and_many,
+            'productPostingCategories': ['private-a', 'private-b'],
+            'bindProdAction': {'type': 'object', 'keys': ['spoofed-private-key']},
+        }]
+        safe = project(payload(page, rows), page, observe_unknown_fields=True)
+        row = get_path(safe, page['menuRead']['path'])[0]
+        self.assertEqual(row['productPostingCategories'], {'type': 'list', 'count': 2})
+        self.assertLessEqual(len(row['relatedCategory']['keys']), 20)
+        self.assertIs(row['relatedCategory']['keys_truncated'], True)
+        self.assertIn('#', row['relatedCategory']['keys'])
+        self.assertEqual(row['bindProdAction'], {'type': 'object', 'keys': ['keys', 'type']})
+        self.assertNotIn('spoofed-private-key', json.dumps(row))
+
+    def test_unknown_fields_are_bounded_normalized_and_marked_truncated(self):
+        page = next(p for p in PAGES if p['key'] == 'certifications-list')
+        source = {str(i): 'private' for i in range(25)}
+        source.update({f'newKey{i:02d}': 'private' for i in range(25)})
+        safe = project(payload(page, [source]), page, observe_unknown_fields=True)
+        row = get_path(safe, page['menuRead']['path'])[0]
+        self.assertEqual(len(row['unknown_fields']), 20)
+        self.assertIn('#', row['unknown_fields'])
+        self.assertIs(row['keys_truncated'], True)
+
+    def test_replay_rebounds_old_projected_container_and_unknown_key_summaries(self):
+        page = next(p for p in PAGES if p['key'] == 'certifications-list')
+        many = [str(i) for i in range(25)] + [f'key{i:02d}' for i in range(25)]
+        old = payload(page, [{
+            'relatedCategory': {'type': 'object', 'keys': many},
+            'unknown_fields': many,
+            'unknown_fields_observed': True,
+        }])
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = Path(tmp) / 'raw'; raw.mkdir()
+            (raw / (page['key'] + '.jsonl')).write_text(
+                json.dumps({'status': 200, 'json': old}) + '\n')
+            with contextlib.redirect_stderr(io.StringIO()):
+                tables = report.COMMANDS[page['key']](report.Dump([tmp]), args())
+        row = tables['certifications_list'][0]
+        self.assertEqual(len(row['relatedCategory']['keys']), 20)
+        self.assertIn('#', row['relatedCategory']['keys'])
+        self.assertIs(row['relatedCategory']['keys_truncated'], True)
+        self.assertEqual(len(row['unknown_fields']), 20)
+        self.assertIn('#', row['unknown_fields'])
+        self.assertIs(row['keys_truncated'], True)
+
+    def test_http_collect_dump_text_preserves_dates(self):
+        page = next(p for p in PAGES if p['key'] == 'certifications-list')
+        result = self.run_page(page, [{'certId': '1601234567890', 'availableDate': '2026-12-07'}])
+        self.assertEqual(result['status'], 'ok')
+        self.assertIn('2026-12-07', result['records'][0]['text'])
+        self.assertIn('1601234567890', result['records'][0]['text'])
+
+    def test_legacy_certification_dump_marks_unknown_fields_unobserved(self):
+        page = next(p for p in PAGES if p['key'] == 'certifications-list')
+        legacy = payload(page, [{'certId': 'fixture-legacy'}])
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = Path(tmp) / 'raw'; raw.mkdir()
+            (raw / (page['key'] + '.jsonl')).write_text(
+                json.dumps({'status': 200, 'json': legacy}) + '\n')
+            with contextlib.redirect_stderr(io.StringIO()):
+                tables = report.COMMANDS[page['key']](report.Dump([tmp]), args())
+        row = tables['certifications_list'][0]
+        self.assertIsNone(row['unknown_fields'])
+        self.assertIs(row['unknown_fields_observed'], False)
+
+    def test_compliance_draft_empty_is_observed_as_zero_rows(self):
+        source = next(p for p in json.loads((Path(__file__).resolve().parents[1] / 'engine/pages.json').read_text())['pages']
+                      if p['key'] == 'compliance-certs')
+        page = copy.deepcopy(source)
+        page['requests'] = [next(job for job in page['requests'] if job.get('reportObservedFieldsOnly'))]
+        response = {'code': 200, 'content': {'list': [], 'total': 0}}
+        result = collect(page, args(), Session([response]), {})
+        self.assertEqual(result['status'], 'ok')
+        coverage = result['coverage'][0]
+        self.assertEqual(coverage['rows'], 0)
+        self.assertIs(coverage['fields_observed'], False)
+        self.assertEqual(coverage['observed_fields'], [])
 
     def test_pagination_completeness_and_bound_context(self):
         page = next(p for p in PAGES if p['key']=='logistics-orders')
