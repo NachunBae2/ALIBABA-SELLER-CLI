@@ -42,16 +42,38 @@ class DailyFacts(unittest.TestCase):
         self.assertEqual(got["spend_by_currency"], {})
 
     def test_money_accepts_symbols_and_suffix_and_reports_unparsed_currency(self):
-        self.assertEqual(ar.money("¥88"), (88.0, "CNY"))
-        self.assertEqual(ar.money("￥88"), (88.0, "CNY"))
+        self.assertEqual(ar.money("¥88"), (None, ""))
+        self.assertEqual(ar.money("￥88"), (None, ""))
         self.assertEqual(ar.money("HK$88"), (88.0, "HKD"))
         self.assertEqual(ar.money("88 USD"), (88.0, "USD"))
+        self.assertEqual(ar.money("88 pcs"), (None, ""))
         d = write_dump({"ads-report": [range_record("component_ggs_whole_site_offline_campaign", [
             {"campaignId": m("1"), "timeUs": m("2026-07-01"), "cost": m("EUR ?")}
         ])]})
         row = run("ads-report", [d])["campaign_day"][0]
         self.assertIsNone(row["spend"])
         self.assertIn("currency_unparsed", row["cost_reason"])
+
+    def test_unparsed_spend_makes_total_partial_but_keeps_currency_subtotal(self):
+        got = ar.metrics([
+            {"spend": 10, "spend_currency": "USD", "cost_reason": ""},
+            {"spend": None, "spend_currency": "", "cost_reason": "currency_unparsed: cost/costStr"},
+        ])
+        self.assertIsNone(got["spend"])
+        self.assertIsNone(report.period_metrics([
+            {"spend": 10, "spend_currency": "USD", "cost_reason": ""},
+            {"spend": None, "spend_currency": "", "cost_reason": "currency_unparsed: cost/costStr"},
+        ])["spend_usd"])
+        self.assertEqual(got["spend_by_currency"], {"USD": 10})
+        self.assertEqual(got["spend_unknown_currency_rows"], 1)
+        self.assertEqual(got["usd_reason"], "currency_unparsed")
+
+    def test_cost_str_wins_when_cost_is_not_parseable(self):
+        row = campaign_row(1, "2026-07-01", "not money", 1, 0)
+        row["costStr"] = m("US$10")
+        d = write_dump({"ads-report": [range_record("component_ggs_whole_site_offline_campaign", [row])]})
+        fact = run("ads-report", [d])["campaign_day"][0]
+        self.assertEqual((fact["cost_field"], fact["spend"]), ("costStr", 10))
 
     def test_campaign_targets_keep_empty_raw_and_failure_distinct(self):
         record = {"replay": {"kind": "campaign-targets", "campaignId": "9001", "path": "/api/campaign/{campaignId}/adgroup/batch"},

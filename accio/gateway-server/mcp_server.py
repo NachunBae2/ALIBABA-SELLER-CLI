@@ -334,11 +334,19 @@ def weekly_report(node, cli, account, start, end):
         data = output["data"]
         rows = data.get(table) if isinstance(data, dict) else None
         reason = None
+        auth_reason = None
         if output["rc"] == 3:
-            stderr = output.get("stderr", "").lower()
-            auth = any(word in stderr for word in ("로그인", "login", "keychain", "cookie"))
-            range_incomplete = any(word in stderr for word in ("incomplete", "미완료", "이어 받", "range"))
-            reason = "auth_failed" if auth else "incomplete" if range_incomplete else "incomplete_or_auth"
+            stderr = output.get("stderr", "")
+            for line in stderr.splitlines():
+                try:
+                    notice = json.loads(line)
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(notice, dict) and notice.get("auth_reason"):
+                    auth_reason = notice["auth_reason"]
+            range_incomplete = ("range tables short of totalRows" in stderr or
+                                '"rangeIncomplete": true' in stderr or "rangeIncomplete=true" in stderr)
+            reason = "auth_failed" if auth_reason else "incomplete" if range_incomplete else "incomplete_or_auth"
         elif not output["success"]:
             reason = output.get("reason", "read_failed")
         elif not isinstance(rows, list):
@@ -363,6 +371,8 @@ def weekly_report(node, cli, account, start, end):
                 sections[table].update(success=False, reason="partial_period", incomplete=True)
         if reason:
             sections[table]["reason"] = reason
+            if auth_reason:
+                sections[table]["auth_reason"] = auth_reason
     success = all(section["success"] for section in sections.values())
     return {"success": success, "rc": 0 if success else 1,
             "data": {"requested_period": {"start": start, "end": end}, "sections": sections}}
@@ -427,10 +437,15 @@ def campaign_report(node, cli, account, start, end):
         performance.setdefault(str(row.get("campaign_id") or ""), []).append(row)
     def attach(campaign, rows):
         currency_rows = {}
-        unknown = 0
+        unknown = missing_cost = 0
         for row in rows:
             if row.get("spend") is None:
-                unknown += not bool(row.get("spend_currency"))
+                cost_reason = str(row.get("cost_reason") or "")
+                if "없음" in cost_reason or cost_reason in ("missing_cost", "no_cost_field"):
+                    missing_cost += 1
+                else:
+                    # A present currency does not make an unparseable amount usable.
+                    unknown += 1
                 continue
             code = row.get("spend_currency") or ""
             unknown += not bool(code)
@@ -443,7 +458,8 @@ def campaign_report(node, cli, account, start, end):
                 "period_spend": spend, "period_spend_currency": currency,
                 "period_spend_by_currency": by_currency,
                 "period_spend_unknown_currency_rows": unknown,
-                "period_spend_partial": bool(unknown),
+                "period_spend_missing_cost_rows": missing_cost,
+                "period_spend_partial": bool(unknown or missing_cost),
                 **({"period_spend_reason": "no_raw_rows"} if not rows else {})}
 
     joined = [attach(campaign, performance.get(str(campaign.get("campaign_id") or ""), []))
@@ -453,10 +469,17 @@ def campaign_report(node, cli, account, start, end):
                   for cid, rows in performance.items() if cid not in known)
     ads = outputs["ads report"].get("data") or {}
     partial = bool(ads.get("missing_dates"))
-    failures = {command: {key: out.get(key) for key in ("success", "rc", "reason", "stderr") if key in out}
+    def safe_stderr(value):
+        value = re.sub(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", "[email]", str(value or ""))
+        value = re.sub(r"(?:/Users/|/home/|/root/)[^\s:'\"]+", "[home]", value)
+        return value[-500:]
+    failures = {command: {**{key: out.get(key) for key in ("success", "rc", "reason") if key in out},
+                          **({"stderr": safe_stderr(out.get("stderr"))} if "stderr" in out else {})}
                 for command, out in outputs.items() if not out.get("success")}
     return {"success": success and not partial, "rc": 0 if success and not partial else 1,
-            **({"reason": "partial_period", "incomplete": True} if partial else {}), "data": {
+            **({"reason": "source_failed"} if failures else
+               {"reason": "partial_period", "incomplete": True} if partial else {}),
+            **({"incomplete": True} if partial else {}), "data": {
         "requested_period": {"start": start, "end": end}, "campaigns": joined,
         "join_key": "campaign_id", "sources": ["ads campaigns", "ads report"],
         **({"source_failures": failures} if failures else {}),

@@ -8,8 +8,9 @@ from decimal import Decimal
 
 
 MONEY_MARKERS = (("US$", "USD"), ("HK$", "HKD"), ("USD", "USD"), ("$", "USD"),
-                 ("CN¥", "CNY"), ("CNY", "CNY"), ("RMB", "CNY"), ("¥", "CNY"), ("￥", "CNY"),
+                 ("CN¥", "CNY"), ("CNY", "CNY"), ("RMB", "CNY"),
                  ("KRW", "KRW"), ("₩", "KRW"))
+ISO_CURRENCIES = {"USD", "CNY", "HKD", "EUR", "GBP", "JPY", "KRW", "AUD", "CAD", "SGD"}
 
 
 def money(value):
@@ -27,7 +28,7 @@ def money(value):
             break
     if not currency:
         suffix = re.fullmatch(r"([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*([A-Za-z]{3})", text)
-        if suffix:
+        if suffix and suffix.group(2).upper() in ISO_CURRENCIES:
             text, currency = suffix.group(1), suffix.group(2).upper()
     # Ads API costs historically use USD: "$" and a bare numeric value therefore
     # mean USD.  We never apply this convention to an explicit different symbol.
@@ -70,8 +71,9 @@ def metrics(rows):
     sums = {k: total(rows, k) for k in ("spend", "impressions", "clicks", "inquiries", "conversions", "l1plus_clicks", "l3plus_inquiries", "l1plus_inquiries", "tm_chats", "orders")}
     missing = [raw for col, raw in (("conversions", "cvr3"), ("clicks", "clickCnt"), ("impressions", "impsCnt"), ("l1plus_clicks", "fiGrowthClickCnt"), ("spend", "cost/costStr")) if sums[col] is None]
     spend_rows = [r for r in rows if r.get("spend") is not None]
-    unknown_currency_rows = sum(1 for r in rows if not r.get("spend_currency") and
-                                (r.get("spend") is not None or str(r.get("cost_reason") or "").startswith("currency_unparsed")))
+    unparsed_rows = sum(1 for r in rows if r.get("spend") is None and
+                        str(r.get("cost_reason") or "").startswith("currency_unparsed"))
+    unknown_currency_rows = sum(1 for r in spend_rows if not r.get("spend_currency")) + unparsed_rows
     currencies = {r.get("spend_currency") or "" for r in spend_rows}
     currency_rows = collections.defaultdict(list)
     for row in spend_rows:
@@ -79,7 +81,10 @@ def metrics(rows):
     spend_by_currency = {code: total(values, "spend")
                          for code, values in sorted(currency_rows.items())}
     currency = next(iter(currencies)) if len(currencies) == 1 and "" not in currencies else ""
-    if not currencies:
+    if unparsed_rows:
+        usd_reason = "currency_unparsed"
+        sums["spend"] = None
+    elif not currencies:
         usd_reason = "no_spend_rows"
     elif "" in currencies:
         usd_reason = "unknown_currency"
@@ -106,9 +111,12 @@ def metrics(rows):
 
 
 def daily(dump, level, deduplicate_products=True):
-    out = []
+    out, campaign_days = [], set()
     whole_days = {(str(r.get("productId") or ""), day(r.get("timeUs"))) for t, rs in dump.ad_tables.items() if t.endswith("whole_site_offline_product") for r in rs}
-    for table, rows in dump.ad_tables.items():
+    table_items = dump.ad_tables.items()
+    if level == "campaign":
+        table_items = sorted(table_items, key=lambda item: ("whole_site" not in item[0], item[0]))
+    for table, rows in table_items:
         if level == "keyword":
             selected = table.endswith("_keyword")
         else:
@@ -127,7 +135,17 @@ def daily(dump, level, deduplicate_products=True):
                 continue
             if deduplicate_products and level == "product" and "whole_site" not in table and (str(raw.get("productId") or ""), date) in whole_days:
                 continue
-            cost_key = next((k for k in ("cost", "costStr") if raw.get(k) not in (None, "")), "")
+            # The whole-site campaign table includes manual campaigns too.  If a
+            # manual campaign table is also captured, campaign id + date overlap;
+            # prefer whole-site (the table order above makes that deterministic) and count once.
+            campaign_day = (str(raw.get("campaignId") or ""), date)
+            if level == "campaign" and campaign_day in campaign_days:
+                continue
+            if level == "campaign":
+                campaign_days.add(campaign_day)
+            candidates = [k for k in ("cost", "costStr") if raw.get(k) not in (None, "")]
+            cost_key = next((k for k in candidates if money(raw.get(k))[0] is not None),
+                            candidates[0] if candidates else "")
             spend, spend_currency = money(raw.get(cost_key)) if cost_key else (None, "")
             inquiry_key = "mcCnt" if "mcCnt" in raw else ""
             conversion_key = "cvr3" if "cvr3" in raw else "businessLeadsCnt"

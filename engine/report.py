@@ -766,19 +766,22 @@ def cmd_ads_report(dump, a):
     # table fall back to exactly one account source (whole-site preferred).
     total_rows = tables["campaign_day"]
     basis = "campaign_day sum (account tables overlap by source_table)"
+    using_campaign = bool(total_rows)
     if not total_rows:
         sources = sorted({row.get("source_table") for row in tables["account_day"]},
                          key=lambda name: ("whole_site" not in (name or ""), name or ""))
         chosen = sources[0] if sources else None
         total_rows = [row for row in tables["account_day"] if row.get("source_table") == chosen]
-        basis = "single account_day source_table: " + chosen if chosen else basis
+        basis = "single account_day source_table: " + chosen if chosen else "no_rows"
     account_totals = period_metrics(total_rows)
+    total_coverage = coverage["table_coverage"]["campaign_day" if using_campaign else "account_day"]
     return {**tables, **coverage,
             "account_spend_basis": basis,
             "period_totals": account_totals,
-            "period_total_basis": "covered_dates_only" if coverage["missing_dates"] else "requested_period",
+            "period_total_basis": ("no_rows" if not total_rows else
+                                   "covered_dates_only" if total_coverage["missing_dates"] else "requested_period"),
             # A seven-day value is deliberately unknown when even one requested date has no raw row.
-            "seven_day_totals": None if coverage["missing_dates"] else account_totals}
+            "seven_day_totals": None if total_coverage["missing_dates"] else account_totals}
 
 
 def _iso_dates(start, end):
@@ -811,10 +814,10 @@ def _server_available_until(dump):
 
 def period_metrics(rows):
     """Account-period metrics with currency-safe spend aggregation."""
-    fields = ("spend", "spend_usd", "impressions", "clicks", "conversions", "inquiries", "tm_chats", "orders")
     if not rows:
-        return {**{field: None for field in fields}, "spend_currency": "", "spend_by_currency": {},
-                "spend_unknown_currency_rows": 0, "spend_partial": False, "usd_reason": "no_spend_rows"}
+        result = ar.metrics([])
+        result["spend_usd"] = None
+        return result
     result = ar.metrics(rows)
     # Keep the historical aliases consumed by report clients.
     result["spend_usd"] = result["spend"] if result.get("spend_currency") == "USD" else None
@@ -1701,13 +1704,17 @@ def ratio_evidence(row):
 
 
 def emit(tables, a, *, raw=False):
+    metadata = {"missing_dates", "missing_date_reasons", "covered_dates", "requested_dates",
+                "period_totals", "table_coverage", "report_timezone", "server_timezone_note",
+                "server_available_until", "incomplete", "reason", "period_total_basis",
+                "seven_day_totals", "account_spend_basis"}
     if not raw and getattr(a, "command", None) not in ADS_EXTRA_COMMANDS:
         tables = {k: [ratio_evidence(r) for r in v] if isinstance(v, list) and all(isinstance(r, dict) for r in v) else v
                   for k, v in tables.items()}
     if a.out:
         os.makedirs(a.out, exist_ok=True)
         for name, rows in tables.items():
-            if name in ("_head", "_exit"):
+            if name in ("_head", "_exit") or name in metadata:
                 continue
             if not (isinstance(rows, list) and all(isinstance(row, dict) for row in rows)) and not (name.startswith("_") and isinstance(rows, str)):
                 continue  # JSON metadata is not a CSV table.
@@ -1721,6 +1728,8 @@ def emit(tables, a, *, raw=False):
         print(json.dumps(data, ensure_ascii=False, indent=1, default=str))
     elif a.format == "csv":
         for name, rows in data.items():
+            if name in metadata:
+                continue
             if not (isinstance(rows, list) and all(isinstance(row, dict) for row in rows)):
                 continue
             if len(data) > 1:
@@ -1728,6 +1737,8 @@ def emit(tables, a, *, raw=False):
             sys.stdout.write(to_csv(rows) if rows else "")
     else:
         for name, rows in data.items():
+            if name in metadata:
+                continue
             if not (isinstance(rows, list) and all(isinstance(row, dict) for row in rows)):
                 continue
             sys.stdout.write(to_table(name, rows, a.limit or 30))

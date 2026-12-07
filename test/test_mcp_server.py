@@ -281,6 +281,7 @@ class SellerTasks(unittest.TestCase):
         self.assertIsNone(campaign['period_spend'])
         self.assertEqual(campaign['period_spend_by_currency'], {'CNY': 20, 'USD': 10})
         self.assertEqual(campaign['period_spend_unknown_currency_rows'], 1)
+        self.assertEqual(campaign['period_spend_missing_cost_rows'], 0)
         timeout = {'success': False, 'rc': 124, 'reason': 'timeout', 'stderr': 'fixture timeout', 'data': None}
         with patch.object(MCP, 'execute_cli', side_effect=[timeout, timeout]):
             out = MCP.campaign_report('node', 'fixture', 'fixture', '2026-01-01', '2026-01-07')
@@ -288,13 +289,17 @@ class SellerTasks(unittest.TestCase):
             'success': False, 'rc': 124, 'reason': 'timeout', 'stderr': 'fixture timeout'})
 
     def test_rc3_reason_distinguishes_auth_range_and_unknown(self):
-        for stderr, expected in [('로그인 cookie 만료', 'auth_failed'),
-                                 ('range incomplete', 'incomplete'), ('fixture', 'incomplete_or_auth')]:
+        for stderr, expected in [('{"auth_reason":"cookie_expired"}', 'auth_failed'),
+                                 ('range tables short of totalRows: 1', 'incomplete'),
+                                 ('--login 없이 재실행', 'incomplete_or_auth'),
+                                 ('date range is fixture', 'incomplete_or_auth')]:
             failed = {'success': False, 'rc': 3, 'data': {'account_day': []}, 'stderr': stderr}
             ok = {'success': True, 'rc': 0, 'data': {}, 'stderr': ''}
             with patch.object(MCP, 'execute_cli', side_effect=[failed, ok, ok]):
                 section = MCP.weekly_report('node', 'fixture', **self.week)['data']['sections']['account_day']
             self.assertEqual(section['reason'], expected)
+            if expected == 'auth_failed':
+                self.assertEqual(section['auth_reason'], 'cookie_expired')
 
 
 class JobFailures(unittest.TestCase):
