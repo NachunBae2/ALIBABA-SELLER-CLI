@@ -1,6 +1,7 @@
 """The single application-service API used by both CLI and MCP."""
 
 from datetime import datetime, timezone
+from decimal import Decimal
 import hashlib, json, os, shutil, uuid, subprocess, time
 from pathlib import Path
 from .store import Store
@@ -160,7 +161,7 @@ class SellerOps:
             self._get("doc", source_doc_id)
         for item in items:
             for tier in item.get("tiers", []):
-                if int(tier["min_qty"]) < 1 or __import__("decimal").Decimal(str(tier["unit_price"])) < 0:
+                if int(tier["min_qty"]) < 1 or Decimal(str(tier["unit_price"])) < 0:
                     raise OpsError("invalid_pricelist", "invalid quantity tier")
         value = {"id": "current", "items": items, "notes": notes or [], "source_doc_id": source_doc_id, "updated_at": now()}
         return self.s.put("pricelist", "current", value)
@@ -881,9 +882,17 @@ class SellerOps:
     def case_position(self, case_id, **a):
         self._get("case", case_id)
         runs = self.run_list(case_id)["items"]
-        if not runs: return {"case_id": case_id, "current_node": None, "path": [], "waiting": None}
+        if not runs:
+            return {"case_id": case_id, "current_node": None, "path": [], "waiting": None, "next_action": None}
         run = runs[-1]
-        return {"case_id": case_id, "flow": self.flow_describe(run["flow_id"]), "current_node": run.get("current_step_id"), "path": [x["step_id"] for x in run.get("steps", [])], "waiting": run.get("waiting_for")}
+        return {
+            "case_id": case_id,
+            "flow": self.flow_describe(run["flow_id"]),
+            "current_node": run.get("current_step_id"),
+            "path": [x["step_id"] for x in run.get("steps", [])],
+            "waiting": run.get("waiting_for"),
+            "next_action": run.get("next_action") or run.get("waiting_for"),
+        }
 
     def channel_add(self, name, kind="mock", target=None, secret_ref=None, idempotency_key=None, **a):
         """Add a safely referenced notification channel."""
@@ -1025,12 +1034,72 @@ class SellerOps:
         if self.s.get("ads_import", digest):
             return {"imported": 0, "sha256": digest, "duplicate": True}
         data = json.loads(raw)
+        if isinstance(data, dict) and isinstance(data.get("result"), dict):
+            data = data["result"]
+        elif isinstance(data, dict) and isinstance(data.get("data"), dict):
+            data = data["data"]
         coverage = data.get("coverage", {}) if isinstance(data, dict) else {}
         period = data.get("period", {}) if isinstance(data, dict) else {}
+        account_rows = data.get("account_day") if isinstance(data, dict) else None
+        actual_format = isinstance(account_rows, list)
         spend = data.get("spend_by_currency", data.get("spend", {})) if isinstance(data, dict) else {}
+        table_coverage = data.get("table_coverage", {}) if isinstance(data, dict) else {}
+        requested_dates = data.get("requested_dates", []) if isinstance(data, dict) else []
+        covered_dates = data.get("covered_dates", []) if isinstance(data, dict) else []
+        missing_dates = data.get("missing_dates", coverage.get("missing_dates", []))
+        missing_reasons = data.get("missing_date_reasons", coverage.get("missing_date_reasons", []))
+        campaign_ids = data.get("campaign_ids", [])
+        product_ids = data.get("product_ids", [])
+        table_spend = {}
+        if actual_format:
+            spend = {}
+            for row in account_rows:
+                currency = str(row.get("spend_currency") or "unknown")
+                amount = Decimal(str(row.get("spend", "0")))
+                spend[currency] = str(Decimal(spend.get(currency, "0")) + amount)
+            campaign_rows = data.get("campaign_day", [])
+            product_rows = data.get("product_day", [])
+            campaign_ids = sorted({str(row["campaign_id"]) for row in campaign_rows if row.get("campaign_id") is not None}) or None
+            product_ids = sorted({str(row["product_id"]) for row in product_rows if row.get("product_id") is not None}) or None
+            for name, rows in (("account_day", account_rows), ("campaign_day", campaign_rows), ("product_day", product_rows), ("keyword_day", data.get("keyword_day", []))):
+                totals = {}
+                for row in rows:
+                    currency = str(row.get("spend_currency") or "unknown")
+                    totals[currency] = str(Decimal(totals.get(currency, "0")) + Decimal(str(row.get("spend", "0"))))
+                table_spend[name] = totals or None
+                if name not in table_coverage:
+                    table_coverage[name] = {
+                        "rows": len(rows),
+                        "covered_dates": sorted({row.get("date") for row in rows if row.get("date")}),
+                        "missing_dates": requested_dates if not rows else [],
+                        "reason": "no_raw_rows" if not rows else None,
+                    }
+            if requested_dates:
+                period = {"start": min(requested_dates), "end": max(requested_dates)}
         if not spend and isinstance(data, dict) and data.get("currency") and data.get("total_spend") is not None:
             spend = {data["currency"]: data["total_spend"]}
-        obj = {"id": digest, "sha256": digest, "source": data.get("source", "alibaba-data ads report --json"), "period": {"start": period.get("start", data.get("start")), "end": period.get("end", data.get("end"))}, "spend_by_currency": spend, "coverage": {"missing_dates": coverage.get("missing_dates", data.get("missing_dates", [])), "incomplete": bool(coverage.get("incomplete", data.get("incomplete", False))), "no_raw_rows": bool(coverage.get("no_raw_rows", data.get("no_raw_rows", False))), "collected_dates": coverage.get("collected_dates", data.get("collected_dates", []))}, "report_timezone": data.get("report_timezone", coverage.get("report_timezone", "America/Los_Angeles")), "campaign_ids": data.get("campaign_ids", []), "product_ids": data.get("product_ids", []), "imported_at": now()}
+        obj = {
+            "id": digest,
+            "sha256": digest,
+            "source": data.get("source", "alibaba-data ads report --json"),
+            "period": {"start": period.get("start", data.get("start")), "end": period.get("end", data.get("end"))},
+            "spend_by_currency": spend,
+            "table_spend_by_currency": table_spend,
+            "coverage": {
+                "requested_dates": requested_dates,
+                "covered_dates": covered_dates or coverage.get("collected_dates", data.get("collected_dates", [])),
+                "missing_dates": missing_dates,
+                "missing_date_reasons": missing_reasons,
+                "server_available_until": data.get("server_available_until", coverage.get("server_available_until")),
+                "incomplete": bool(data.get("incomplete", coverage.get("incomplete", False))),
+                "no_raw_rows": bool(coverage.get("no_raw_rows", data.get("no_raw_rows", False))),
+                "table_coverage": table_coverage,
+            },
+            "report_timezone": data.get("report_timezone", coverage.get("report_timezone", "America/Los_Angeles")),
+            "campaign_ids": campaign_ids,
+            "product_ids": product_ids,
+            "imported_at": now(),
+        }
         self.s.put("ads_import", digest, obj)
         return {"imported": 1, "sha256": digest, "duplicate": False, "report": obj}
 
@@ -1071,7 +1140,7 @@ class SellerOps:
         amounts = {}
         def add(currency, key, amount):
             row = amounts.setdefault(currency, {"quote_subtotal": "0.00", "confirmed_order_amount": "0.00", "unconfirmed_count": 0})
-            row[key] = str((__import__("decimal").Decimal(row[key]) + __import__("decimal").Decimal(str(amount))).quantize(__import__("decimal").Decimal("0.01")))
+            row[key] = str((Decimal(row[key]) + Decimal(str(amount))).quantize(Decimal("0.01")))
         for quote in quotes:
             subtotal = quote.get("items_subtotal")
             if subtotal: add(subtotal["currency"], "quote_subtotal", subtotal["amount"])
@@ -1103,18 +1172,45 @@ class SellerOps:
         summary = self.analytics_summary(start, end)
         imports = [x for x in self.s.list("ads_import") if not (x["period"].get("end") and x["period"]["end"] < start) and not (x["period"].get("start") and x["period"]["start"] > end)]
         spend = {}
-        missing, incomplete, no_raw = [], False, False
+        missing, missing_reasons, incomplete, no_raw = [], [], False, False
+        server_available_until = None
+        table_coverage = {}
+        table_spend = {}
         campaign_ids, product_ids = set(), set()
         for item in imports:
-            for currency, amount in item.get("spend_by_currency", {}).items(): spend[currency] = str(__import__("decimal").Decimal(spend.get(currency, "0")) + __import__("decimal").Decimal(str(amount)))
+            for currency, amount in item.get("spend_by_currency", {}).items():
+                spend[currency] = str(Decimal(spend.get(currency, "0")) + Decimal(str(amount)))
             missing += item["coverage"].get("missing_dates", [])
+            missing_reasons += item["coverage"].get("missing_date_reasons", [])
+            server_available_until = item["coverage"].get("server_available_until") or server_available_until
+            table_coverage.update(item["coverage"].get("table_coverage", {}))
+            table_spend.update(item.get("table_spend_by_currency", {}))
             incomplete |= item["coverage"].get("incomplete", False)
             no_raw |= item["coverage"].get("no_raw_rows", False)
-            campaign_ids.update(map(str, item.get("campaign_ids", []))); product_ids.update(map(str, item.get("product_ids", [])))
+            campaign_ids.update(map(str, item.get("campaign_ids") or []))
+            product_ids.update(map(str, item.get("product_ids") or []))
         cases = [x for x in self.s.list("case") if x["id"] in {r["case_id"] for r in self.s.list("run")} and (start <= x.get("created_at", "")[:10] <= end)]
         attributed_cases = [x for x in cases if (x.get("campaign_id") is not None and str(x["campaign_id"]) in campaign_ids) or any(str(p) in product_ids for p in x.get("product_ids", []))]
         reason = None if attributed_cases else "일치하는 campaign_id 또는 product_id 근거가 없음"
-        ads = {"source": "alibaba-data ads report --json", "period": {"start": start, "end": end}, "report_timezone": imports[0].get("report_timezone") if imports else "America/Los_Angeles", "spend_by_currency": spend, "covered_total_by_currency": spend, "total_by_currency": None if (missing or incomplete or no_raw) else spend, "coverage": {"missing_dates": sorted(set(missing)), "incomplete": incomplete, "no_raw_rows": no_raw}, "partial": bool(missing or incomplete or no_raw), "attribution": {"attributed": len(attributed_cases), "reason": reason}}
+        ads = {
+            "source": "alibaba-data ads report --json",
+            "period": {"start": start, "end": end},
+            "report_timezone": imports[0].get("report_timezone") if imports else "America/Los_Angeles",
+            "spend_by_currency": spend,
+            "covered_total_by_currency": spend,
+            "total_by_currency": None if (missing or incomplete or no_raw) else spend,
+            "campaign_total_by_currency": table_spend.get("campaign_day"),
+            "coverage": {
+                "missing_dates": sorted(set(missing)),
+                "missing_date_reasons": missing_reasons,
+                "server_available_until": server_available_until,
+                "incomplete": incomplete,
+                "no_raw_rows": no_raw,
+                "table_coverage": table_coverage,
+            },
+            "partial": bool(missing or incomplete or no_raw),
+            "attribution": {"attributed": len(attributed_cases), "reason": reason},
+        }
         summary["ads"] = ads
         summary["timezone_difference"] = "문의는 UTC, 광고는 America/Los_Angeles 기준" if ads["report_timezone"] != "UTC" else None
         summary["data_links"] = [{"from": "문의", "to": "견적", "numerator": summary["quotes"], "denominator": summary["inquiries"]}, {"from": "견적", "to": "확정 주문", "numerator": summary["quote_to_confirmed_rate"]["numerator"], "denominator": summary["quotes"]}, {"from": "광고", "to": "문의", "numerator": len(attributed_cases), "denominator": None, "reason": reason}]

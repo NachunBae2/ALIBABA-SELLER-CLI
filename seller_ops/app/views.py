@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta, timezone
 from html import escape
 import json
+import os
 from zoneinfo import ZoneInfo
 
 from seller_ops.service import SellerOps
@@ -158,7 +159,8 @@ def ai(company):
 
 
 def default_report_period():
-    today = datetime.now(ZoneInfo("America/Los_Angeles")).date()
+    fixed_today = os.environ.get("SELLER_OPS_TODAY")
+    today = datetime.fromisoformat(fixed_today).date() if fixed_today else datetime.now(ZoneInfo("America/Los_Angeles")).date()
     days_since_saturday = (today.weekday() - 5) % 7 or 7
     end = today - timedelta(days=days_since_saturday)
     return (end - timedelta(days=6)).isoformat(), end.isoformat()
@@ -230,7 +232,9 @@ def html_page(kind, data):
     stages = "".join(f'<tr><td><a href="/c/{e(company)}/board?node={e(node)}">{e(node)}</a></td><td>{count}</td></tr>' for node, count in summary["flow_stages"].items())
     definitions = "".join(f'<li><strong>{e(key)}</strong>: {e(value)}</li>' for key, value in summary["definitions"].items())
     form = f'<form method="get"><label>시작 <input type="date" name="start" value="{e(data["start"])}"></label> <label>종료 <input type="date" name="end" value="{e(data["end"])}"></label> <button>조회</button></form>'
-    coverage = f'<p>{"부분 집계" if ads["partial"] else "전체 집계"} · 빠진 날짜: {e(", ".join(ads["coverage"]["missing_dates"]) or "없음")} · incomplete={e(ads["coverage"]["incomplete"])} · no_raw_rows={e(ads["coverage"]["no_raw_rows"])} · 시간대 {e(ads["report_timezone"])}</p>'
+    missing_reasons = ", ".join(f'{row.get("date")}: {row.get("reason")}' for row in ads["coverage"].get("missing_date_reasons", []))
+    campaign_coverage = ads["coverage"].get("table_coverage", {}).get("campaign_day", {})
+    coverage = f'<p>{"부분 집계" if ads["partial"] else "전체 집계"} · 빠진 날짜: {e(", ".join(ads["coverage"]["missing_dates"]) or "없음")} · 빠진 날짜 사유: {e(missing_reasons or "없음")} · 서버 제공 마지막 날짜: {e(ads["coverage"].get("server_available_until"))} · incomplete={e(ads["coverage"]["incomplete"])} · no_raw_rows={e(ads["coverage"]["no_raw_rows"])} · 캠페인 소진: {e(ads.get("campaign_total_by_currency")) if ads.get("campaign_total_by_currency") is not None else "—"} ({e(campaign_coverage.get("reason"))}) · 시간대 {e(ads["report_timezone"])}</p>'
     return _layout(company, "성과 대시보드", form + cards + f'<h2>금액</h2><table><tr><th>통화</th><th>견적 소계</th><th>확정 주문 금액</th><th>미확정 건수</th></tr>{amounts}</table><h2>광고</h2>{coverage}<table><tr><th>통화</th><th>covered 합계</th><th>기간 합계</th></tr>{spend}</table><h2>데이터 연결</h2><table><tr><th>연결</th><th>실제 링크</th><th>귀속하지 않은 이유</th></tr>{links}</table><h2>단계별 건수</h2><table>{stages}</table><h2>정의</h2><ul>{definitions}</ul><p class="muted">출처 {e(summary["source"])} · 기간 {e(data["start"])}~{e(data["end"])} · 보고 시간대 {e(summary["report_timezone"])} · {e(summary.get("timezone_difference"))}</p>')
 
 
