@@ -13,7 +13,7 @@
 | `alibaba-inquiry tag add --account A --inquiry-id N --tag "VIP"` | `alibaba-data ads quality --account A --start 2026-06-01 --end 2026-11-15` | `alibaba-accio call <도구> --arg k=v` |
 
 - 데이터 명령은 읽기만 한다. 광고·입찰·예산·캠페인을 바꾸는 코드는 없다.
-- 문의창 발송 명령은 실행하면 바로 보낸다(관문·환경변수 없음). `--dry-run` = 요청 요약만 출력하고 아무것도 부르지 않는다. 명함·파일·상품 카드는 OneTalk 대화 메시지로만 보낸다(메일 등 다른 경로 없음).
+- 문의창 쓰기 명령은 기본 미리보기이며 실제 대화를 조회해 수신처와 본문을 확인한다. 실발송은 `--send --confirm-token <토큰>`과 `ALIBABA_SELLER_ALLOW_SEND=owner-approved`가 모두 필요하다. 명함·파일·상품 카드는 OneTalk 대화 메시지로만 보낸다(메일 등 다른 경로 없음).
 - 광고 분석 스킬: [`skills/alibaba-ad-analysis/`](../skills/alibaba-ad-analysis/SKILL.md) (이 레포 안).
 - 옛 이름 `alibaba-seller <명령>` 도 그대로 된다(두 CLI 명령 전부).
 - 옛 문의 데이터 이름 `alibaba-inquiry list|stats|by-product`(·`inquiry list` …)도 그대로 동작한다. 실제로는 `alibaba-data inquiries …` 를 돌리고 stderr 에 새 이름을 한 줄 알린다.
