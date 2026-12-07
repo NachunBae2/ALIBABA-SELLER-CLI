@@ -461,7 +461,7 @@ def collect(pg, a, session, resume):
                 error = failure(response['status'], j, pg)
                 if not error:
                     try:
-                        j = project(j, pg)
+                        j = project(j, pg, observe_unknown_fields=True)
                     except ValueError as exc:
                         error = {'http_status': response['status'], 'code': None, 'message': str(exc)}
                 if error:

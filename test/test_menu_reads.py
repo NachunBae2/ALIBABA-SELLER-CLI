@@ -143,18 +143,34 @@ class MenuReads(unittest.TestCase):
                                   'canCertCategory certCategory certExistStatus certId certName certNo certOrg '
                                   'certType companyId createDate description isCompliance lastUpdDate memo origin '
                                   'verifyErrorMsg').split(), 'fixture-20')
+        sample20.update(companyId='EXCLUDED-COMPANY-SENTINEL', memo='EXCLUDED-MEMO-SENTINEL',
+                        description='EXCLUDED-DESC-SENTINEL',
+                        verifyErrorMsg='contact private@example.test or +1 (415) 555-0123')
         sample23 = dict.fromkeys(('availableDate bindProdAction bindingProductMaxCount canAmountNotBindProd '
                                   'canCertCategory certCategory certExistStatus certId certName certNo certOrg '
                                   'certType companyId createDate description isCompliance lastUpdDate memo origin '
                                   'certStatus bindingProductCount relatedCategory productPostingCategories').split(), 'fixture-23')
+        sample23.update(companyId='EXCLUDED-COMPANY-SENTINEL', memo='EXCLUDED-MEMO-SENTINEL',
+                        description='EXCLUDED-DESC-SENTINEL',
+                        relatedCategory={'privateLeaf': 'NESTED-SECRET-SENTINEL', 'categoryId': 7},
+                        productPostingCategories=[{'nestedCode': 'NESTED-SECRET-SENTINEL'}],
+                        bindProdAction={'actionName': 'NESTED-SECRET-SENTINEL'})
         partial = {'certId': 'fixture-partial', 'availableDate': 'fixture-date',
                    'brandNewServerKey': 'PRIVATE_SENTINEL'}
         result = self.run_page(page, [sample20, sample23, partial])
         self.assertEqual(result['status'], 'ok')
-        self.assertNotIn('PRIVATE_SENTINEL', json.dumps(result))
+        forbidden = ('PRIVATE_SENTINEL', 'NESTED-SECRET-SENTINEL', 'EXCLUDED-COMPANY-SENTINEL',
+                     'EXCLUDED-MEMO-SENTINEL', 'EXCLUDED-DESC-SENTINEL',
+                     'private@example.test', '415) 555-0123')
+        result_json = json.dumps(result)
+        for marker in forbidden:
+            self.assertNotIn(marker, result_json)
         with tempfile.TemporaryDirectory() as tmp:
             raw = Path(tmp) / 'raw'; raw.mkdir()
-            (raw / (page['key'] + '.jsonl')).write_text(''.join(json.dumps({**r, 'json': json.loads(r['text'])})+'\n' for r in result['records']))
+            dump_path = raw / (page['key'] + '.jsonl')
+            dump_path.write_text(''.join(json.dumps({**r, 'json': json.loads(r['text'])})+'\n' for r in result['records']))
+            for marker in forbidden:
+                self.assertNotIn(marker, dump_path.read_text())
             with contextlib.redirect_stderr(io.StringIO()):
                 tables = report.COMMANDS[page['key']](report.Dump([tmp]), args())
             self.assertNotIn('_exit', tables)
@@ -167,10 +183,45 @@ class MenuReads(unittest.TestCase):
             self.assertIn('bindingProductCount', rows[0]['missing_fields'])
             self.assertEqual(rows[0]['binding_product_count_note'], '이 행 응답에 없음')
             self.assertEqual(rows[2]['unknown_fields'], ['brandNewServerKey'])
+            self.assertIs(rows[2]['unknown_fields_observed'], True)
             self.assertEqual(rows[2]['available_date'], 'fixture-date')
             self.assertEqual(rows[2]['available_date_note'], '만료일 아님(미검증)')
             self.assertEqual(rows[2]['status_meaning'], 'unverified')
             self.assertFalse(any('expir' in key.lower() for row in rows for key in row))
+            self.assertEqual(rows[1]['relatedCategory'],
+                             {'type': 'object', 'keys': ['categoryId', 'privateLeaf']})
+            self.assertEqual(rows[1]['productPostingCategories'],
+                             {'type': 'list', 'keys': ['nestedCode']})
+            self.assertEqual(rows[1]['bindProdAction'],
+                             {'type': 'object', 'keys': ['actionName']})
+            self.assertEqual(rows[0]['verifyErrorMsg'], 'contact [email] or [phone]')
+
+            rendered = json.dumps(tables) + report.to_csv(rows) + report.to_table('certifications_list', rows)
+            for marker in forbidden:
+                self.assertNotIn(marker, rendered)
+            self.assertIn('certName; certNo', report.to_csv([{'fields': ['certName', 'certNo']}]))
+            out = Path(tmp) / 'out'
+            emit_args = SimpleNamespace(out=str(out), format='table', limit=30,
+                                        command='certifications-list')
+            with contextlib.redirect_stdout(io.StringIO()) as stdout:
+                report.emit(tables, emit_args)
+            saved_csv = (out / 'certifications_list.csv').read_text()
+            self.assertIn('; ', saved_csv)
+            for marker in forbidden:
+                self.assertNotIn(marker, saved_csv + stdout.getvalue())
+
+    def test_legacy_certification_dump_marks_unknown_fields_unobserved(self):
+        page = next(p for p in PAGES if p['key'] == 'certifications-list')
+        legacy = payload(page, [{'certId': 'fixture-legacy'}])
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = Path(tmp) / 'raw'; raw.mkdir()
+            (raw / (page['key'] + '.jsonl')).write_text(
+                json.dumps({'status': 200, 'json': legacy}) + '\n')
+            with contextlib.redirect_stderr(io.StringIO()):
+                tables = report.COMMANDS[page['key']](report.Dump([tmp]), args())
+        row = tables['certifications_list'][0]
+        self.assertIsNone(row['unknown_fields'])
+        self.assertIs(row['unknown_fields_observed'], False)
 
     def test_compliance_draft_empty_is_observed_as_zero_rows(self):
         source = next(p for p in json.loads((Path(__file__).resolve().parents[1] / 'engine/pages.json').read_text())['pages']
