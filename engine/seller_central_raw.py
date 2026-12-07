@@ -531,30 +531,37 @@ def main(argv=None):
     manifest = {"account": a.account, "start": a.start_d.isoformat(), "end": a.end_d.isoformat(),
                 "generatedAt": dt.datetime.now().astimezone().isoformat(timespec="seconds"), "pages": []}
     files, code = [], 0
+    existing_manifest = None
     prior_manifest = None
     prior_manifest_path = os.path.join(out_dir, "manifest.json")
-    if a.resume and os.path.isfile(prior_manifest_path):
-        reusable_raw = any(os.path.isfile(os.path.join(out_dir, "raw", pg["key"] + ".jsonl"))
-                           for pg in pages)
-        problem = None
+    manifest_problem = None
+    if os.path.isfile(prior_manifest_path):
         try:
             with open(prior_manifest_path, encoding="utf-8") as fh:
                 candidate = json.load(fh)
             if not isinstance(candidate, dict):
-                problem = "resume manifest must be a JSON object"
+                manifest_problem = "resume manifest must be a JSON object"
             elif not isinstance(candidate.get("pages"), list):
-                problem = "resume manifest pages must be a list"
-            elif (candidate.get("start"), candidate.get("end")) != (a.start_d.isoformat(), a.end_d.isoformat()):
-                problem = "resume range differs from existing dump; choose a separate output folder"
+                manifest_problem = "resume manifest pages must be a list"
             else:
-                prior_manifest = candidate
+                candidate["pages"] = [page for page in candidate["pages"]
+                                      if isinstance(page, dict) and isinstance(page.get("key"), str)]
+                if (candidate.get("start"), candidate.get("end")) == (a.start_d.isoformat(), a.end_d.isoformat()):
+                    existing_manifest = candidate
+                else:
+                    manifest_problem = "resume range differs from existing dump; choose a separate output folder"
         except (OSError, ValueError):
-            problem = "resume manifest is unreadable or invalid JSON"
-        if problem and reusable_raw:
-            print(problem, file=sys.stderr)
+            manifest_problem = "resume manifest is unreadable or invalid JSON"
+    if a.resume and manifest_problem:
+        reusable_raw = any(os.path.isfile(os.path.join(out_dir, "raw", pg["key"] + ".jsonl"))
+                           for pg in pages)
+        if reusable_raw:
+            print(manifest_problem, file=sys.stderr)
             return 1
         # With no cache to reuse, the manifest cannot contribute any progress.  Ignore a broken or
         # differently ranged one and restore the fresh-collection behavior.
+    if a.resume:
+        prior_manifest = existing_manifest
     def mark_remaining_not_attempted(page_index):
         for pending in pages[page_index + 1:]:
             summary = {"key": pending["key"], "status": "not_attempted", "records": 0,
@@ -631,11 +638,13 @@ def main(argv=None):
                 print(note, file=sys.stderr)
             code = code or 1
     mp =os.path.join(out_dir, "manifest.json")
-    if prior_manifest:  # rerun of some pages into an existing folder: keep valid cached page entries
+    merge_manifest = prior_manifest if a.resume else existing_manifest
+    if merge_manifest:  # rerun of some pages into an existing folder: keep valid cached page entries
         done = {p["key"] for p in manifest["pages"]}
-        retained = [p for p in prior_manifest["pages"]
+        retained = [p for p in merge_manifest["pages"]
+                    if isinstance(p, dict) and isinstance(p.get("key"), str)
                     if p.get("key") not in done
-                    and (p.get("status") != "ok"
+                    and (not a.resume or p.get("status") != "ok"
                          or os.path.isfile(os.path.join(out_dir, "raw", str(p.get("key")) + ".jsonl")))]
         manifest["pages"] = retained + manifest["pages"]
     manifest['metrics'] = {key: sum(page.get('metrics', {}).get(key, 0) for page in manifest['pages'])

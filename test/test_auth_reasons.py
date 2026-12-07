@@ -183,6 +183,48 @@ class AuthReasons(unittest.TestCase):
         capture.assert_called_once_with(page, unittest.mock.ANY, unittest.mock.ANY, [])
         self.assertEqual({p["key"] for p in manifest["pages"] if p["status"] == "ok"}, raw_files)
 
+    def test_non_resume_partial_rerun_replaces_first_and_retains_second(self):
+        pages = [{"key": key, "url": "https://invalid.test"} for key in ("first", "second")]
+        old_first = {"key": "first", "status": "ok", "records": 4, "replays": 0,
+                     "tables": 0, "metrics": {}}
+        old_second = {"key": "second", "status": "incomplete", "records": 2, "replays": 1,
+                      "tables": 1, "metrics": {"httpRequests": 2}, "note": "keep exactly"}
+        new_first = {"key": "first", "status": "ok", "records": 1, "replays": 0,
+                     "tables": 0, "metrics": {}}
+        with tempfile.TemporaryDirectory() as td:
+            Path(td, "manifest.json").write_text(json.dumps({
+                "start": "2026-11-08", "end": "2026-12-07", "pages": [old_first, old_second]}))
+            rc, _, _ = self.invoke_raw(["--out", td, "--pages", "first", "--start", "2026-11-08",
+                                        "--end", "2026-12-07"], load_pages=Mock(return_value=pages),
+                run_capture=Mock(return_value={"status": "ok", "records": [{}]}),
+                write_page=Mock(return_value=(new_first, [])), scan=Mock(return_value=[]))
+            manifest = json.loads(Path(td, "manifest.json").read_text())
+        self.assertEqual(rc, 0)
+        self.assertEqual(manifest["pages"], [old_second, new_first])
+        self.assertEqual(len({page["key"] for page in manifest["pages"]}), 2)
+
+    def test_non_object_manifest_pages_are_ignored_with_and_without_resume(self):
+        page = {"key": "first", "url": "https://invalid.test"}
+        retained = {"key": "second", "status": "incomplete", "records": 0, "replays": 0,
+                    "tables": 0, "metrics": {}}
+        summary = {"key": "first", "status": "ok", "records": 0, "replays": 0,
+                   "tables": 0, "metrics": {}}
+        for resume in (False, True):
+            with self.subTest(resume=resume), tempfile.TemporaryDirectory() as td:
+                Path(td, "manifest.json").write_text(json.dumps({
+                    "start": "2026-11-08", "end": "2026-12-07",
+                    "pages": ["bad", 7, None, {"status": "missing key"}, retained]}))
+                args = ["--out", td, "--start", "2026-11-08", "--end", "2026-12-07"]
+                if resume:
+                    args.append("--resume")
+                rc, _, stderr = self.invoke_raw(args, load_pages=Mock(return_value=[page]),
+                    run_capture=Mock(return_value={"status": "ok", "records": []}),
+                    write_page=Mock(return_value=(summary, [])), scan=Mock(return_value=[]))
+                manifest = json.loads(Path(td, "manifest.json").read_text())
+                self.assertEqual(rc, 0)
+                self.assertNotIn("Traceback", stderr)
+                self.assertEqual(manifest["pages"], [retained, summary])
+
     def test_failed_recollection_replaces_prior_ok_manifest_entry(self):
         page = {"key": "missing", "url": "https://invalid.test"}
         with tempfile.TemporaryDirectory() as td:

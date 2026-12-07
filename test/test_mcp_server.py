@@ -27,7 +27,6 @@ def tool(name, **arguments):
 
 
 class McpCoverage(unittest.TestCase):
-<<<<<<< HEAD
     def run_isolated_server(self, root, config=None):
         server = Path(root) / 'gateway' / 'mcp_server.py'
         server.parent.mkdir(parents=True)
@@ -123,7 +122,6 @@ class McpCoverage(unittest.TestCase):
             text = json.dumps(value, ensure_ascii=False)
             for secret in ("FAKE_SECRET_VALUE", "private@example.test", "FAKE_COOKIE_STRING"):
                 self.assertNotIn(secret, text)
-=======
     def test_mcp_value_flags_equal_cli_flags_with_value_single_source(self):
         source = Path(__file__).resolve().parents[1] / 'lib' / 'flags-with-value.json'
         expected = set(json.loads(source.read_text(encoding='utf-8')))
@@ -131,7 +129,6 @@ class McpCoverage(unittest.TestCase):
         script = "import('./lib/cli.mjs').then(m => console.log(JSON.stringify([...m.FLAGS_WITH_VALUE])))"
         actual = json.loads(subprocess.check_output(['node', '-e', script], cwd=source.parents[1], text=True))
         self.assertEqual(set(actual), expected)
->>>>>>> origin/main
 
     def test_tools_list_has_each_cli_group_and_async_result(self):
         tools = MCP.dispatch({'method': 'tools/list'})['tools']
