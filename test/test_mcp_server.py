@@ -33,12 +33,38 @@ class McpCoverage(unittest.TestCase):
         self.assertEqual(got["auth_reason"], "no_browser_session")
         self.assertEqual(got["next"], "브라우저 로그인")
 
+    def test_four_read_tools_preserve_auth_contract_and_redact_secrets(self):
+        failure = {"success": False, "rc": 3, "auth_reason": "no_browser_session",
+                   "next": "synthetic operator action", "data": None, "stderr": ""}
+        rendered = MCP.result(failure, True)
+        with patch.object(MCP, "read", return_value=rendered):
+            answers = [
+                tool("seller_weekly_ads", account="fixture", start="2026-01-04", end="2026-01-10"),
+                tool("seller_campaigns", account="fixture"),
+                tool("seller_central_read", command="ads campaigns", account="fixture"),
+            ]
+        responses = [dict(failure, data=None),
+                     {"success": True, "rc": 0, "data": {"store_summary": []}, "stderr": ""},
+                     {"success": True, "rc": 0, "data": {"inquiry_stats": []}, "stderr": ""}]
+        with patch.object(MCP, "read_commands", return_value={x[0] for x in MCP.WEEKLY_REPORT_SOURCES}), \
+             patch.object(MCP, "cli_argv", return_value=("node", str(PATH))), \
+             patch.object(MCP, "execute_cli", side_effect=responses), \
+             patch.object(MCP, "start_job", side_effect=lambda job, name, operation, *args: (job, MCP.result(operation(*args), True))):
+            answers.append(tool("seller_weekly_report", account="fixture", start="2026-01-04", end="2026-01-10"))
+        for answer in answers:
+            value = body(answer)
+            self.assertEqual(value["auth_reason"], "no_browser_session")
+            self.assertTrue(value["next"])
+            text = json.dumps(value, ensure_ascii=False)
+            for secret in ("FAKE_SECRET_VALUE", "private@example.test", "FAKE_COOKIE_STRING"):
+                self.assertNotIn(secret, text)
+
     def test_tools_list_has_each_cli_group_and_async_result(self):
         tools = MCP.dispatch({'method': 'tools/list'})['tools']
         names = {tool['name'] for tool in tools}
         self.assertEqual(names, {'seller_central_read', 'seller_cli',
                                 'seller_ads_locked', 'seller_central_result', 'seller_onboarding_status',
-                                'seller_onboarding_guidance', 'seller_weekly_ads', 'seller_weekly_report'})
+                                'seller_onboarding_guidance', 'seller_weekly_ads', 'seller_weekly_report', 'seller_campaigns'})
         self.assertEqual(len(tools), len(names))
         for entry in tools:
             if entry['name'] in MCP.TASK_TOOLS:

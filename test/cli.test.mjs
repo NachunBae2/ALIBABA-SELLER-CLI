@@ -8,10 +8,17 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { resolveRange, splitRange, parseDate } from "../lib/dates.mjs";
-import { main, parseArgs, cachedPages, incompletePages, freshBoundsTimestamp } from "../lib/cli.mjs";
+import { main, parseArgs, cachedPages, incompletePages, freshBoundsTimestamp, authReasons } from "../lib/cli.mjs";
 import { latestReportDay } from "../lib/dates.mjs";
 
 const today = new Date(Date.UTC(2026, 10, 17));
+
+test("Node reads the shared twelve-code auth reason registry", () => {
+  const reasons = authReasons();
+  assert.equal(Object.keys(reasons).length, 12);
+  assert.equal(reasons.login_selector_unsupported.exit, 3);
+  assert.match(reasons.session_expired.next, /캡차/);
+});
 
 test("start/end pass through unchanged", () => {
   assert.deepEqual(resolveRange({ start: "2026-06-01", end: "2026-11-15" }, today), { start: "2026-06-01", end: "2026-11-15", warnings: [] });

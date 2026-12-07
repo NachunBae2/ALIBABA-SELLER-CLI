@@ -492,7 +492,7 @@ alibaba-manage restore <백업파일> | backups
 비밀번호, 쿠키가 포함되지 않습니다. 네트워크 없이 미리 점검하려면
 `alibaba-data auth check --account mystore --json` 또는 모든 계정에 대해
 `alibaba-data auth check --all`을 실행합니다. `credentialSource`는 생략 시 `keychain`이며
-`keychain`, `browser_session`, `unsupported:<이름>`을 지정할 수 있습니다.
+`keychain`, `browser_session`, `saved_login_selector`, `unsupported:<이름>`을 지정할 수 있습니다.
 
 | auth_reason | 기존 종료 코드 | 원인 | 운영자 조치 |
 |---|---:|---|---|
@@ -501,13 +501,13 @@ alibaba-manage restore <백업파일> | backups
 | `saved_credential_absent` | 3 | 참조한 키체인 항목 없음 | OS 키체인에 자격 등록 |
 | `credential_store_locked` | 69 | 키체인 잠김 또는 시간 초과 | 키체인 잠금 해제 후 재시도 |
 | `credential_source_unsupported` | 3 | 지원하지 않는 원천(`chun-erp`, `vault` 등) | `keychain` 또는 `browser_session` 사용. 춘 ERP는 오너 전용 IPC만 사용 |
-| `login_selector_unsupported` | 3 | 브라우저 저장 로그인 선택기가 필요한 계정 | 키체인 또는 브라우저 세션 등록 |
+| `login_selector_unsupported` | 3 | 공식 저장 로그인 선택 UI가 필요하지만 CLI transport가 호출할 수 없음 | keychain 참조 등록 또는 브라우저에서 로그인 후 `login --browser` |
 | `no_browser_session` | 3 | 셀러 로그인 쿠키 없음 | 브라우저 로그인 후 세션 저장 |
 | `multiple_sessions` | 64 | 로그인 프로필이 여러 개 | `--profile`로 하나 선택 |
 | `wrong_account` | 3 | `loginId`와 로그인 셀러 불일치 | 올바른 셀러로 재로그인 |
-| `session_expired` | 2 | 재읽기 후에도 쿠키 만료 | 재로그인 후 쿠키 재저장 |
+| `session_expired` | 2 | 재읽기 후에도 쿠키 만료 또는 캡차(둘을 구분할 수 없음) | 브라우저에서 셀러센터를 열어 캡차 여부를 확인한 뒤 재로그인하고 쿠키 재저장 |
 | `challenge_required` | 5 | 캡차·슬라이더·2단계 인증 | 브라우저에서 사람 확인 완료 |
-| `unknown_auth` | 3 | 분류되지 않은 인증 실패 | stderr를 보존해 지원팀 전달 |
+| `unknown_auth` | 1 | 분류되지 않은 인증 실패 | stderr를 보존해 지원팀 전달 |
 | `npm.ps1 cannot be loaded because running scripts is disabled on this system.` | PowerShell이 스크립트 실행을 막음 | `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` 실행 후 `npm link` 재시도. 조직 관리 PC는 관리자 정책을 따르기. |
 
 ## 이럴 때 이 명령

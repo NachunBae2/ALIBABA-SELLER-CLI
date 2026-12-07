@@ -83,6 +83,8 @@ TASK_TOOLS = {
         "운영자에게 안내할 인증·인허가 서류 등록 및 심사 확인 절차를 반환합니다.", ()),
     "seller_weekly_ads": (
         "지정한 연속 7일의 광고 실적표를 조회합니다. 기간은 미국 태평양 날짜입니다.", ("account", "start", "end")),
+    "seller_campaigns": (
+        "계정의 광고 캠페인 목록을 조회합니다.", ("account",)),
     "seller_weekly_report": (
         "지정한 연속 7일의 광고·상점·문의 리포트 원천표와 조회 상태를 반환합니다.", ("account", "start", "end")),
 }
@@ -351,9 +353,13 @@ def weekly_report(node, cli, account, start, end):
                            "rows": rows if reason is None else None}
         if reason:
             sections[table]["reason"] = reason
+            sections[table].update({key: output[key] for key in ("auth_reason", "next") if key in output})
     success = all(section["success"] for section in sections.values())
-    return {"success": success, "rc": 0 if success else 1,
-            "data": {"requested_period": {"start": start, "end": end}, "sections": sections}}
+    answer = {"success": success, "rc": 0 if success else 1,
+              "data": {"requested_period": {"start": start, "end": end}, "sections": sections}}
+    auth = next((section for section in sections.values() if section.get("auth_reason")), {})
+    answer.update({key: auth[key] for key in ("auth_reason", "next") if key in auth})
+    return answer
 
 
 def task_tool(name, args):
@@ -368,6 +374,8 @@ def task_tool(name, args):
         return result({"success": False, "reason": "account_refused"}, True)
     if name == "seller_onboarding_status":
         return read({"command": "certifications list", "account": account})
+    if name == "seller_campaigns":
+        return read({"command": "ads campaigns", "account": account})
     start, end = args["start"], args["end"]
     try:
         is_week = DATE.fullmatch(start) and DATE.fullmatch(end) and (date.fromisoformat(end) - date.fromisoformat(start)).days == 6

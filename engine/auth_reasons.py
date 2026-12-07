@@ -10,13 +10,13 @@ AUTH_REASONS = {
     "saved_credential_absent": {"exit": 3, "next": "OS 키체인에 계정 자격 증명을 저장"},
     "credential_store_locked": {"exit": 69, "next": "키체인 잠금을 해제하고 다시 실행"},
     "credential_source_unsupported": {"exit": 3, "next": "keychain 또는 browser_session 원천으로 계정을 다시 설정"},
-    "login_selector_unsupported": {"exit": 3, "next": "저장 로그인 선택기 대신 키체인 또는 브라우저 세션을 등록"},
+    "login_selector_unsupported": {"exit": 3, "next": "이 CLI는 저장 로그인 선택기를 호출할 수 없음 — keychain 참조 등록 또는 브라우저에서 셀러센터 로그인 후 login --browser"},
     "no_browser_session": {"exit": 3, "next": "지원 브라우저에서 셀러센터에 로그인한 뒤 세션을 저장"},
     "multiple_sessions": {"exit": 64, "next": "--profile로 사용할 로그인 프로필 하나를 선택"},
     "wrong_account": {"exit": 3, "next": "설정 loginId와 같은 셀러로 다시 로그인"},
-    "session_expired": {"exit": 2, "next": "브라우저에서 재로그인한 뒤 쿠키를 다시 저장"},
+    "session_expired": {"exit": 2, "next": "캡차일 수도 있음 — 브라우저에서 셀러센터를 열어 확인한 뒤 재로그인하고 쿠키를 다시 저장"},
     "challenge_required": {"exit": 5, "next": "브라우저에서 캡차·슬라이더·2단계 인증을 완료"},
-    "unknown_auth": {"exit": 3, "next": "stderr 상세를 보존해 지원팀에 전달"}
+    "unknown_auth": {"exit": 1, "next": "stderr 상세를 보존해 지원팀에 전달"}
 }
 # AUTH_REASONS_JSON_END
 
@@ -43,13 +43,16 @@ def emit(reason, account, source=None, stream=None):
 def credential_source(acc):
     source = str(acc.get("credentialSource") or "keychain")
     refs = (str(acc.get("keychainService") or ""), str(acc.get("keychainAccount") or ""))
-    legacy = next((x for x in refs if x.startswith(("chun-erp:", "vault:", "browser-saved-login:"))), "")
+    selector = next((x for x in refs if x.startswith("browser-saved-login:")), "")
+    if selector:
+        return "saved_login_selector"
+    legacy = next((x for x in refs if x.startswith(("chun-erp:", "vault:"))), "")
     return ("unsupported:" + legacy.split(":", 1)[0]) if legacy else source
 
 
 def unsupported(acc):
     source = credential_source(acc)
-    return source if source.startswith("unsupported:") or source not in ("keychain", "browser_session") else None
+    return source if source.startswith("unsupported:") or source not in ("keychain", "browser_session", "saved_login_selector") else None
 
 
 def cookie_files(account, cookie_dir=None):

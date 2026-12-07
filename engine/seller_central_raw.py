@@ -445,21 +445,22 @@ def main(argv=None):
         print(str(exc), file=sys.stderr)
         auth_reasons.emit("account_not_configured", a.account)
         return EXIT_ACCOUNT
+    source = auth_reasons.credential_source(acc)
+    if source == "saved_login_selector":
+        auth_reasons.emit("login_selector_unsupported", a.account)
+        return EXIT_ACCOUNT
     unsupported = auth_reasons.unsupported(acc)
     if unsupported:
         auth_reasons.emit("credential_source_unsupported", a.account, unsupported)
         return EXIT_ACCOUNT
     if a.login:
-        if auth_reasons.credential_source(acc) == "browser_session":
-            auth_reasons.emit("login_selector_unsupported", a.account)
-            return EXIT_LOGIN
         st = login(acc)
         print(json.dumps({"account": a.account, "login": st}, ensure_ascii=False))
         if st in ("signed_in", "already_signed_in"):
             return 0
         reason = "credential_store_locked" if st.startswith("keychain_timeout") else "credential_ref_missing" if st == "no_keychain_config" else "unknown_auth"
         auth_reasons.emit(reason, a.account)
-        return 69 if reason == "credential_store_locked" else EXIT_LOGIN
+        return 69 if reason == "credential_store_locked" else 1
     if a.browser_login:
         try:
             if a.sign_in and a.browser_login == "aside":
@@ -614,6 +615,7 @@ def main(argv=None):
         import inquiry_attribution
         inquiry_attribution.main([out_dir])
     stop = {"session_expired": "session expired -> alibaba-data login, then rerun",
+            "session_expired_or_captcha": "session expired or captcha -> open Seller Central in a browser to check, then rerun",
             "wrong_account": "the browser is signed in to a different seller than loginId -> sign in as loginId, then rerun",
             "login_expired": "saved login cookies expired, still expired after one re-read from the source browser"
                              " -> sign in to Seller Central in that browser, then alibaba-data login --browser ...",

@@ -180,7 +180,7 @@ class TestProcess(unittest.TestCase):
             self.assertEqual([t["name"] for t in tools["result"]["tools"]],
                              ["seller_central_read", "seller_cli", "seller_ads_locked", "seller_central_result",
                               "seller_onboarding_status", "seller_onboarding_guidance",
-                              "seller_weekly_ads", "seller_weekly_report"])
+                              "seller_weekly_ads", "seller_campaigns", "seller_weekly_report"])
             first = _inner(_ask(proc, CALL(3, "seller_central_read", command="ads report", account="thedozers")))
             self.assertEqual(first["state"], "running")
             self.assertRegex(first["job_id"], r"^[0-9a-f]{12}$")

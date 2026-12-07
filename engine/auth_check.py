@@ -17,7 +17,9 @@ def inspect(name, acc, exists=os.path.isfile, get_secret=None):
     saved = False
     reason = None
     bad = ar.unsupported(acc)
-    if bad:
+    if source == "saved_login_selector":
+        reason = "login_selector_unsupported"
+    elif bad:
         reason = "credential_source_unsupported"
     elif source == "browser_session":
         saved = any(exists(p) for p in ar.cookie_files(name))
