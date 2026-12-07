@@ -1,7 +1,7 @@
 // test-only: all IDs, names and secrets are synthetic; no network or sends.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { generateDraft, parseDraftStream } from '../engine/onetalk_draft.mjs';
+import { generateDraft, parseDraftStream, reviewSensitive } from '../engine/onetalk_draft.mjs';
 const event = (data) => 'data:' + JSON.stringify(data) + '\n\n';
 const chunk = (modelRspContent, thought = '') => event({ code: 200, data: JSON.stringify({ modelRspContent, thought }) });
 const end = event({ code: 200, message: 'end', data: 'end' });
@@ -47,4 +47,10 @@ test('draft generation only calls summary and the measured GET SSE endpoint', as
   assert.equal((await generateDraft(client, conv, inquiry, messages, 'summary')).status, 'draft_empty');
   await assert.rejects(generateDraft(client, conv, inquiry, messages, 'enhance'), /draft-kind/);
   assert.equal((await generateDraft(client, conv, null, messages)).status, 'draft_unavailable');
+});
+
+test("draft flags price, delivery, MOQ and quantity expressions for review", () => {
+  const out = reviewSensitive("Fixture quote is USD 12, MOQ 50 pcs, delivery 7 days.");
+  assert.equal(out.needsReview, true);
+  assert.ok(out.reviewRanges.length >= 3);
 });

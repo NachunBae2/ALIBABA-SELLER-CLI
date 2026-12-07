@@ -1687,7 +1687,13 @@ def to_csv(rows):
     buf = io.StringIO()
     w = csv.DictWriter(buf, fieldnames=columns(rows))
     w.writeheader()
-    w.writerows(rows)
+    def cell(value):
+        if isinstance(value, list):
+            return '; '.join(str(item) for item in value)
+        if isinstance(value, dict):
+            return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+        return value
+    w.writerows({key: cell(value) for key, value in row.items()} for row in rows)
     return buf.getvalue()
 
 
@@ -1696,7 +1702,10 @@ def to_table(name, rows, limit=30):
         return "== %s (0행)\n" % name
     cols = columns(rows)
     shown = rows[:limit]
-    cell = lambda v: "" if v is None else str(v)[:60]
+    cell = lambda v: ("" if v is None else
+                      '; '.join(str(item) for item in v)[:60] if isinstance(v, list) else
+                      json.dumps(v, ensure_ascii=False, separators=(',', ':'))[:60] if isinstance(v, dict) else
+                      str(v)[:60])
     width = {c: max(len(c), *(len(cell(r.get(c))) for r in shown)) for c in cols}
     lines = ["== %s (%d행%s)" % (name, len(rows), ", 앞 %d행" % limit if len(rows) > limit else ""),
              "  ".join(c.ljust(width[c]) for c in cols)]

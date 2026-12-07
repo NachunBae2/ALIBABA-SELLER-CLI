@@ -2,6 +2,7 @@ from hashlib import sha256
 import importlib.util
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,8 @@ PATH = Path(__file__).resolve().parents[1] / 'accio' / 'gateway-server' / 'mcp_s
 SPEC = importlib.util.spec_from_file_location('seller_mcp_server', PATH)
 MCP = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MCP)
+sys.path.insert(0, str(PATH.parents[2] / 'engine'))
+import auth_reasons
 
 
 def body(answer):
@@ -24,13 +27,120 @@ def tool(name, **arguments):
 
 
 class McpCoverage(unittest.TestCase):
+    def run_isolated_server(self, root, config=None):
+        server = Path(root) / 'gateway' / 'mcp_server.py'
+        server.parent.mkdir(parents=True)
+        shutil.copy2(PATH, server)
+        config_path = Path(root) / 'gateway-config.json'
+        if config is not None:
+            config_path.write_text(json.dumps(config), encoding='utf-8')
+        request = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}) + '\n'
+        env = {'SELLER_GW_CONFIG': str(config_path)}
+        return subprocess.run([sys.executable, str(server)], input=request, text=True,
+                              capture_output=True, cwd=PATH.parents[2], env=env, check=False)
+
+    def test_standalone_server_without_registry_starts_and_lists_tools(self):
+        with tempfile.TemporaryDirectory() as td:
+            proc = self.run_isolated_server(td)
+        self.assertEqual(proc.returncode, 0)
+        self.assertTrue(json.loads(proc.stdout)['result']['tools'])
+        self.assertEqual(proc.stderr.count('warning: auth reason registry unavailable'), 1)
+
+    def test_server_finds_registry_via_configured_seller_cli(self):
+        with tempfile.TemporaryDirectory() as td:
+            proc = self.run_isolated_server(td, {'SELLER_CLI': str(PATH.parents[2] / 'bin' / 'alibaba-data.mjs')})
+        self.assertEqual(proc.returncode, 0)
+        self.assertTrue(json.loads(proc.stdout)['result']['tools'])
+        self.assertEqual(proc.stderr, '')
+
+    def test_nonliteral_registry_warns_but_server_starts(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / 'seller'
+            (root / 'engine').mkdir(parents=True)
+            (root / 'bin').mkdir()
+            (root / 'engine' / 'auth_reasons.py').write_text('AUTH_REASONS = dict()\n', encoding='utf-8')
+            proc = self.run_isolated_server(Path(td) / 'install',
+                                            {'SELLER_CLI': str(root / 'bin' / 'alibaba-data.mjs')})
+        self.assertEqual(proc.returncode, 0)
+        self.assertTrue(json.loads(proc.stdout)['result']['tools'])
+        self.assertEqual(proc.stderr.count('warning: auth reason registry unavailable'), 1)
+
+    def test_node_marker_and_mcp_ast_read_identical_registry(self):
+        script = "import('./lib/cli.mjs').then(m => console.log(JSON.stringify(m.authReasons())))"
+        node = subprocess.run(['node', '-e', script], cwd=PATH.parents[2], text=True,
+                              capture_output=True, check=True)
+        registry = json.loads(node.stdout)
+        self.assertEqual(MCP.AUTH_REASON_NEXT,
+                         {reason: fields['next'] for reason, fields in registry.items()})
+
+    def test_execute_cli_extracts_machine_readable_auth_failure(self):
+        contract = {"auth_reason": "no_browser_session", "account": "fixture", "next": "브라우저 로그인"}
+        proc = subprocess.CompletedProcess([], 3, "", "detail\n" + json.dumps(contract, ensure_ascii=False) + "\n")
+        with patch.object(MCP.subprocess, "run", return_value=proc):
+            got = MCP.execute_cli(["node", str(PATH)])
+        self.assertEqual(got["rc"], 3)
+        self.assertEqual(got["auth_reason"], "no_browser_session")
+        self.assertEqual(got["next"], auth_reasons.AUTH_REASONS["no_browser_session"]["next"])
+
+    def test_auth_contract_requires_failure_and_registered_reason(self):
+        registered = json.dumps({"auth_reason": "no_browser_session", "next": "untrusted"})
+        unknown = json.dumps({"auth_reason": "invented", "next": "untrusted"})
+        self.assertEqual(MCP.auth_failure(registered, 0), {})
+        self.assertEqual(MCP.auth_failure(unknown, 3), {})
+        self.assertNotEqual(MCP.auth_failure(registered, 3)["next"], "untrusted")
+        for invalid in ([], {}, 7, None):
+            with self.subTest(invalid=invalid):
+                line = json.dumps({"auth_reason": invalid})
+                self.assertEqual(MCP.auth_failure(line, 3), {})
+
+    def test_missing_registry_forwards_reason_without_next(self):
+        line = json.dumps({'auth_reason': 'no_browser_session', 'next': 'untrusted'})
+        with patch.object(MCP, 'AUTH_REASON_NEXT', {}):
+            self.assertEqual(MCP.auth_failure(line, 3), {'auth_reason': 'no_browser_session'})
+
+    def test_read_tools_preserve_auth_contract_and_redact_secrets(self):
+        failure = {"success": False, "rc": 3, "auth_reason": "no_browser_session",
+                   "next": "synthetic operator action", "data": None, "stderr": ""}
+        rendered = MCP.result(failure, True)
+        with patch.object(MCP, "read", return_value=rendered):
+            answers = [
+                tool("seller_weekly_ads", account="fixture", start="2026-01-04", end="2026-01-10"),
+                tool("seller_central_read", command="ads campaigns", account="fixture"),
+            ]
+        responses = [dict(failure, data=None),
+                     {"success": True, "rc": 0, "data": {"store_summary": []}, "stderr": ""},
+                     {"success": True, "rc": 0, "data": {"inquiry_stats": []}, "stderr": ""}]
+        with patch.object(MCP, "read_commands", return_value={x[0] for x in MCP.WEEKLY_REPORT_SOURCES}), \
+             patch.object(MCP, "cli_argv", return_value=("node", str(PATH))), \
+             patch.object(MCP, "execute_cli", side_effect=responses), \
+             patch.object(MCP, "start_job", side_effect=lambda job, name, operation, *args: (job, MCP.result(operation(*args), True))):
+            answers.append(tool("seller_weekly_report", account="fixture", start="2026-01-04", end="2026-01-10"))
+        for answer in answers:
+            value = body(answer)
+            self.assertEqual(value["auth_reason"], "no_browser_session")
+            self.assertTrue(value["next"])
+            text = json.dumps(value, ensure_ascii=False)
+            for secret in ("FAKE_SECRET_VALUE", "private@example.test", "FAKE_COOKIE_STRING"):
+                self.assertNotIn(secret, text)
+    def test_mcp_value_flags_equal_cli_flags_with_value_single_source(self):
+        source = Path(__file__).resolve().parents[1] / 'lib' / 'flags-with-value.json'
+        expected = set(json.loads(source.read_text(encoding='utf-8')))
+        self.assertEqual(set(MCP.VALUE_FLAGS), expected)
+        script = "import('./lib/cli.mjs').then(m => console.log(JSON.stringify([...m.FLAGS_WITH_VALUE])))"
+        actual = json.loads(subprocess.check_output(['node', '-e', script], cwd=source.parents[1], text=True))
+        self.assertEqual(set(actual), expected)
+
     def test_tools_list_has_each_cli_group_and_async_result(self):
         tools = MCP.dispatch({'method': 'tools/list'})['tools']
         names = {tool['name'] for tool in tools}
         self.assertEqual(names, {'seller_central_read', 'seller_cli',
                                 'seller_ads_locked', 'seller_central_result', 'seller_onboarding_status',
                                 'seller_onboarding_guidance', 'seller_weekly_ads', 'seller_weekly_report',
+<<<<<<< HEAD
                                 'seller_campaigns'})
+=======
+                                'seller_inquiry_list', 'seller_inquiry_messages', 'seller_inquiry_draft'})
+>>>>>>> origin/main
         self.assertEqual(len(tools), len(names))
         for entry in tools:
             if entry['name'] in MCP.TASK_TOOLS:
@@ -38,6 +148,8 @@ class McpCoverage(unittest.TestCase):
                 self.assertFalse(entry['inputSchema']['additionalProperties'])
         programs = next(t for t in tools if t['name'] == 'seller_cli')['inputSchema']['properties']['program']['enum']
         self.assertEqual(set(programs), {'data', 'inquiry', 'manage', 'accio', 'ads'})
+        schema = next(t for t in tools if t['name'] == 'seller_cli')['inputSchema']['properties']
+        self.assertNotIn('confirm_token', schema)
 
     def test_ads_write_and_campaign_create_are_exit_69_without_execution(self):
         for command in ('campaign create', 'campaign set-budget'):
@@ -55,6 +167,115 @@ class McpCoverage(unittest.TestCase):
                                       'account': 'fixture', 'confirm': False})
             self.assertTrue(answer['isError'])
             self.assertEqual(body(answer)['reason'], 'confirm_true_required')
+
+    def test_inquiry_write_bypass_spellings_are_detected_and_never_get_yes(self):
+        cases = [('template', ['send']), ('tag', ['remove', '--tag', 'Fixture']),
+                 ('flow', ['run', 'fixture-flow'])]
+        with patch.object(MCP, 'cli_argv', return_value=('node', str(PATH))), \
+             patch.object(MCP.os.path, 'isfile', return_value=True), \
+             patch.object(MCP, 'started', return_value=('job', MCP.result({'ok': True}))) as started:
+            for command, extra in cases:
+                answer = MCP.grouped_cli({'program': 'inquiry', 'command': command, 'args': extra,
+                                          'account': 'fixture', 'confirm': True,
+                                          'confirm_token': 'agent-visible-token', 'send': True})
+                self.assertFalse(answer['isError'])
+                argv = started.call_args.args[1]
+                self.assertNotIn('--yes', argv)
+                self.assertNotIn('--send', argv)
+                self.assertNotIn('agent-visible-token', argv)
+                self.assertIn('--dry-run', argv)
+                self.assertIn('CLI', answer['content'][-1]['text'])
+
+    def test_send_and_approval_flags_are_refused_before_any_cli_execution(self):
+        cases = [
+            ('inquiry', 'flow run', ['fixture-flow', '--send', '--confirm-token', 'token']),
+            ('inquiry', 'flow run --send', []),
+            ('inquiry', 'reply --confirm-token=token', []),
+            ('inquiry', 'flow run', ['fixture-flow', '--send=true']),
+            ('inquiry', 'reply', ['--confirm-token=token']),
+            ('inquiry', 'reply', ['--dry-run=false']),
+            ('manage', 'products hide', ['--yes']),
+            ('data', 'store summary --yes=true', []),
+            ('manage', 'products hide', ['--flow-token=token']),
+        ]
+        with patch.object(MCP, 'started') as started:
+            for program, command, extra in cases:
+                answer = MCP.grouped_cli({'program': program, 'command': command, 'args': extra,
+                                          'account': 'fixture', 'confirm': True})
+                self.assertTrue(answer['isError'], (program, command, extra))
+                self.assertEqual(body(answer)['reason'], 'send_flag_refused_via_mcp')
+            started.assert_not_called()
+
+    def test_grouped_cli_parser_bypasses_are_refused_before_execute_cli(self):
+        cases = [
+            ('-- reply', ['--send']),
+            ('--limit 5 reply', ['--send']),
+            ('reply', ['--', '--send']),
+            ('--account x -- --send', []),
+            ('reply', ['-y']),
+            ('reply', ['--yes=1']),
+            ('reply', ['--no-dry-run']),
+            ('reply', ['--dry-run=false']),
+        ]
+        completed = subprocess.CompletedProcess([], 0, json.dumps({'ok': True}), '')
+        with patch.object(MCP, 'cli_argv', return_value=('node', str(PATH))), \
+             patch.object(MCP.os.path, 'isfile', return_value=True), \
+             patch.object(MCP.subprocess, 'run', return_value=completed) as run:
+            for command, extra in cases:
+                answer = MCP.grouped_cli({'program': 'inquiry', 'command': command, 'args': extra,
+                                          'account': 'fixture', 'confirm': True})
+                self.assertTrue(answer['isError'], (command, extra))
+                self.assertEqual(body(answer)['reason'], 'send_flag_refused_via_mcp')
+            run.assert_not_called()
+
+    def test_grouped_cli_to_execute_cli_allows_reads_and_flag_like_text_values(self):
+        completed = subprocess.CompletedProcess([], 0, json.dumps({'ok': True}), '')
+        with patch.object(MCP, 'cli_argv', return_value=('node', str(PATH))), \
+             patch.object(MCP.os.path, 'isfile', return_value=True), \
+             patch.object(MCP.subprocess, 'run', return_value=completed) as run:
+            reads = MCP.grouped_cli({'program': 'inquiry', 'command': 'list',
+                                     'account': 'fixture'})
+            text = MCP.grouped_cli({'program': 'inquiry', 'command': 'reply',
+                                    'args': ['--text', '--yes, please'], 'account': 'fixture',
+                                    'confirm': True})
+            self.assertFalse(reads['isError'])
+            self.assertFalse(text['isError'])
+            self.assertEqual(run.call_count, 2)
+            self.assertIn('--yes, please', run.call_args_list[1].args[0])
+            self.assertEqual(run.call_args_list[1].args[0][-1], '--dry-run')
+
+    def test_flag_like_message_values_are_data_but_option_spellings_are_guarded(self):
+        self.assertFalse(MCP.has_send_flag(['reply', '--text', '--yes, please']))
+        self.assertFalse(MCP.has_send_flag(['reply', '--text=--send this quotation']))
+        self.assertFalse(MCP.has_send_flag(['reply', '--text', '--confirm-token']))
+        for tokens in (['products', 'hide', '-y'], ['products', 'hide', '--ye'],
+                       ['reply', '--no-dry-run'], ['reply', '--dry-run=false']):
+            self.assertTrue(MCP.has_send_flag(tokens), tokens)
+
+    def test_inquiry_unblock_is_never_reachable_through_mcp(self):
+        with patch.object(MCP, 'started') as started:
+            for command in ('unblock', 'inquiry unblock', 'unblock --key fixture',
+                            'inquiry unblock --key fixture'):
+                answer = MCP.grouped_cli({'program': 'inquiry', 'command': command,
+                                          'args': ['--reason', 'fixture'], 'account': 'fixture', 'confirm': True})
+                self.assertTrue(answer['isError'])
+                self.assertEqual(body(answer)['reason'], 'inquiry_unblock_refused_via_mcp')
+            started.assert_not_called()
+
+    def test_command_tokens_determine_write_status_and_safe_read_still_executes(self):
+        with patch.object(MCP, 'cli_argv', return_value=('node', str(PATH))), \
+             patch.object(MCP.os.path, 'isfile', return_value=True), \
+             patch.object(MCP, 'started', return_value=('job', MCP.result({'ok': True}))) as started:
+            refused = MCP.grouped_cli({'program': 'inquiry', 'command': 'reply --text preview',
+                                       'account': 'fixture', 'confirm': False})
+            self.assertEqual(body(refused)['reason'], 'confirm_true_required')
+            read = MCP.grouped_cli({'program': 'data', 'command': 'store summary',
+                                    'account': 'fixture', 'confirm': False})
+            self.assertFalse(read['isError'])
+            dry_run = MCP.grouped_cli({'program': 'inquiry', 'command': 'reply --dry-run',
+                                       'account': 'fixture', 'confirm': True})
+            self.assertFalse(dry_run['isError'])
+            self.assertEqual(started.call_count, 2)
 
     def test_ads_group_is_locked_before_cli_lookup(self):
         answer = MCP.grouped_cli({'program': 'ads', 'command': 'campaign create',
@@ -396,7 +617,7 @@ class JobFailures(unittest.TestCase):
 
 class SkillsOverMcp(unittest.TestCase):
     def test_skill_discovery_get_and_read_over_stdio(self):
-        skill_names = ('seller-onboarding', 'seller-weekly-ads', 'seller-weekly-report')
+        skill_names = ('seller-onboarding', 'seller-weekly-ads', 'seller-weekly-report', 'seller-inquiry')
         uris = [f'skill://{name}/SKILL.md' for name in skill_names]
         requests = [
             ('initialize', {'protocolVersion': '2025-06-18'}),

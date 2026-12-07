@@ -1,7 +1,7 @@
 # ALIBABA-SELLER-CLI
 
 내 알리바바 스토어 데이터를 뽑습니다. 문의·광고·키워드·상품을 분석합니다.
-OneTalk에서 답장·명함·파일·상품 카드를 보내고, 대화 목록·대화 내용·읽음 상태를 다룹니다. 명령을 실행하면 바로 보냅니다(미리보기만 = `--dry-run`).
+OneTalk에서 답장·명함·파일·상품 카드를 보내고, 대화 목록·대화 내용·읽음 상태를 다룹니다. 기본은 실제 대화를 조회하는 미리보기입니다. 실발송은 `--send --confirm-token <미리보기 토큰>`과 `ALIBABA_SELLER_ALLOW_SEND=owner-approved`가 모두 필요합니다.
 
 ## 무엇을 할 수 있나
 
@@ -484,7 +484,39 @@ alibaba-manage restore <백업파일> | backups
 | `키체인이 15초 동안 응답하지 않음(잠겨 있거나 GUI 세션이 아님)` (종료 코드 69) | 키체인이 잠겼거나 승인 창이 화면에 안 보임(SSH 등) | 맥 화면의 승인 창 확인 또는 GUI 터미널에서 `security unlock-keychain ~/Library/Keychains/login.keychain-db` 후 다시. 대기 시간은 `ALIBABA_SELLER_KEYCHAIN_TIMEOUT=30`. |
 | `keychain_item_missing` | 저장한 비밀번호를 못 찾음 | 설정의 서비스·이메일과 비밀번호 저장 명령의 서비스·이메일을 같게 맞춰 다시 저장. |
 | `저장된 로그인 쿠키 없음: alibaba-data login --account <계정키>` 또는 `로그인 필요(쿠키 만료): alibaba-data login` | OneTalk 명령이 쓸 로그인이 없거나 만료됨 | `alibaba-data login --account <계정키>` 후 다시 실행. |
+
+### 기계 판독 인증 실패 (`auth_reason`)
+
+일반 조회에서 저장 쿠키가 없으면 첫 페이지의 `saved_cookie_unavailable`에서 `EXIT_LOGIN(3)`으로
+즉시 멈춥니다. 예전처럼 페이지마다 종료 코드 3/5를 남기며 계속하지 않으며, 남은 페이지는
+manifest와 stdout 요약에 `미시도(not_attempted)`로 기록합니다.
+
+인증 실패 시 기존 종료 코드는 그대로 유지되고 stderr의 마지막 줄에
+`{"auth_reason":"…","account":"계정키","next":"운영자 조치"}`가 출력됩니다. 이 줄에는 이메일,
+비밀번호, 쿠키가 포함되지 않습니다. 네트워크 없이 미리 점검하려면
+`alibaba-data auth check --account mystore --json` 또는 모든 계정에 대해
+`alibaba-data auth check --all`을 실행합니다. `credentialSource`는 생략 시 `keychain`이며
+`keychain`, `browser_session`, `saved_login_selector`, `unsupported:<이름>`을 지정할 수 있습니다.
+
+| auth_reason | 기존 종료 코드 | 원인 | 운영자 조치 |
+|---|---:|---|---|
+| `account_not_configured` | 3 | `accounts.json`에 계정 키 없음(빈 계정 목록 포함) | 계정 키 등록 |
+| `account_config_unreadable` | 3 | 설정 읽기/JSON 파싱 실패 또는 계정 값이 객체가 아님 | 파일 권한과 JSON/계정 객체 형식 확인 |
+| `credential_ref_missing` | auth check: 3 / login: 1 | 키체인 서비스/계정 참조 없음 | 두 참조 필드 설정 |
+| `saved_credential_absent` | auth check: 3 / login: 1 | 참조한 키체인 항목 없음 | OS 키체인에 자격 등록 |
+| `credential_store_locked` | 69 | 키체인 잠김 또는 시간 초과 | 키체인 잠금 해제 후 재시도 |
+| `credential_source_unsupported` | 3 | 지원하지 않는 원천(`chun-erp`, `vault` 등) | `keychain` 또는 `browser_session` 사용. 춘 ERP는 오너 전용 IPC만 사용 |
+| `login_selector_unsupported` | 3 | 공식 저장 로그인 선택 UI가 필요하지만 CLI transport가 호출할 수 없음 | keychain 참조 등록 또는 브라우저에서 로그인 후 `login --browser` |
+| `no_browser_session` | 3 | 셀러 로그인 쿠키 없음 | 브라우저 로그인 후 세션 저장 |
+| `multiple_sessions` | 64 | 로그인 프로필이 여러 개 | `--profile`로 하나 선택 |
+| `wrong_account` | 3 | `loginId`와 로그인 셀러 불일치 | 올바른 셀러로 재로그인 |
+| `session_expired` | 2 | 재읽기 후에도 쿠키 만료 또는 캡차(둘을 구분할 수 없음) | 브라우저에서 셀러센터를 열어 캡차 여부를 확인한 뒤 재로그인하고 쿠키 재저장 |
+| `challenge_required` | 5 | 캡차·슬라이더·2단계 인증 | 브라우저에서 사람 확인 완료 |
+| `unknown_auth` | 1 | 분류되지 않은 인증 실패 | stderr를 보존해 지원팀 전달 |
 | `npm.ps1 cannot be loaded because running scripts is disabled on this system.` | PowerShell이 스크립트 실행을 막음 | `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` 실행 후 `npm link` 재시도. 조직 관리 PC는 관리자 정책을 따르기. |
+
+등록표의 `exit`는 인증 점검(`auth check`) 기준입니다. `--login` 경로는 기존 호환 종료 코드 1을
+유지할 수 있으며, Node 소비자는 등록표의 `exit`를 판단에 사용하지 않고 사유와 조치 문구만 읽습니다.
 
 ## 이럴 때 이 명령
 
@@ -650,7 +682,8 @@ alibaba-data bundle --resume <번들폴더>                     # 실패·건너
 
 ### 문의 답장·명함·카탈로그(PDF)·상품 카드 보내기
 
-**아래 명령은 실행하면 바로 보냅니다.** 먼저 확인만 하려면 끝에 `--dry-run`을 붙입니다(아무것도 보내지 않음).
+**아래 명령은 기본 미리보기입니다.** 실제 대화·가린 수신처·본문과 확인 토큰을 확인한 뒤 `--send --confirm-token <토큰>`을 붙이고 승인 환경변수를 설정해야 발송합니다.
+미리보기 토큰은 같은 호출자에게 반환되므로 그 자체는 사람 승인 증빙이 아닙니다. 실제 사람 확인은 로컬에서 내용을 검토한 뒤 `ALIBABA_SELLER_ALLOW_SEND=owner-approved`(`SEND_ENV`)를 설정하고 CLI를 직접 실행하는 절차입니다. MCP에서는 실제 발송 승인을 할 수 없습니다.
 OneTalk 내부 API를 로그인 정보로 직접 부릅니다. 브라우저 클릭은 없습니다. 보낸 뒤 대화를 다시 읽어 새 메시지가 올라왔는지 확인합니다.
 문의 목록의 ID로 `<문의ID>`를 바꿉니다. 답장 내용은 일반 텍스트로 `reply.txt`에 저장해 받은 폴더에 둡니다. `catalog.pdf`도 준비합니다.
 상품 카드의 `<상품ID>`는 내 상품 ID입니다. 이미지 파일(jpg·png)은 사진으로, 그 밖의 파일은 파일 카드로 갑니다.
@@ -824,7 +857,7 @@ ZIP으로 받았다면 GitHub에서 **Code → Download ZIP**으로 다시 받�
 ## 안전 규칙
 
 - 데이터 명령은 읽기만 합니다. 광고·입찰·예산·캠페인 설정을 바꾸지 않습니다. 광고 설정을 바꾸는 일은 `alibaba-ads` 로만 합니다(아래 '광고 조작'). `alibaba-ads` 광고 조작은 현재 잠금·이용 불가입니다(종료 69).
-- 문의창 발송 명령은 실행하면 바로 보냅니다. 먼저 보려면 `--dry-run`(아무것도 안 보냄). 보낸 기록은 `alibaba-inquiry log`로 봅니다.
+- 문의창 쓰기 명령은 기본 미리보기입니다. 실발송은 `--send`, 미리보기 확인 토큰, `ALIBABA_SELLER_ALLOW_SEND=owner-approved`가 모두 필요합니다. 보낸 기록은 `alibaba-inquiry log`로 봅니다.
 - 결과 파일에 바이어 정보가 있을 수 있습니다. 원본을 공개 레포·채팅에 공유하지 마세요.
 
 ## 광고 조작 (`alibaba-ads`) — 이용 불가(잠금)
@@ -1056,6 +1089,10 @@ alibaba-data ads brand-groups --from <덤프> --csv
 
 바이어 이름·연락처·주소와 은행·결제 식별 정보는 저장·출력 allowlist에서 제외합니다. 금액은 응답 원값을 유지하고 없는 필드는 빈칸과 사유를 남깁니다. 인증 목록은 HTTP 200 빈 본문, 정산은 `500 / site config exception.`이 관측되어 현재 성공 데이터 계약은 미검증입니다.
 
+인증 목록의 출력 필드 21개는 `certId`, `certName`, `certNo`, `certOrg`, `certType`, `certCategory`, `canCertCategory`, `relatedCategory`, `productPostingCategories`, `origin`, `isCompliance`, `certStatus`, `certExistStatus`, `verifyErrorMsg`, `availableDate`, `createDate`, `lastUpdDate`, `bindingProductCount`, `bindingProductMaxCount`, `bindProdAction`, `canAmountNotBindProd`이며, `companyId`, `memo`, `description`은 제외합니다. 허용 필드라도 객체는 값 대신 컨테이너 종류와 하위 키 이름을, 객체를 담은 목록은 원문 대신 항목 개수만 표시합니다. 객체의 키와 `unknown_fields`는 최대 20개이며 숫자로만 된 키는 `#`으로 치환하고, 넘친 경우 `keys_truncated: true`를 표시합니다. `verifyErrorMsg`의 이메일·전화번호는 가립니다. 단, 구분자 없는 번호와 8자리 이하 번호는 전화번호로 가리지 않으며, 하이픈·점으로 이어진 9~15자리 숫자는 전화번호가 아니어도 `[phone]`이 될 수 있습니다.
+
+인증 목록 행은 `availableDate`를 `available_date`로 내보내고, `_blank_reasons` 대신 `missing_fields`, `unknown_fields`, `unknown_fields_observed`를 제공합니다. `missing_fields`와 `unknown_fields`는 JSON에서는 목록, CSV와 `--out` 파일에서는 `; `로 이은 문자열입니다. 변경 전 덤프처럼 미지 필드 관측 여부를 알 수 없으면 `unknown_fields`는 `null`, `unknown_fields_observed`는 `false`입니다.
+
 ### 광고·상품·상점 운영 조회
 
 | 명령 | 언제 쓰는지 |
@@ -1072,3 +1109,5 @@ alibaba-data ads brand-groups --from <덤프> --csv
 | `knowledge files` | 지식베이스 폴더·파일의 메타데이터를 볼 때 |
 
 `alibaba-data <명령> --account A --transport api --json`으로 조회하고, `--out DIR`로 표별 CSV를 저장합니다. 키워드 성과(`ads brand`)만 기간을 선택합니다(기본 최근 7일). 원본 응답을 저장하거나 로그인하지 않습니다. 표와 제한은 [명령 레퍼런스](docs/REFERENCE.md#광고상품상점-운영-조회)를 참고하세요.
+
+인증의 화면 상세·인라인 첨부를 조회하는 API는 아직 확인되지 않았습니다.

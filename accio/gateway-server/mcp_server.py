@@ -19,6 +19,7 @@ Read-only task tools and their bundled skills cover onboarding, weekly ads and w
 The CLI runs with --transport api, so a gateway call never loops back into the gateway.
 """
 from datetime import date
+import ast
 from hashlib import sha256
 import json
 import os
@@ -37,13 +38,38 @@ DEFAULT_ACCOUNT = "thedozers"
 BLOCKED_ACCOUNTS = ("wonnischoice", "linea")
 ACCOUNT = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+def _auth_reason_next():
+    """Read the Python-owned registry without maintaining an MCP-side copy."""
+    roots = [Path(HERE)]
+    config_path = Path(os.environ.get("SELLER_GW_CONFIG") or Path(HERE) / "config.json")
+    try:
+        roots.append(Path(json.loads(config_path.read_text(encoding="utf-8"))["SELLER_CLI"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    try:
+        candidates = (ancestor / "engine" / "auth_reasons.py"
+                      for root in roots for ancestor in (root, *root.parents))
+        registry = next(path for path in candidates if path.is_file())
+        tree = ast.parse(registry.read_text(encoding="utf-8"), filename=str(registry))
+        assignment = next(node for node in tree.body if isinstance(node, ast.Assign)
+                          and any(isinstance(target, ast.Name) and target.id == "AUTH_REASONS"
+                                  for target in node.targets))
+        value = ast.literal_eval(assignment.value)
+        return {reason: fields["next"] for reason, fields in value.items()}
+    except (OSError, SyntaxError, ValueError, TypeError, KeyError, AttributeError, StopIteration) as exc:
+        print("warning: auth reason registry unavailable; forwarding reason codes without next (%s)" %
+              type(exc).__name__, file=sys.stderr)
+        return {}
+
+
+AUTH_REASON_NEXT = _auth_reason_next()
 JOB_ID = re.compile(r"^[0-9a-f]{12}$")
 AUTH_REASON = re.compile(r"^[a-z][a-z0-9_]{2,40}$")
 RUNS = os.path.join(HERE, "runs")
 SKILLS_EXTENSION = "io.modelcontextprotocol/skills"
 SKILL_URIS = {
     f"skill://{name}/SKILL.md": name
-    for name in ("seller-onboarding", "seller-weekly-ads", "seller-weekly-report")
+    for name in ("seller-onboarding", "seller-weekly-ads", "seller-weekly-report", "seller-inquiry")
 }
 ONBOARDING_URI = "skill://seller-onboarding/SKILL.md"
 WEEKLY_REPORT_SOURCES = (
@@ -85,9 +111,16 @@ TASK_TOOLS = {
     "seller_weekly_ads": (
         "지정한 연속 7일의 광고 실적표를 조회합니다. report_timezone은 America/Los_Angeles입니다.", ("account", "start", "end")),
     "seller_weekly_report": (
+<<<<<<< HEAD
         "지정한 연속 7일의 광고·상점·문의 리포트 원천표와 조회 상태를 반환합니다. 광고 report_timezone은 America/Los_Angeles입니다.", ("account", "start", "end")),
     "seller_campaigns": (
         "지정 기간의 읽기 전용 캠페인 설정과 일별 성과를 반환합니다.", ("account", "start", "end")),
+=======
+        "지정한 연속 7일의 광고·상점·문의 리포트 원천표와 조회 상태를 반환합니다.", ("account", "start", "end")),
+    "seller_inquiry_list": ("문의 목록을 읽습니다.", ("account",)),
+    "seller_inquiry_messages": ("문의 대화 이력을 읽습니다.", ("account", "inquiry_id")),
+    "seller_inquiry_draft": ("문의 답장 초안을 만들되 발송하지 않습니다.", ("account", "inquiry_id")),
+>>>>>>> origin/main
 }
 TOOLS.extend({
     "name": name,
@@ -98,6 +131,80 @@ TOOLS.extend({
 } for name, (description, fields) in TASK_TOOLS.items())
 
 INQUIRY_WRITES = frozenset(("reply", "send-card", "send-file", "send-product", "mark-read", "mark-unread", "template send", "tag add", "tag remove"))
+REFUSED_OPTIONS = frozenset(("send", "confirm-token", "flow-token", "key", "yes", "ye", "no-dry-run", "allow-resend"))
+
+
+def _load_value_flags():
+    """Use the CLI parser's checked-in data file; failure makes inquiry parsing fail closed."""
+    try:
+        path = Path(HERE).parents[1] / "lib" / "flags-with-value.json"
+        values = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
+            raise ValueError("invalid flags-with-value.json")
+        return frozenset(values)
+    except (OSError, ValueError):
+        return None
+
+
+VALUE_FLAGS = _load_value_flags()
+
+
+def parse_cli_args(tokens):
+    """Mirror lib/cli.mjs parseArgs, including its intentionally non-special `--` handling."""
+    if VALUE_FLAGS is None:
+        raise ValueError("CLI value option registry unavailable")
+    pos, opt = [], {"from": [], "seed": [], "transport": "accio"}
+    i = 0
+    while i < len(tokens):
+        value = tokens[i]
+        if not value.startswith("--"):
+            pos.append(value)
+            i += 1
+            continue
+        option, separator, inline = value[2:].partition("=")
+        if option in VALUE_FLAGS:
+            if separator:
+                parsed = inline
+            else:
+                i += 1
+                if i >= len(tokens):
+                    raise ValueError("missing option value")
+                parsed = tokens[i]
+            if option in ("from", "seed"):
+                opt[option].append(parsed)
+            else:
+                opt[option] = parsed
+        else:
+            opt[option] = True
+        i += 1
+    return pos, opt
+
+
+def has_send_flag(tokens):
+    """Compatibility helper: report whether parsed arguments violate the MCP safety boundary."""
+    try:
+        _, opt = parse_cli_args(tokens)
+    except ValueError:
+        return True
+    return unsafe_cli_args(tokens, opt)
+
+
+def unsafe_cli_args(tokens, opt):
+    if REFUSED_OPTIONS.intersection(opt) or "" in opt:
+        return True
+    # Check inline dry-run values only in option positions; a value option may legitimately contain
+    # text such as "--dry-run=false".
+    skip_value = False
+    for value in tokens:
+        if skip_value:
+            skip_value = False
+            continue
+        option, separator, inline = value[2:].partition("=") if value.startswith("--") else ("", "", "")
+        if option == "dry-run" and separator and inline.lower() in ("false", "0", "no"):
+            return True
+        if option in VALUE_FLAGS and not separator:
+            skip_value = True
+    return any(value.startswith("-") and not value.startswith("--") for value in tokens)
 
 JOBS = {}
 JOBS_LOCK = threading.Lock()
@@ -143,10 +250,21 @@ def grouped_cli(args):
         return result({"success": False, "reason": "account_refused"}, True)
     if not command or not isinstance(extra, list) or not all(isinstance(x, str) for x in extra):
         return result({"success": False, "reason": "bad_command_or_args"}, True)
+    tokens = [*command.split(), *extra]
+    try:
+        pos, opt = parse_cli_args(tokens)
+    except ValueError:
+        return result({"success": False, "rc": 64, "reason": "cli_args_unparseable_via_mcp"}, True)
+    if pos and (pos[0] == "unblock" or pos[:2] == ["inquiry", "unblock"]):
+        return result({"success": False, "rc": 64, "reason": "inquiry_unblock_refused_via_mcp"}, True)
+    if unsafe_cli_args(tokens, opt):
+        return result({"success": False, "rc": 64, "reason": "send_flag_refused_via_mcp"}, True)
     if program == "ads" and command != "backups":
         return result({"success": False, "rc": 69, "reason": "ads_write_locked", "command": command}, True)
-    is_write = (program == "manage" or program == "inquiry" and (command in INQUIRY_WRITES or command == "flow")
-                or program == "data" and command == "auth refresh")
+    inquiry_write = any(pos[:len(prefix)] == prefix for prefix in
+                        (value.split() for value in (*INQUIRY_WRITES, "flow", "flow run")))
+    is_write = (program == "manage" or program == "inquiry" and inquiry_write
+                or program == "data" and pos[:2] == ["auth", "refresh"])
     if is_write and args.get("confirm") is not True:
         return result({"success": False, "rc": 64, "reason": "confirm_true_required"}, True)
     node, data_cli = cli_argv()
@@ -157,9 +275,16 @@ def grouped_cli(args):
     if not os.path.isfile(executable):
         return result({"success": False, "reason": "cli_missing", "program": program}, True)
     argv = [node, executable, *command.split(), *extra, "--account", account]
-    if is_write:
+    if program == "inquiry" and is_write:
+        # MCP inquiry writes are preview-only even if a caller supplies token/send fields.
+        # A human must copy the preview token into the local CLI.
+        argv.append("--dry-run")
+    elif is_write:
         argv.append("--yes")
-    return started(uuid.uuid4().hex[:12], argv, program + " " + command)[1]
+    answer = started(uuid.uuid4().hex[:12], argv, program + " " + command)[1]
+    if program == "inquiry" and is_write:
+        answer["content"].append({"type": "text", "text": "미리보기 전용: 사람이 CLI에서 확인 후 --send --confirm-token으로 발송하세요."})
+    return answer
 
 
 def result(value, error=False):
@@ -216,6 +341,25 @@ def _pattern(text):
     return "\\n".join(x.strip() for x in text.splitlines() if x.strip())[-1500:]
 
 
+def auth_failure(stderr, rc=None):
+    """Last valid auth contract line wins; unrelated JSON diagnostics are ignored."""
+    if not rc:
+        return {}
+    for line in reversed((stderr or "").splitlines()):
+        try:
+            value = json.loads(line)
+        except ValueError:
+            continue
+        reason = value.get("auth_reason") if isinstance(value, dict) else None
+        if not isinstance(reason, str):
+            continue
+        if not AUTH_REASON_NEXT:
+            return {"auth_reason": reason}
+        if reason in AUTH_REASON_NEXT:
+            return {"auth_reason": reason, "next": AUTH_REASON_NEXT[reason]}
+    return {}
+
+
 def _count(data):
     """(mode, n) of the rows in one CLI JSON answer, so the caller can compare two runs.
     'list' = len of the first row list found, 'flat' = items of a flat row object."""
@@ -247,13 +391,21 @@ def execute_cli(argv, require_full_week=False):
         passed = {"mode": _count(data)[0], "rows": _count(data)[1], "stderr": _pattern(proc.stderr)}
         out = {"success": proc.returncode == 0, "rc": proc.returncode, "data": data,
                "stdout": proc.stdout, "stderr": proc.stderr[-20000:], "passed": passed}
+<<<<<<< HEAD
         if require_full_week and out["success"]:
             missing = data.get("missing_dates") if isinstance(data, dict) else None
             if missing:
                 out.update(success=False, reason="partial_period", incomplete=True)
             elif "아직 집계 전" in proc.stderr:  # compatibility fallback for older CLI output
                 out.update(success=False, reason="period_clipped", incomplete=True)
+=======
+        out.update(auth_failure(proc.stderr, proc.returncode))
+        if require_full_week and out["success"] and "아직 집계 전" in proc.stderr:
+            out.update(success=False, reason="period_clipped")
+>>>>>>> origin/main
     except subprocess.TimeoutExpired:
+        # A timeout has no child return code and may leave a partial stderr line; do not
+        # promote an unconfirmed auth reason from a process that did not finish.
         out = {"success": False, "rc": None, "reason": "timeout_1800s", "data": None}
     except OSError as e:
         out = {"success": False, "rc": None, "reason": type(e).__name__, "data": None}
@@ -375,11 +527,18 @@ def weekly_report(node, cli, account, start, end):
                 sections[table].update(success=False, reason="partial_period", incomplete=True)
         if reason:
             sections[table]["reason"] = reason
+<<<<<<< HEAD
             if auth_reason:
                 sections[table]["auth_reason"] = auth_reason
+=======
+            sections[table].update({key: output[key] for key in ("auth_reason", "next") if key in output})
+>>>>>>> origin/main
     success = all(section["success"] for section in sections.values())
-    return {"success": success, "rc": 0 if success else 1,
-            "data": {"requested_period": {"start": start, "end": end}, "sections": sections}}
+    answer = {"success": success, "rc": 0 if success else 1,
+              "data": {"requested_period": {"start": start, "end": end}, "sections": sections}}
+    auth = next((section for section in sections.values() if section.get("auth_reason")), {})
+    answer.update({key: auth[key] for key in ("auth_reason", "next") if key in auth})
+    return answer
 
 
 def task_tool(name, args):
@@ -394,6 +553,11 @@ def task_tool(name, args):
         return result({"success": False, "reason": "account_refused"}, True)
     if name == "seller_onboarding_status":
         return read({"command": "certifications list", "account": account})
+    if name.startswith("seller_inquiry_"):
+        command = {"seller_inquiry_list": "inquiries", "seller_inquiry_messages": "messages",
+                   "seller_inquiry_draft": "draft"}[name]
+        extra = [] if name == "seller_inquiry_list" else ["--inquiry-id", args["inquiry_id"]]
+        return grouped_cli({"program": "inquiry", "command": command, "args": extra, "account": account})
     start, end = args["start"], args["end"]
     if name == "seller_campaigns":
         try:
