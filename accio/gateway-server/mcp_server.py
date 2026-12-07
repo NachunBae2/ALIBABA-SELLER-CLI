@@ -384,7 +384,7 @@ def task_tool(name, args):
     try:
         start_date = date.fromisoformat(start)
         is_week = (DATE.fullmatch(start) and DATE.fullmatch(end) and
-                   (date.fromisoformat(end) - start_date).days == 6 and start_date.weekday() == 6)
+                   (date.fromisoformat(end) - start_date).days == 6)
     except ValueError:
         is_week = False
     if not is_week:

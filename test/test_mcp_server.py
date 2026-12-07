@@ -82,6 +82,12 @@ class SellerTasks(unittest.TestCase):
             self.assertEqual(body(tool('seller_weekly_ads', **self.week))['state'], 'running')
             read.assert_called_once_with({'command': 'ads report', **self.week}, require_full_week=True)
 
+    def test_ads_accepts_any_consecutive_seven_days_and_preserves_dates(self):
+        monday_week = {'account': 'fixture', 'start': '2026-11-30', 'end': '2026-12-06'}
+        with patch.object(MCP, 'read', return_value=MCP.result({'state': 'running', 'job_id': 'aaaaaaaaaaaa'})) as read:
+            self.assertEqual(body(tool('seller_weekly_ads', **monday_week))['state'], 'running')
+            read.assert_called_once_with({'command': 'ads report', **monday_week}, require_full_week=True)
+
     def test_clipped_ads_week_is_an_error_that_preserves_rows_inline_and_on_disk(self):
         fixture = {'account_day': [{'date': self.week['start'], 'clicks': 4}]}
         proc = subprocess.CompletedProcess([], 0, json.dumps(fixture), '주의: 아직 집계 전이라 종료일을 자름')
@@ -163,6 +169,24 @@ class SellerTasks(unittest.TestCase):
             finally:
                 MCP.JOBS.clear()
 
+    def test_report_passes_a_monday_to_sunday_period_to_every_source(self):
+        monday_week = {'account': 'fixture', 'start': '2026-11-30', 'end': '2026-12-06'}
+        response = {'success': True, 'rc': 0, 'data': {}, 'stderr': ''}
+        with patch.object(MCP, 'cli_argv', return_value=('node', str(PATH))), \
+             patch.object(MCP, 'start_job', return_value=('job', MCP.result({'state': 'running'}))) as start:
+            self.assertEqual(body(tool('seller_weekly_report', **monday_week))['state'], 'running')
+            start.assert_called_once_with(unittest.mock.ANY, 'seller_weekly_report', MCP.weekly_report,
+                                          'node', str(PATH), 'fixture', '2026-11-30', '2026-12-06')
+        with patch.object(MCP, 'execute_cli', return_value=response) as run:
+            MCP.weekly_report('node', str(PATH), **monday_week)
+        flags = ['--account', 'fixture', '--transport', 'api', '--json',
+                 '--start', '2026-11-30', '--end', '2026-12-06']
+        self.assertEqual(run.call_args_list, [
+            call(['node', str(PATH), 'ads', 'report', *flags]),
+            call(['node', str(PATH), 'store', 'summary', *flags]),
+            call(['node', str(PATH), 'inquiries', 'stats', *flags]),
+        ])
+
     def test_report_distinguishes_a_clipped_period_from_a_missing_table(self):
         responses = [
             {'success': True, 'rc': 0, 'data': {'account_day': []}, 'stderr': '주의: 아직 집계 전'},
@@ -190,10 +214,26 @@ class SellerTasks(unittest.TestCase):
         self.assertEqual(out['data']['sections']['inquiry_stats']['notices'], ['안내: 광고비·클릭 0'])
         self.assertEqual(out['data']['sections']['store_summary']['reason'], 'incomplete')
 
-    def test_week_must_start_on_pacific_sunday(self):
-        with patch.object(MCP, 'cli_argv') as cli:
+    def test_consecutive_seven_days_are_allowed_regardless_of_weekday(self):
+        with patch.object(MCP, 'cli_argv', return_value=('node', str(PATH))), \
+             patch.object(MCP, 'start_job', return_value=('job', MCP.result({'state': 'running'}))) as start:
             answer = tool('seller_weekly_report', account='fixture', start='2026-01-05', end='2026-01-11')
-            self.assertEqual(body(answer)['reason'], 'seven_day_range_required')
+            self.assertEqual(body(answer)['state'], 'running')
+            start.assert_called_once()
+
+    def test_sunday_to_saturday_preset_range_remains_allowed(self):
+        sunday_week = {'account': 'fixture', 'start': '2026-11-29', 'end': '2026-12-05'}
+        with patch.object(MCP, 'read', return_value=MCP.result({'state': 'running'})) as read:
+            self.assertEqual(body(tool('seller_weekly_ads', **sunday_week))['state'], 'running')
+            read.assert_called_once_with({'command': 'ads report', **sunday_week}, require_full_week=True)
+
+    def test_six_and_eight_day_ranges_are_rejected(self):
+        with patch.object(MCP, 'cli_argv') as cli:
+            for end in ('2026-12-05', '2026-12-07'):
+                for name in ('seller_weekly_ads', 'seller_weekly_report'):
+                    with self.subTest(name=name, end=end):
+                        answer = tool(name, account='fixture', start='2026-11-30', end=end)
+                        self.assertEqual(body(answer)['reason'], 'seven_day_range_required')
             cli.assert_not_called()
 
     def test_campaign_task_joins_allowlisted_reads_by_campaign_id(self):

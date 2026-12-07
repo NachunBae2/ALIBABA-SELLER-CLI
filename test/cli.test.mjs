@@ -145,6 +145,19 @@ test("--weeks N covers the last N complete PST weeks (Sunday..Saturday)", async 
   assert.equal(latestCompleteWeek(sat).end.toISOString().slice(0, 10), "2026-11-07");
 });
 
+test("ads report accepts and preserves a Monday-to-Sunday seven-day range", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "ads-seven-days-"));
+  const cfg = path.join(dir, "accounts.json");
+  writeFileSync(cfg, JSON.stringify({ fixture: { loginId: "fixture-login", outDir: dir } }));
+  const calls = [];
+  const code = main(["ads", "report", "--account", "fixture", "--config", cfg,
+    "--start", "2026-11-30", "--end", "2026-12-06"],
+  { run: (c, a) => { calls.push(a); return 0; }, log() {}, err() {}, gatewayRead() { throw new Error("off"); } });
+  assert.equal(code, 0);
+  assert.ok(calls.length > 0);
+  assert.ok(calls.every(args => args.includes("2026-11-30") && args.includes("2026-12-06")));
+});
+
 test("complete Pacific week honors daylight saving time near UTC midnight", async () => {
   const { latestCompleteWeek } = await import("../lib/dates.mjs");
   // 07:30 UTC is Sunday in PDT (UTC-7), but Saturday under a fixed UTC-8 offset.
