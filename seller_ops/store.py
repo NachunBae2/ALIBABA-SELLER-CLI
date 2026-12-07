@@ -5,11 +5,14 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import weakref
 
 COMPANY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
 
 class Store:
+    _instances = weakref.WeakSet()
+
     def __init__(self, company_id, create=True):
         if not isinstance(company_id, str) or not COMPANY.fullmatch(company_id):
             raise ValueError("invalid company_id")
@@ -26,6 +29,7 @@ class Store:
         if not create and not self.db.is_file():
             raise FileNotFoundError("company not found")
         self.cx = sqlite3.connect(str(self.db) if create else f"file:{self.db}?mode=rw", uri=not create)
+        self._instances.add(self)
         self.cx.row_factory = sqlite3.Row
         if create:
             self.cx.executescript("""
@@ -54,6 +58,17 @@ class Store:
 
     def __del__(self):
         self.close()
+
+    @classmethod
+    def open_database_paths(cls, root=None):
+        """Return database paths whose Store connections have not been closed."""
+        root = Path(root).resolve() if root is not None else None
+        return sorted(
+            str(store.db)
+            for store in tuple(cls._instances)
+            if getattr(store, "cx", None) is not None
+            and (root is None or root in store.db.resolve().parents)
+        )
 
     def log_tool_call(self, called_at, tool_name, area, access, success, error_code=None):
         """Record metadata about a public tool call without storing its arguments."""

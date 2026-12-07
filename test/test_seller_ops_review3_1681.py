@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 from seller_ops.service import SellerOps
+from test.seller_ops_test_utils import temporary_seller_ops_home
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -126,26 +127,25 @@ class Seller55Review3Stdio(unittest.TestCase):
 
 class Seller55Review3Dashboard(unittest.TestCase):
     def test_corrected_import_does_not_double_count_campaign_total(self):
-        with tempfile.TemporaryDirectory() as home:
+        with temporary_seller_ops_home(self) as home:
             old = os.environ.get("SELLER_OPS_HOME")
             os.environ["SELLER_OPS_HOME"] = home
             try:
-                service = SellerOps("fixture")
-                self.addCleanup(service.close)
-                service.company_init()
-                imports = Path(home) / "fixture" / "imports"
-                imports.mkdir()
-                for index, amount in enumerate(("3", "5"), 1):
-                    source = imports / f"ads-{index}.json"
-                    source.write_text(json.dumps({
-                        "requested_dates": ["2026-01-01"],
-                        "account_day": [{"date": "2026-01-01", "spend": amount, "spend_currency": "USD"}],
-                        "campaign_day": [{"date": "2026-01-01", "campaign_id": "c1", "spend": amount, "spend_currency": "USD"}],
-                    }))
-                    service.ads_import(str(source))
-                ads = service.report_dashboard("2026-01-01", "2026-01-01")["ads"]
-                self.assertEqual(ads["total_by_currency"], {"USD": "5"})
-                self.assertEqual(ads["campaign_total_by_currency"], {"USD": "5"})
+                with SellerOps("fixture") as service:
+                    service.company_init()
+                    imports = Path(home) / "fixture" / "imports"
+                    imports.mkdir()
+                    for index, amount in enumerate(("3", "5"), 1):
+                        source = imports / f"ads-{index}.json"
+                        source.write_text(json.dumps({
+                            "requested_dates": ["2026-01-01"],
+                            "account_day": [{"date": "2026-01-01", "spend": amount, "spend_currency": "USD"}],
+                            "campaign_day": [{"date": "2026-01-01", "campaign_id": "c1", "spend": amount, "spend_currency": "USD"}],
+                        }))
+                        service.ads_import(str(source))
+                    ads = service.report_dashboard("2026-01-01", "2026-01-01")["ads"]
+                    self.assertEqual(ads["total_by_currency"], {"USD": "5"})
+                    self.assertEqual(ads["campaign_total_by_currency"], {"USD": "5"})
             finally:
                 if old is None:
                     os.environ.pop("SELLER_OPS_HOME", None)
