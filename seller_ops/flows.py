@@ -20,7 +20,7 @@ def validate(flow):
     ids = [step.get("id") for step in steps]
     if len(set(ids)) != len(ids):
         errors.append({"step": None, "message": "duplicate id"})
-    graph = {}
+    graph = {step.get("id"): ([steps[index + 1].get("id")] if index + 1 < len(steps) else []) for index, step in enumerate(steps)}
     for step in steps:
         step_id = step.get("id")
         if step.get("kind") not in KINDS:
@@ -44,7 +44,7 @@ def validate(flow):
         if node in visited:
             return False
         visiting.add(node)
-        cyclic = any(visit(target) for target in graph.get(node, []) if target in graph)
+        cyclic = any(visit(target) for target in graph.get(node, []))
         visiting.remove(node)
         visited.add(node)
         return cyclic

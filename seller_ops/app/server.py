@@ -3,6 +3,7 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+from datetime import date
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -11,9 +12,10 @@ from seller_ops.store import COMPANY
 
 
 SECURITY_HEADERS = {
-    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
 }
 
 
@@ -49,6 +51,11 @@ class Handler(BaseHTTPRequestHandler):
         self._send(status, message.encode("utf-8"), "text/plain; charset=utf-8")
 
     def do_GET(self):
+        host = self.headers.get("Host", "")
+        port = self.server.server_address[1]
+        if host not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+            self._error(404)
+            return
         parsed = urlsplit(self.path)
         decoded = unquote(parsed.path)
         if "\\" in decoded or any(piece in (".", "..") for piece in decoded.split("/")):
@@ -97,8 +104,11 @@ class Handler(BaseHTTPRequestHandler):
             elif len(pieces) == 3 and page == "report":
                 start = query.get("start", [None])[0]
                 end = query.get("end", [None])[0]
-                if (start and (len(start) != 10 or start[4] != "-" or start[7] != "-")) or (end and (len(end) != 10 or end[4] != "-" or end[7] != "-")):
-                    self._error(404)
+                try:
+                    if start: date.fromisoformat(start)
+                    if end: date.fromisoformat(end)
+                except ValueError:
+                    self._send(400, b"invalid date")
                     return
                 kind, data = "report", views.report(company, start, end)
             else:
@@ -117,6 +127,11 @@ class Handler(BaseHTTPRequestHandler):
     do_PUT = do_POST
     do_PATCH = do_POST
     do_DELETE = do_POST
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    do_OPTIONS = do_POST
 
 
 def serve(port=8765):

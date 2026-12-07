@@ -1,8 +1,8 @@
 """The single application-service API used by both CLI and MCP."""
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
-import hashlib, json, os, shutil, uuid, subprocess, time
+import hashlib, json, os, shutil, uuid, time
 from pathlib import Path
 from .store import Store
 from .money import total
@@ -32,13 +32,15 @@ def public_case(x):
 
 
 class SellerOps:
-    def __init__(self, company_id):
+    def __init__(self, company_id, create=True):
         if not company_id:
             raise OpsError("company_required", "company_id is required")
         try:
-            self.s = Store(company_id)
+            self.s = Store(company_id, create=create)
         except ValueError as e:
             raise OpsError("invalid_company", str(e))
+        except FileNotFoundError:
+            raise OpsError("not_found", "company not found") from None
         self.company_id = company_id
 
     def _get(self, k, i):
@@ -46,6 +48,18 @@ class SellerOps:
         if not x:
             raise OpsError("not_found", f"{k} not found")
         return x
+
+    def _input_file(self, value, roots):
+        """Resolve an existing regular file below one of this company's roots."""
+        candidate = Path(value).expanduser()
+        try:
+            resolved = candidate.resolve(strict=True)
+        except (OSError, RuntimeError):
+            raise OpsError("invalid_path", "input must be an existing permitted file") from None
+        allowed = [(self.s.directory / name).resolve() for name in roots]
+        if not resolved.is_file() or not any(resolved.is_relative_to(root) for root in allowed):
+            raise OpsError("invalid_path", "input file is outside the permitted company directory")
+        return resolved
 
     def _idem(self, kind, key, payload, create):
         if not key:
@@ -56,7 +70,7 @@ class SellerOps:
             ).encode()
         ).hexdigest()
         row = self.s.cx.execute(
-            "SELECT fingerprint,object_id FROM idempotency WHERE kind=? AND key=?",
+            "SELECT fingerprint,object_id,status FROM idempotency WHERE kind=? AND key=?",
             (kind, key),
         ).fetchone()
         if row:
@@ -64,11 +78,19 @@ class SellerOps:
                 raise OpsError(
                     "idempotency_conflict", "key was used with different content"
                 )
+            if row[2] != "complete" or not row[1]:
+                raise OpsError("idempotency_ambiguous", "a previous operation may have executed", True)
             return dict(self._get(kind, row[1]), duplicate=True)
+        try:
+            self.s.cx.execute("BEGIN IMMEDIATE")
+            self.s.cx.execute("INSERT INTO idempotency(kind,key,fingerprint,object_id,status) VALUES(?,?,?,?,?)", (kind, key, fp, None, "pending"))
+            self.s.cx.commit()
+        except __import__("sqlite3").IntegrityError:
+            return self._idem(kind, key, payload, create)
         obj = create()
         self.s.put(kind, obj["id"], obj)
         self.s.cx.execute(
-            "INSERT INTO idempotency VALUES(?,?,?,?)", (kind, key, fp, obj["id"])
+            "UPDATE idempotency SET object_id=?,status='complete' WHERE kind=? AND key=?", (obj["id"], kind, key)
         )
         self.s.cx.commit()
         return dict(obj, duplicate=False)
@@ -87,7 +109,7 @@ class SellerOps:
     def doc_add(self, file, kind, title, language="en", version="1", approved=False, idempotency_key=None, **a):
         if kind not in ("brochure", "proposal", "other"):
             raise OpsError("invalid_kind", "invalid document kind")
-        source = Path(file)
+        source = self._input_file(file, ("docs",))
         data = source.read_bytes()
         digest = hashlib.sha256(data).hexdigest()
         key = idempotency_key or digest
@@ -119,7 +141,11 @@ class SellerOps:
         return self._get("doc", doc_id)
 
     def doc_remove(self, doc_id, **a):
-        self._get("doc", doc_id)
+        document = self._get("doc", doc_id)
+        for flow in self.s.list("flow"):
+            if flow.get("active") and any(step.get("config", {}).get("doc_id") == doc_id for step in flow.get("steps", [])):
+                raise OpsError("document_in_use", "an active flow references this document")
+        Path(document["file"]).unlink(missing_ok=True)
         self.s.remove("doc", doc_id)
         return {"id": doc_id, "removed": True}
 
@@ -364,6 +390,8 @@ class SellerOps:
                 if tiers:
                     tier = max(tiers, key=lambda x: int(x["min_qty"])); row["unit_price"] = str(tier["unit_price"]); row["currency"] = product["currency"]
             if row.get("unit_price") is None: needs_review = True
+            if row.get("unit_price") is not None and not row.get("currency"):
+                raise OpsError("invalid_money", "priced items require currency")
             resolved.append(row)
         freight_pending = not shipping_fee or shipping_fee.get("status") == "pending"
         if freight_pending:
@@ -731,7 +759,14 @@ class SellerOps:
             return {"processed": 1, "runs_created": 0, "run": run, "deliveries": 0}
         index_by_id = {step["id"]: i for i, step in enumerate(flow["steps"])}
         index = start_index
+        execution_count = 0
+        execution_limit = max(1, len(flow["steps"]) * 4)
         while index < len(flow["steps"]):
+            execution_count += 1
+            if execution_count > execution_limit:
+                run.update(state="failed", error_code="flow_step_limit")
+                self.s.put("run", run["id"], run)
+                raise OpsError("flow_step_limit", "flow exceeded its execution step limit")
             step = flow["steps"][index]
             kind = step["kind"]
             config = step["config"]
@@ -774,6 +809,8 @@ class SellerOps:
                             action["result"] = {"skipped": True, "reason": "language"}
                         else:
                             key = case_id + ":" + document["sha256"]
+                            if os.environ.get("SELLER_OPS_TRANSPORT", "mock") != "mock":
+                                raise OpsError("human_confirmation_required", "live flow delivery requires a separate human confirmation")
                             preview = self.doc_send(case_id, document["id"], key)
                             action["result"] = self.doc_send(
                                 case_id,
@@ -957,7 +994,7 @@ class SellerOps:
     def _public_channel(channel):
         public = {key: value for key, value in channel.items() if key != "secret_ref"}
         target = str(public.get("target") or "")
-        public["target"] = (target[:3] + "***" + target[-2:]) if target else None
+        public["target"] = (target[:3] + "***" + target[-2:]) if len(target) > 8 else ("***" if target else None)
         return public
 
     def channel_test(self, channel_id, **a):
@@ -974,7 +1011,7 @@ class SellerOps:
         self.s.put("setup", "channels", {"id": "channels", "passed": result["ok"], "evidence": result})
         return {"channel_id": channel_id, **result}
 
-    def notify_send(self, channel_id, event_type=None, case_id=None, idempotency_key=None, message=None, max_retries=3, sleep=None, **a):
+    def notify_send(self, channel_id, event_type=None, case_id=None, idempotency_key=None, max_retries=3, sleep=None, **a):
         """Send a redacted template and persist one terminal delivery record."""
         if not channel_id:
             channels = self.s.list("channel")
@@ -993,7 +1030,7 @@ class SellerOps:
         if case:
             runs = self.run_list(case_id)["items"]
             stage = runs[-1].get("state", "new") if runs else "new"
-        safe_message = message or f"신규 문의 1건 | {company.get('display_name', self.company_id)} | 단계 {stage} | /c/{self.company_id}/case/{case_id}"
+        safe_message = f"신규 문의 1건 | {company.get('display_name', self.company_id)} | 단계 {stage} | /c/{self.company_id}/case/{case_id}"
         attempts, status, code = 0, "failed", None
         while attempts < int(max_retries):
             attempts += 1
@@ -1019,8 +1056,11 @@ class SellerOps:
             self.s.put("channel", channel_id, channel)
             self.s.put("setup", "channels", {"id": "channels", "passed": True, "evidence": evidence})
         fingerprint = hashlib.sha256(json.dumps({"channel_id": channel_id, "event_type": event_type, "case_id": case_id}, sort_keys=True).encode()).hexdigest()
-        self.s.cx.execute("INSERT INTO idempotency VALUES(?,?,?,?)", ("notification", key, fingerprint, obj["id"]))
-        self.s.cx.commit()
+        if status == "sent":
+            self.s.cx.execute("INSERT INTO idempotency(kind,key,fingerprint,object_id,status) VALUES(?,?,?,?,?)", ("notification", key, fingerprint, obj["id"], "complete"))
+            self.s.cx.commit()
+        else:
+            raise OpsError("notification_" + status, "notification delivery did not complete", status == "failed")
         return dict(obj, duplicate=False)
 
     def notify_log(self, channel_id=None, event_type=None, status=None, case_id=None, **a):
@@ -1035,11 +1075,10 @@ class SellerOps:
         """Incrementally ingest a finite JSON snapshot without advancing partial cursors."""
         if not once:
             raise OpsError("once_required", "only --once is supported")
-        if Path(source).is_file():
-            data = json.loads(Path(source).read_text())
-        else:
-            completed = subprocess.run(source, shell=True, check=True, capture_output=True, text=True)
-            data = json.loads(completed.stdout)
+        source_file = self._input_file(source, ("inbox",))
+        if source_file.suffix.lower() != ".json":
+            raise OpsError("invalid_source", "sales watch accepts JSON files only")
+        data = json.loads(source_file.read_text())
         items = data if isinstance(data, list) else data.get("items", data.get("messages", []))
         complete = True if isinstance(data, list) else bool(data.get("complete", not data.get("partial", False)))
         cursor = self.s.get("cursor", source)
@@ -1059,7 +1098,8 @@ class SellerOps:
 
     def ads_import(self, path, **a):
         """Persist only an ads export's summary and coverage, keyed by file hash."""
-        raw = Path(path).read_bytes()
+        source_file = self._input_file(path, ("imports",))
+        raw = source_file.read_bytes()
         digest = hashlib.sha256(raw).hexdigest()
         if self.s.get("ads_import", digest):
             return {"imported": 0, "sha256": digest, "duplicate": True}
@@ -1081,12 +1121,15 @@ class SellerOps:
         campaign_ids = data.get("campaign_ids", [])
         product_ids = data.get("product_ids", [])
         table_spend = {}
+        daily_spend = []
         if actual_format:
             spend = {}
             for row in account_rows:
                 currency = str(row.get("spend_currency") or "unknown")
                 amount = Decimal(str(row.get("spend", "0")))
                 spend[currency] = str(Decimal(spend.get(currency, "0")) + amount)
+                if row.get("date"):
+                    daily_spend.append({"date": row["date"], "currency": currency, "amount": str(amount)})
             campaign_rows = data.get("campaign_day", [])
             product_rows = data.get("product_day", [])
             campaign_ids = sorted({str(row["campaign_id"]) for row in campaign_rows if row.get("campaign_id") is not None}) or None
@@ -1114,6 +1157,7 @@ class SellerOps:
             "source": data.get("source", "alibaba-data ads report --json"),
             "period": {"start": period.get("start", data.get("start")), "end": period.get("end", data.get("end"))},
             "spend_by_currency": spend,
+            "daily_spend": daily_spend,
             "table_spend_by_currency": table_spend,
             "coverage": {
                 "requested_dates": requested_dates,
@@ -1137,14 +1181,19 @@ class SellerOps:
         """Attach a previously exported alibaba-data ads JSON report."""
         if path is None:
             return {"company_id": self.company_id, "items": self.s.list("ads_import")}
-        data = json.loads(Path(path).read_text())
-        return {"company_id": self.company_id, "source": path, "data": data}
+        source = self._input_file(path, ("inbox", "imports"))
+        data = json.loads(source.read_text())
+        if isinstance(data, dict) and isinstance(data.get("result"), dict):
+            data = data["result"]
+        rows = data.get("campaign_day", data.get("campaigns", [])) if isinstance(data, dict) else []
+        ids = sorted({str(row.get("campaign_id", row.get("id"))) for row in rows if row.get("campaign_id", row.get("id")) is not None})
+        coverage = data.get("coverage", {}) if isinstance(data, dict) else {}
+        return {"company_id": self.company_id, "source": str(source), "summary": {"campaign_count": len(ids)}, "coverage": coverage, "campaign_ids": ids}
 
     def ads_campaigns(self, path, **a):
         """Return campaigns from an exported ads report."""
         report = self.ads_report(path)
-        data = report["data"]
-        return {"items": data.get("campaigns", []) if isinstance(data, dict) else []}
+        return {"items": [{"campaign_id": value} for value in report["campaign_ids"]]}
 
     def cert_list(self, **a):
         """Return the intentionally unverified official-adapter placeholder."""
@@ -1162,26 +1211,35 @@ class SellerOps:
         within = lambda value: value is not None and (start == "전체" or value[:10] >= start[:10]) and (end == "전체" or value[:10] <= end[:10])
         cases = [x for x in self.s.list("case") if within(x.get("created_at"))]
         case_ids = {x["id"] for x in cases}
-        quotes = [q for q in self.s.list("quote") if (q.get("order_snapshot") or {}).get("case_id") in case_ids]
+        all_quotes = [q for q in self.s.list("quote") if (q.get("order_snapshot") or {}).get("case_id") in case_ids]
+        latest = {}
+        for quote in all_quotes:
+            current = latest.get(quote.get("order_id"))
+            if current is None or quote.get("created_at", "") > current.get("created_at", ""):
+                latest[quote.get("order_id")] = quote
+        quotes = list(latest.values())
         quote_cases = {(q.get("order_snapshot") or {}).get("case_id") for q in quotes}
         confirmed = [x for x in self.s.list("confirmed_order") if x.get("case_id") in case_ids and within(x.get("confirmed_at"))]
         deliveries = [x for x in self.s.list("delivery") if x.get("case_id") in case_ids and x.get("status") == "sent"]
         responded = {x["case_id"] for x in deliveries if x.get("kind") in ("reply", "document")}
         amounts = {}
         def add(currency, key, amount):
-            row = amounts.setdefault(currency, {"quote_subtotal": "0.00", "confirmed_order_amount": "0.00", "unconfirmed_count": 0})
+            row = amounts.setdefault(currency, {"quote_subtotal": "0.00", "pending_quote_subtotal": "0.00", "confirmed_order_amount": "0.00", "unconfirmed_count": 0})
             row[key] = str((Decimal(row[key]) + Decimal(str(amount))).quantize(Decimal("0.01")))
         for quote in quotes:
             subtotal = quote.get("items_subtotal")
-            if subtotal: add(subtotal["currency"], "quote_subtotal", subtotal["amount"])
             if quote.get("final_total") is None:
                 currency = (subtotal or {}).get("currency", "UNKNOWN")
-                amounts.setdefault(currency, {"quote_subtotal": "0.00", "confirmed_order_amount": "0.00", "unconfirmed_count": 0})["unconfirmed_count"] += 1
+                row = amounts.setdefault(currency, {"quote_subtotal": "0.00", "pending_quote_subtotal": "0.00", "confirmed_order_amount": "0.00", "unconfirmed_count": 0})
+                row["unconfirmed_count"] += 1
+                if subtotal: add(currency, "pending_quote_subtotal", subtotal["amount"])
+            elif subtotal:
+                add(subtotal["currency"], "quote_subtotal", subtotal["amount"])
         for order in confirmed:
             value = order.get("final_total")
             if value: add(value["currency"], "confirmed_order_amount", value["amount"])
             else:
-                amounts.setdefault("UNKNOWN", {"quote_subtotal": "0.00", "confirmed_order_amount": "0.00", "unconfirmed_count": 0})["unconfirmed_count"] += 1
+                amounts.setdefault("UNKNOWN", {"quote_subtotal": "0.00", "pending_quote_subtotal": "0.00", "confirmed_order_amount": "0.00", "unconfirmed_count": 0})["unconfirmed_count"] += 1
         stages = {}
         deal_stages = {stage: 0 for stage in ("none", "quote_draft", "quote_ready", "order_draft", "order_confirmed")}
         review = 0
@@ -1198,62 +1256,81 @@ class SellerOps:
         duplicate_events = (self.s.get("metric", "duplicate_inquiries") or {}).get("events", [])
         linked = sum(bool(x.get("quote_id")) for x in confirmed)
         count = len(cases)
-        return {"company_id": self.company_id, "period": {"start": start, "end": end}, "reported_at": now(), "report_timezone": "UTC", "source": "seller_ops SQLite", "inquiries": count, "new_inquiries": {"count": count, "duplicates_excluded": sum(within(x.get("timestamp")) for x in duplicate_events)}, "responses": len(responded), "response_rate": self._rate(len(responded), count), "quotes": len(quote_cases), "quote_conversion_rate": self._rate(len(quote_cases), count), "orders": len(confirmed), "quote_to_confirmed_rate": self._rate(linked, len(quote_cases)), "amounts": amounts, "flow_stages": stages, "deal_stages": deal_stages, "review_pending": review, "notification_status": notifications, "definitions": {"new_inquiry": "message_id 기준 중복과 같은 inquiry의 후속 메시지를 제외한 신규 문의", "first_response": "해당 문의에 바이어 대상 답장 또는 문서가 1회 이상 sent된 경우. 미리보기와 needsReview 초안은 제외", "quote_conversion": "견적이 있는 문의 / 신규 문의", "quote_to_confirmed": "quote_id로 실제 연결된 확정 주문 / 견적이 있는 문의"}}
+        return {"company_id": self.company_id, "period": {"start": start, "end": end}, "reported_at": now(), "report_timezone": "UTC", "source": "seller_ops SQLite", "inquiries": count, "new_inquiries": {"count": count, "duplicates_excluded": sum(within(x.get("timestamp")) for x in duplicate_events)}, "responses": len(responded), "response_rate": self._rate(len(responded), count), "quotes": len(quote_cases), "quote_conversion_rate": self._rate(len(quote_cases), count), "orders": len(confirmed), "quote_to_confirmed_rate": self._rate(linked, len(quote_cases)), "amounts": amounts, "flow_stages": stages, "deal_stages": deal_stages, "review_pending": review, "notification_status": notifications, "definitions": {"new_inquiry": "message_id 기준 중복과 같은 inquiry의 후속 메시지를 제외한 신규 문의", "first_response": "해당 문의에 바이어 대상 답장 또는 문서가 1회 이상 sent된 경우. mock transport의 sent도 시험 집계에 포함하며 앱은 transport를 표시", "quote_conversion": "주문별 최신 견적이 있는 문의 / 신규 문의", "quote_to_confirmed": "quote_id로 실제 연결된 확정 주문 / 견적이 있는 문의"}}
 
     def report_dashboard(self, start, end, **a):
         summary = self.analytics_summary(start, end)
-        imports = [x for x in self.s.list("ads_import") if not (x["period"].get("end") and x["period"]["end"] < start) and not (x["period"].get("start") and x["period"]["start"] > end)]
-        spend = {}
-        missing, missing_reasons, incomplete, no_raw = [], [], False, False
-        server_available_until = None
-        table_coverage = {}
-        table_spend = {}
-        campaign_ids, product_ids = set(), set()
+        imports = self.s.list("ads_import")
+        requested = []
+        cursor = date.fromisoformat(start)
+        finish = date.fromisoformat(end)
+        while cursor <= finish:
+            requested.append(cursor.isoformat())
+            cursor += timedelta(days=1)
+        latest_by_day = {}
         for item in imports:
-            for currency, amount in item.get("spend_by_currency", {}).items():
-                spend[currency] = str(Decimal(spend.get(currency, "0")) + Decimal(str(amount)))
-            missing += item["coverage"].get("missing_dates", [])
-            missing_reasons += item["coverage"].get("missing_date_reasons", [])
-            server_available_until = item["coverage"].get("server_available_until") or server_available_until
-            table_coverage.update(item["coverage"].get("table_coverage", {}))
-            table_spend.update(item.get("table_spend_by_currency", {}))
-            incomplete |= item["coverage"].get("incomplete", False)
-            no_raw |= item["coverage"].get("no_raw_rows", False)
+            for row in item.get("daily_spend", []):
+                day = row.get("date")
+                if day in requested:
+                    previous = latest_by_day.get(day)
+                    if previous is None or item.get("imported_at", "") > previous[0].get("imported_at", ""):
+                        latest_by_day[day] = (item, [])
+                    if latest_by_day.get(day, (None,))[0] is item:
+                        latest_by_day[day][1].append(row)
+        covered = sorted(latest_by_day)
+        missing = sorted(set(requested) - set(covered))
+        spend = {}
+        campaign_ids = set()
+        product_ids = set()
+        for day, (item, rows) in latest_by_day.items():
             campaign_ids.update(map(str, item.get("campaign_ids") or []))
             product_ids.update(map(str, item.get("product_ids") or []))
-        cases = [x for x in self.s.list("case") if x["id"] in {r["case_id"] for r in self.s.list("run")} and (start <= x.get("created_at", "")[:10] <= end)]
-        attributed_cases = [x for x in cases if (x.get("campaign_id") is not None and str(x["campaign_id"]) in campaign_ids) or any(str(p) in product_ids for p in x.get("product_ids", []))]
-        reason = None if attributed_cases else "일치하는 campaign_id 또는 product_id 근거가 없음"
+            for row in rows:
+                currency = row["currency"]
+                spend[currency] = str(Decimal(spend.get(currency, "0")) + Decimal(row["amount"]))
+        cases = [x for x in self.s.list("case") if start <= x.get("created_at", "")[:10] <= end]
+        attributed = []
+        unverified = []
+        for case in cases:
+            inquiry_day = case.get("created_at", "")[:10]
+            if case.get("campaign_id") is not None and str(case["campaign_id"]) in campaign_ids and inquiry_day in covered:
+                attributed.append(case)
+            elif any(str(product) in product_ids for product in case.get("product_ids", [])):
+                unverified.append(case)
+        no_import = not imports
+        reason = "no_ads_import" if no_import else ("missing_ads_dates" if missing else None)
+        newest = imports[-1] if imports else {}
+        newest_coverage = newest.get("coverage", {})
         ads = {
             "source": "alibaba-data ads report --json",
             "period": {"start": start, "end": end},
-            "report_timezone": imports[0].get("report_timezone") if imports else "America/Los_Angeles",
-            "spend_by_currency": spend,
-            "covered_total_by_currency": spend,
-            "total_by_currency": None if (missing or incomplete or no_raw) else spend,
-            "campaign_total_by_currency": table_spend.get("campaign_day"),
-            "coverage": {
-                "missing_dates": sorted(set(missing)),
-                "missing_date_reasons": missing_reasons,
-                "server_available_until": server_available_until,
-                "incomplete": incomplete,
-                "no_raw_rows": no_raw,
-                "table_coverage": table_coverage,
-            },
-            "partial": bool(missing or incomplete or no_raw),
-            "attribution": {"attributed": len(attributed_cases), "reason": reason},
+            "report_timezone": imports[-1].get("report_timezone") if imports else "America/Los_Angeles",
+            "spend_by_currency": None if no_import else spend,
+            "covered_total_by_currency": None if no_import else spend,
+            "total_by_currency": None if no_import or missing else spend,
+            "campaign_total_by_currency": newest.get("table_spend_by_currency", {}).get("campaign_day"),
+            "coverage": {"covered_dates": covered, "missing_dates": requested if no_import else missing, "missing_date_reasons": newest_coverage.get("missing_date_reasons", []), "server_available_until": newest_coverage.get("server_available_until"), "table_coverage": newest_coverage.get("table_coverage", {}), "incomplete": bool(missing), "no_raw_rows": no_import},
+            "partial": bool(no_import or missing),
+            "reason": reason,
+            "attribution": {"attributed": len(attributed), "product_match_unverified": len(unverified), "reason": None if attributed else "검증된 campaign_id와 날짜 근거가 없음"},
         }
         summary["ads"] = ads
         summary["timezone_difference"] = "문의는 UTC, 광고는 America/Los_Angeles 기준" if ads["report_timezone"] != "UTC" else None
-        summary["data_links"] = [{"from": "문의", "to": "견적", "numerator": summary["quotes"], "denominator": summary["inquiries"]}, {"from": "견적", "to": "확정 주문", "numerator": summary["quote_to_confirmed_rate"]["numerator"], "denominator": summary["quotes"]}, {"from": "광고", "to": "문의", "numerator": len(attributed_cases), "denominator": None, "reason": reason}]
+        summary["data_links"] = [
+            {"from": "문의", "to": "견적", "numerator": summary["quotes"], "denominator": summary["inquiries"]},
+            {"from": "견적", "to": "확정 주문", "numerator": summary["quote_to_confirmed_rate"]["numerator"], "denominator": summary["quotes"]},
+            {"from": "광고", "to": "문의", "numerator": len(attributed), "denominator": None},
+            {"from": "광고 상품", "to": "문의 추정(미확인)", "numerator": len(unverified), "denominator": None},
+        ]
         return summary
+
 
 
 def call(name, args, audit=None):
     args = dict(args)
     company = args.pop("company_id", None)
     try:
-        service = SellerOps(company)
+        service = SellerOps(company, create=not (audit and audit.get("access") == "read"))
         fn = getattr(service, name, None)
         if not fn or name.startswith("_"):
             raise OpsError("unknown_operation", name)
@@ -1271,7 +1348,7 @@ def call(name, args, audit=None):
         }
     if audit and company:
         try:
-            target = service if "service" in locals() else SellerOps(company)
+            target = service if "service" in locals() else SellerOps(company, create=False)
             target.s.log_tool_call(
                 now(),
                 audit["tool_name"],

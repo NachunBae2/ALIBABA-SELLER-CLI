@@ -23,11 +23,11 @@
 ## CLI examples
 
 ```sh
-alibaba-ops --company synthetic company_init
-alibaba-ops --company synthetic docs add --file ./intro.pdf --kind brochure --title Intro
-alibaba-ops --company synthetic case_ingest --input '{"inquiry_id":"i1","cid":"c1","message_id":"m1","sender":"fixture","timestamp":"2026-01-01T00:00:00Z","body":"Company: Example"}'
-alibaba-ops --company synthetic order_draft_create --input '{"case_id":"case_ID","items":[{"sku":"S1","qty":"2","unit_price":"3.10","currency":"USD"}],"shipping_fee":{"amount":"1.00","currency":"USD"},"incoterm":"EXW","valid_until":"2026-02-01","idempotency_key":"order-1"}'
-alibaba-ops --company synthetic analytics_summary --input '{"start":"2026-01-01","end":"2026-01-31"}'
+alibaba-ops --company synthetic setup company-init
+alibaba-ops --company synthetic setup docs-add --file "$SELLER_OPS_HOME/synthetic/docs/intro.pdf" --kind brochure --title Intro
+alibaba-ops --company synthetic sales case-ingest --input '{"inquiry_id":"i1","cid":"c1","message_id":"m1","sender":"fixture","timestamp":"2026-01-01T00:00:00Z","body":"Company: Example"}'
+alibaba-ops --company synthetic deal order-draft-create --input '{"case_id":"case_ID","items":[{"sku":"S1","qty":"2","unit_price":"3.10","currency":"USD"}],"shipping_fee":{"amount":"1.00","currency":"USD"},"incoterm":"EXW","valid_until":"2026-02-01","idempotency_key":"order-1"}'
+alibaba-ops --company synthetic report summary --input '{"start":"2026-01-01","end":"2026-01-31"}'
 ```
 
 ## MCP client
@@ -45,6 +45,10 @@ alibaba-ops --company synthetic analytics_summary --input '{"start":"2026-01-01"
 각 input schema는 `company_id`와 주요 필수 입력을 명시한다.
 
 공식 주문 API는 아직 `unverified`이며 요청 필드와 네트워크 구현은 의도적으로 비워 두었다.
+
+앱 HTML과 `/api`는 사용자 정의 필드를 포함한 변경 이력을 기본적으로 가린다.
+
+MCP의 `sales_case_get`과 `sales_fields_get`은 로컬 에이전트 처리용이므로 주소와 전화 원문을 반환한다.
 
 ## 알림 채널과 신규 문의 감시
 

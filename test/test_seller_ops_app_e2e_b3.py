@@ -46,7 +46,9 @@ class BundleThreeEntryE2E(Acceptance):
         company = "representative-1681"
         start, end = "2026-01-01", "2026-01-07"
         self.call("setup_company_init", company_id=company)
-        brochure_path = Path(self.home.name) / "representative-brochure.pdf"
+        docs = Path(self.home.name) / company / "docs"
+        docs.mkdir(parents=True, exist_ok=True)
+        brochure_path = docs / "representative-brochure.pdf"
         brochure_path.write_bytes(b"synthetic representative brochure")
         brochure = self.call("setup_docs_add", company_id=company, file=str(brochure_path), kind="brochure", title="Representative brochure", language="en", approved=True)
         flow = self.call("flow_create", company_id=company, name="representative inquiry flow")
@@ -159,7 +161,7 @@ class BundleThreeEntryE2E(Acceptance):
         responses = []
         html, payload = self._both(address, f"/c/{company}/report?start=2026-01-01&end=2026-01-07", responses)
         amounts = payload["summary"]["amounts"]
-        self.assertEqual(amounts, {"USD": {"quote_subtotal": "50.00", "confirmed_order_amount": usd_quote["final_total"]["amount"], "unconfirmed_count": 1}, "EUR": {"quote_subtotal": "30.00", "confirmed_order_amount": eur_quote["final_total"]["amount"], "unconfirmed_count": 0}})
+        self.assertEqual(amounts, {"USD": {"quote_subtotal": "20.00", "pending_quote_subtotal": "30.00", "confirmed_order_amount": usd_quote["final_total"]["amount"], "unconfirmed_count": 1}, "EUR": {"quote_subtotal": "30.00", "pending_quote_subtotal": "0.00", "confirmed_order_amount": eur_quote["final_total"]["amount"], "unconfirmed_count": 0}})
         self.assertNotIn("80.00", json.dumps(payload))
         self.assertNotIn("80.00", html)
         self.assertIn("<td>USD</td>", html)
@@ -183,7 +185,9 @@ class BundleThreeEntryE2E(Acceptance):
         confirmed = self.call("deal_order_confirm", company_id="seller-a", order_id=orders[0]["id"], confirmed_at="2026-01-02T00:00:00Z", source="manual", idempotency_key="s7-confirm")
         self.assertEqual(confirmed["quote_id"], quote["id"])
 
-        ads = Path(self.home.name) / "s7-ads.json"
+        imports = Path(self.home.name) / "seller-a" / "imports"
+        imports.mkdir(parents=True, exist_ok=True)
+        ads = imports / "s7-ads.json"
         dates = [f"2026-01-0{day}" for day in range(1, 8)]
         ads_report = {
             "account_day": [
@@ -227,10 +231,11 @@ class BundleThreeEntryE2E(Acceptance):
         self.assertEqual(dashboard["timezone_difference"], "문의는 UTC, 광고는 America/Los_Angeles 기준")
         self.assertEqual(dashboard["ads"]["attribution"]["attributed"], 0)
         self.assertTrue(dashboard["ads"]["attribution"]["reason"])
-        self.assertEqual(dashboard["amounts"]["USD"]["quote_subtotal"], "8000.00")
+        self.assertEqual(dashboard["amounts"]["USD"]["quote_subtotal"], "0.00")
+        self.assertEqual(dashboard["amounts"]["USD"]["pending_quote_subtotal"], "8000.00")
         self.assertEqual(dashboard["amounts"]["USD"]["unconfirmed_count"], 2)
         self.assertEqual(dashboard["amounts"]["USD"]["confirmed_order_amount"], "0.00")
-        self.assertEqual([(row["from"], row["to"], row["numerator"], row["denominator"]) for row in dashboard["data_links"]], [("문의", "견적", 2, 4), ("견적", "확정 주문", 1, 2), ("광고", "문의", 0, None)])
+        self.assertEqual([(row["from"], row["to"], row["numerator"], row["denominator"]) for row in dashboard["data_links"]], [("문의", "견적", 2, 4), ("견적", "확정 주문", 1, 2), ("광고", "문의", 0, None), ("광고 상품", "문의 추정(미확인)", 0, None)])
 
         waiting = next(row for row in self.call("sales_board", company_id="seller-a")["items"] if row["next_action"])
         position = self.call("sales_case_position", company_id="seller-a", case_id=waiting["case_id"])
@@ -302,7 +307,9 @@ class BundleThreeEntryE2E(Acceptance):
                 "product_ids": ["product-42"],
             },
         )
-        path = Path(self.home.name) / "attributed-ads.json"
+        imports = Path(self.home.name) / "seller-a" / "imports"
+        imports.mkdir(parents=True, exist_ok=True)
+        path = imports / "attributed-ads.json"
         path.write_text(json.dumps({
             "account_day": [{"date": "2026-01-03", "spend": "1.00", "spend_currency": "USD", "spend_usd": "1.00"}],
             "campaign_day": [],
@@ -319,7 +326,8 @@ class BundleThreeEntryE2E(Acceptance):
         }))
         self.assertEqual(self.call("ads_import", company_id="seller-a", path=str(path))["imported"], 1)
         result = self.call("report_dashboard", company_id="seller-a", start="2026-01-03", end="2026-01-03")
-        self.assertEqual(result["ads"]["attribution"], {"attributed": 1, "reason": None})
+        self.assertEqual(result["ads"]["attribution"]["attributed"], 0)
+        self.assertEqual(result["ads"]["attribution"]["product_match_unverified"], 1)
         self.assertIn("product-42", event["run"].get("case_id") and self.call("sales_case_get", company_id="seller-a", case_id=event["run"]["case_id"])["product_ids"])
 
 

@@ -10,26 +10,34 @@ COMPANY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
 
 class Store:
-    def __init__(self, company_id):
+    def __init__(self, company_id, create=True):
         if not isinstance(company_id, str) or not COMPANY.fullmatch(company_id):
             raise ValueError("invalid company_id")
         root = Path(
             os.environ.get("SELLER_OPS_HOME", "~/.aliops-ops/seller-ops")
         ).expanduser()
-        root.mkdir(parents=True, exist_ok=True)
+        if create:
+            root.mkdir(parents=True, exist_ok=True)
         self.directory = root / company_id
-        self.directory.mkdir(mode=0o700, exist_ok=True)
-        os.chmod(self.directory, 0o700)
+        if create:
+            self.directory.mkdir(mode=0o700, exist_ok=True)
+            os.chmod(self.directory, 0o700)
         self.db = self.directory / "ops.db"
-        self.cx = sqlite3.connect(str(self.db))
+        if not create and not self.db.is_file():
+            raise FileNotFoundError("company not found")
+        self.cx = sqlite3.connect(str(self.db) if create else f"file:{self.db}?mode=rw", uri=not create)
         self.cx.row_factory = sqlite3.Row
-        self.cx.executescript("""
+        if create:
+            self.cx.executescript("""
         CREATE TABLE IF NOT EXISTS objects(kind TEXT,id TEXT,data TEXT,removed INTEGER DEFAULT 0,PRIMARY KEY(kind,id));
-        CREATE TABLE IF NOT EXISTS idempotency(kind TEXT,key TEXT,fingerprint TEXT,object_id TEXT,PRIMARY KEY(kind,key));
+        CREATE TABLE IF NOT EXISTS idempotency(kind TEXT,key TEXT,fingerprint TEXT,object_id TEXT,status TEXT DEFAULT 'complete',PRIMARY KEY(kind,key));
         CREATE TABLE IF NOT EXISTS messages(message_id TEXT PRIMARY KEY,inquiry_key TEXT,case_id TEXT,body TEXT,data TEXT);
         CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT,data TEXT);
         CREATE TABLE IF NOT EXISTS tool_calls(id INTEGER PRIMARY KEY AUTOINCREMENT,called_at TEXT NOT NULL,tool_name TEXT NOT NULL,area TEXT NOT NULL,access TEXT NOT NULL,success INTEGER NOT NULL,error_code TEXT);
-        """)
+            """)
+        columns = {row[1] for row in self.cx.execute("PRAGMA table_info(idempotency)")}
+        if create and "status" not in columns:
+            self.cx.execute("ALTER TABLE idempotency ADD COLUMN status TEXT DEFAULT 'complete'")
 
     def log_tool_call(self, called_at, tool_name, area, access, success, error_code=None):
         """Record metadata about a public tool call without storing its arguments."""

@@ -15,3 +15,9 @@ TOOLS = [
     ),
     tool("log", "notify_log", "Notification log", read_only=True),
 ]
+
+# Notifications accept only the public contract; in particular callers cannot
+# smuggle an arbitrary message body through JSON Schema additional properties.
+for _spec in TOOLS:
+    if _spec["name"] == "send":
+        _spec["inputSchema"]["additionalProperties"] = False

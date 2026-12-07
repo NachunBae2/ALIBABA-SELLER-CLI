@@ -27,9 +27,11 @@ class McpCoverage(unittest.TestCase):
     def test_tools_list_has_each_cli_group_and_async_result(self):
         tools = MCP.dispatch({'method': 'tools/list'})['tools']
         names = {tool['name'] for tool in tools}
-        self.assertTrue({'seller_central_read', 'seller_cli',
-                         'seller_ads_locked', 'seller_central_result', 'seller_onboarding_status',
-                         'seller_onboarding_guidance', 'seller_weekly_ads', 'seller_weekly_report'}.issubset(names))
+        expected = {'seller_central_read', 'seller_cli', 'seller_ads_locked', 'seller_central_result',
+                    'seller_onboarding_status', 'seller_onboarding_guidance', 'seller_weekly_ads',
+                    'seller_weekly_report'}
+        expected.update(tool['name'] for tool in MCP.seller_ops_definitions())
+        self.assertEqual(names, expected)
         self.assertIn('setup_company_init', names)
         self.assertEqual(len(tools), len(names))
         for entry in tools:

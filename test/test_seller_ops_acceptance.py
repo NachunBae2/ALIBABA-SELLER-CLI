@@ -59,8 +59,10 @@ class Acceptance(unittest.TestCase):
         company = "seller-a"
         self.call("setup_company_init", company_id=company)
         account = self.call("setup_check", company_id=company, stage="account", mock=True)
-        brochure_file = Path(self.home.name) / "brochure-en.pdf"
-        proposal_file = Path(self.home.name) / "proposal-v2.pdf"
+        docs = Path(self.home.name) / company / "docs"
+        docs.mkdir(parents=True, exist_ok=True)
+        brochure_file = docs / "brochure-en.pdf"
+        proposal_file = docs / "proposal-v2.pdf"
         brochure_file.write_bytes(b"synthetic approved English brochure")
         proposal_file.write_bytes(b"synthetic approved proposal version two")
         brochure = self.call(

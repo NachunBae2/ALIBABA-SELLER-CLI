@@ -57,7 +57,9 @@ class BundleTwoEntryE2E(unittest.TestCase):
         self.call("setup_company_init", company_id="seller-a")
         self.call("notify_channel_add", company_id="seller-a", name="A slack", kind="slack", target="C-A", secret_ref="env:FAKE_SLACK_A")
         self.call("setup_company_init", company_id="seller-b")
-        brochure = Path(self.home.name) / "synthetic-brochure.pdf"
+        docs = Path(self.home.name) / "seller-b" / "docs"
+        docs.mkdir(parents=True, exist_ok=True)
+        brochure = docs / "synthetic-brochure.pdf"
         brochure.write_bytes(b"synthetic brochure")
         self.call("setup_docs_add", company_id="seller-b", file=str(brochure), kind="brochure", title="B brochure", language="en", approved=True)
         channel = self.call("notify_channel_add", company_id="seller-b", name="B telegram", kind="telegram", target="10001", secret_ref="env:FAKE_TG_B")
@@ -95,7 +97,9 @@ class BundleTwoEntryE2E(unittest.TestCase):
         self.assertEqual(len((self.fake_dir / "sent.jsonl").read_text().splitlines()), 1)
 
         # e: the public CLI watch entrypoint adds one case and advances its cursor.
-        source = Path(self.home.name) / "watch.json"
+        inbox = Path(self.home.name) / "seller-b" / "inbox"
+        inbox.mkdir(parents=True, exist_ok=True)
+        source = inbox / "watch.json"
         source.write_text(json.dumps({"complete": True, "items": [self.event("watch-1", "Please send a catalogue", inquiry="watch-inquiry")]}))
         command = [str(ROOT / "bin/alibaba-ops"), "--company", "seller-b", "sales", "watch", "--once", "true", "--source", str(source)]
         watched = json.loads(subprocess.run(command, check=True, capture_output=True, text=True, env=self.env).stdout)["result"]

@@ -14,7 +14,7 @@ def extract(messages, definitions):
                 break
     keys = [x["key"] for x in definitions]
     history, quantities = [], []
-    sensitive = {"street", "postal_code", "recipient", "phone", "name", "buyer_name", "company_name", "city", "country"}
+    public_history = {"quantity", "currency", "status", "incoterm"}
     snapshots = []
     for message in messages:
         company = re.search(r"\bWe are\s+([A-Z][\w &.-]+?)(?=[.,]|\s+(?:and|from)\b)", message, re.I)
@@ -57,7 +57,7 @@ def extract(messages, definitions):
     for snapshot in snapshots:
         for key, value in snapshot.items():
             if key in previous and previous[key] != value:
-                mask = lambda item: "가림" if key in sensitive else item
+                mask = lambda item: item if key in public_history else "가림"
                 history.append({"field": key, "from": mask(previous[key]), "to": mask(value)})
             previous[key] = value
     rules = {"brochure_request": r"company profile|brochure|proposal", "sample_request": r"\bsamples?\b", "shipping_quote": r"quote delivery|shipping quote", "price_quote": r"\bquote\b|price", "freight_request": r"\bfreight\b", "price_negotiation": r"can you do\s+\d|target price|discount", "delivery_guarantee": r"guarantee (?:arrival|delivery)|arrive by"}

@@ -129,10 +129,10 @@ def case(company, case_id):
     for delivery in deliveries:
         key = (delivery["language"], delivery["version"])
         grouped[key] = grouped.get(key, 0) + 1
-    sensitive = {"street", "city", "postal_code", "country", "recipient", "phone", "company_name"}
+    public_history = {"quantity", "currency", "status", "incoterm"}
     history = [
         {**item, "from": _masked(item.get("from")), "to": _masked(item.get("to"))}
-        if item.get("field") in sensitive else item
+        if item.get("field") not in public_history else item
         for item in extraction.get("field_history", [])
     ]
     return {
@@ -227,7 +227,7 @@ def html_page(kind, data):
     cards = "".join(f'<div class="card"><strong>{label}</strong><br>{value}</div>' for label, value in (("신규 문의", str(summary["inquiries"])), ("응대율", ratio(summary["response_rate"])), ("견적 전환율", ratio(summary["quote_conversion_rate"])), ("견적 대비 확정 주문", ratio(summary["quote_to_confirmed_rate"]))))
     amounts = "".join(f'<tr><td>{e(currency)}</td><td>{money(row["quote_subtotal"])}</td><td>{money(row["confirmed_order_amount"])}</td><td>{row["unconfirmed_count"]}</td></tr>' for currency, row in sorted(summary["amounts"].items()))
     ads = summary["ads"]
-    spend = "".join(f'<tr><td>{e(currency)}</td><td>{money(value)}</td><td>{"—" if ads["total_by_currency"] is None else money(ads["total_by_currency"].get(currency))}</td></tr>' for currency, value in sorted(ads["covered_total_by_currency"].items()))
+    spend = "".join(f'<tr><td>{e(currency)}</td><td>{money(value)}</td><td>{"—" if ads["total_by_currency"] is None else money(ads["total_by_currency"].get(currency))}</td></tr>' for currency, value in sorted((ads["covered_total_by_currency"] or {}).items()))
     links = "".join(f'<tr><td>{e(x["from"])}→{e(x["to"])}</td><td>{x["numerator"]}{"/" + str(x["denominator"]) if x["denominator"] is not None else ""}</td><td>{e(x.get("reason"))}</td></tr>' for x in summary["data_links"])
     stages = "".join(f'<tr><td><a href="/c/{e(company)}/board?node={e(node)}">{e(node)}</a></td><td>{count}</td></tr>' for node, count in summary["flow_stages"].items())
     deal_stages = "".join(f'<tr><td>{e(stage)}</td><td>{count}</td></tr>' for stage, count in summary["deal_stages"].items())

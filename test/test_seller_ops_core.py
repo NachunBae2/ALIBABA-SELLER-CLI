@@ -45,7 +45,9 @@ class CoreContracts(unittest.TestCase):
         b = SellerOps("company-b")
         a.company_init()
         b.company_init()
-        synthetic = Path(self.home.name) / "approved.pdf"
+        docs = Path(self.home.name) / "company-a" / "docs"
+        docs.mkdir(parents=True, exist_ok=True)
+        synthetic = docs / "approved.pdf"
         synthetic.write_bytes(b"synthetic")
         document = a.doc_add(str(synthetic), "proposal", "proposal", approved=True)
         case = self.case(a)

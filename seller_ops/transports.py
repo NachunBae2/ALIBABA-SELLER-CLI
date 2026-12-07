@@ -1,13 +1,30 @@
 """Safe delivery transports with preview and explicit live-mode gates."""
 
 import hashlib
+import hmac
 import json
 import os
+import time
 
 
-def preview(kind, payload):
+def _key(store):
+    path = store.directory / ".token_key"
+    if not path.exists():
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(os.urandom(32))
+        except FileExistsError:
+            pass
+    os.chmod(path, 0o600)
+    return path.read_bytes()
+
+
+def preview(store, kind, payload):
     clean = json.dumps(payload, sort_keys=True, ensure_ascii=False)
-    token = hashlib.sha256((kind + clean).encode()).hexdigest()[:24]
+    expires = int(time.time()) + int(os.environ.get("SELLER_OPS_CONFIRM_TTL", "1800"))
+    signature = hmac.new(_key(store), f"{kind}:{expires}:{clean}".encode(), hashlib.sha256).hexdigest()
+    token = f"{expires}.{signature}"
     return {
         "status": "preview",
         "recipient_summary": payload.get("recipient_summary", "case recipient"),
@@ -17,10 +34,18 @@ def preview(kind, payload):
 
 def deliver(store, kind, payload, confirm_token=None, send=False):
     """Preview or deliver a payload without ever persisting a preview."""
-    view = preview(kind, payload)
+    view = preview(store, kind, payload)
     if not send:
         return view
-    if confirm_token != view["confirm_token"]:
+    try:
+        expires_text, supplied = str(confirm_token).split(".", 1)
+        expires = int(expires_text)
+    except (TypeError, ValueError):
+        expires = 0
+        supplied = ""
+    clean = json.dumps(payload, sort_keys=True, ensure_ascii=False)
+    expected = hmac.new(_key(store), f"{kind}:{expires}:{clean}".encode(), hashlib.sha256).hexdigest()
+    if expires < int(time.time()) or not hmac.compare_digest(supplied, expected):
         raise PermissionError("send requires matching confirm_token")
     transport = os.environ.get("SELLER_OPS_TRANSPORT", "mock")
     if transport == "mock":
