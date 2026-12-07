@@ -85,6 +85,8 @@ TASK_TOOLS = {
         "지정한 연속 7일의 광고 실적표를 조회합니다. 기간은 미국 태평양 날짜입니다.", ("account", "start", "end")),
     "seller_weekly_report": (
         "지정한 연속 7일의 광고·상점·문의 리포트 원천표와 조회 상태를 반환합니다.", ("account", "start", "end")),
+    "seller_campaigns": (
+        "지정 기간의 읽기 전용 캠페인 설정과 일별 성과를 반환합니다.", ("account", "start", "end")),
 }
 TOOLS.extend({
     "name": name,
@@ -328,14 +330,23 @@ def weekly_report(node, cli, account, start, end):
         data = output["data"]
         rows = data.get(table) if isinstance(data, dict) else None
         reason = None
-        if not output["success"]:
+        if output["rc"] == 3:
+            reason = "incomplete"
+        elif not output["success"]:
             reason = output.get("reason", "read_failed")
         elif not isinstance(rows, list):
             reason = "missing_table"
         elif "아직 집계 전" in output["stderr"]:
             reason = "period_clipped"
+        notices = [line.strip() for line in output.get("stderr", "").splitlines() if "안내:" in line]
         sections[table] = {"source": command, "success": reason is None, "rc": output["rc"],
                            "rows": rows if reason is None else None}
+        if notices:
+            sections[table]["notices"] = notices
+        if command == "ads report" and isinstance(data, dict):
+            campaign_rows = data.get("campaign_day")
+            sections[table]["account_spend_basis"] = "campaign_day sum (account tables overlap by source_table)"
+            sections[table]["campaign_day"] = campaign_rows if isinstance(campaign_rows, list) else None
         if reason:
             sections[table]["reason"] = reason
     success = all(section["success"] for section in sections.values())
@@ -356,8 +367,24 @@ def task_tool(name, args):
     if name == "seller_onboarding_status":
         return read({"command": "certifications list", "account": account})
     start, end = args["start"], args["end"]
+    if name == "seller_campaigns":
+        try:
+            valid_range = bool(DATE.fullmatch(start) and DATE.fullmatch(end) and
+                               date.fromisoformat(start) <= date.fromisoformat(end))
+        except ValueError:
+            valid_range = False
+        if not valid_range:
+            return result({"success": False, "reason": "valid_date_range_required"}, True)
+        if any(command not in read_commands() for command in ("ads campaigns", "ads report")):
+            return result({"success": False, "reason": "not_a_read_command"}, True)
+        node, cli = cli_argv()
+        if not cli or not os.path.isfile(cli):
+            return result({"success": False, "reason": "cli_missing", "detail": "alibaba-accio attach"}, True)
+        return start_job(uuid.uuid4().hex[:12], name, campaign_report, node, cli, account, start, end)[1]
     try:
-        is_week = DATE.fullmatch(start) and DATE.fullmatch(end) and (date.fromisoformat(end) - date.fromisoformat(start)).days == 6
+        start_date = date.fromisoformat(start)
+        is_week = (DATE.fullmatch(start) and DATE.fullmatch(end) and
+                   (date.fromisoformat(end) - start_date).days == 6 and start_date.weekday() == 6)
     except ValueError:
         is_week = False
     if not is_week:
@@ -370,6 +397,28 @@ def task_tool(name, args):
     if not cli or not os.path.isfile(cli):
         return result({"success": False, "reason": "cli_missing", "detail": "alibaba-accio attach"}, True)
     return start_job(uuid.uuid4().hex[:12], name, weekly_report, node, cli, account, start, end)[1]
+
+
+def campaign_report(node, cli, account, start, end):
+    """Combine only allowlisted read commands; never invoke an ads writer."""
+    outputs = {}
+    for command in ("ads campaigns", "ads report"):
+        argv = read_argv(node, cli, command, account) + ["--json", "--start", start, "--end", end]
+        outputs[command] = execute_cli(argv)
+    campaigns = outputs["ads campaigns"].get("data", {}).get("campaigns")
+    days = outputs["ads report"].get("data", {}).get("campaign_day")
+    success = all(out.get("success") for out in outputs.values()) and isinstance(campaigns, list) and isinstance(days, list)
+    performance = {}
+    for row in days or []:
+        performance.setdefault(str(row.get("campaign_id") or ""), []).append(row)
+    joined = [{**campaign, "campaign_day": performance.get(str(campaign.get("campaign_id") or ""), [])}
+              for campaign in campaigns or []]
+    known = {str(c.get("campaign_id") or "") for c in campaigns or []}
+    joined.extend({"campaign_id": cid, "campaign_title": "", "campaign_title_reason": "campaign_not_found",
+                   "campaign_day": rows} for cid, rows in performance.items() if cid not in known)
+    return {"success": success, "rc": 0 if success else 1, "data": {
+        "requested_period": {"start": start, "end": end}, "campaigns": joined,
+        "join_key": "campaign_id", "sources": ["ads campaigns", "ads report"]}}
 
 
 class InvalidParams(ValueError):

@@ -52,7 +52,9 @@ def write_dump(pages, start="2026-07-01", end="2026-07-31"):
 
 CAMPAIGNS = {"url": "https://www2.alibaba.com/api/campaign/type/allList", "json": {"data": {"51": [
     {"id": 9001, "title": "fixture campaign", "subType": "ggs_ai_whole_site",
-     "properties": {"maxPrice": 19.84, "bidType": 4, "optimizeTarget": "whole_site_fb", "budget": 600}}]}}}
+     "onlineStatus": 1, "settleStatus": "fixture-settled", "weekBudgetStatus": "fixture-week",
+     "properties": {"maxPrice": 19.84, "bidType": 4, "optimizeTarget": "whole_site_fb", "budget": 600}},
+    {"id": 9002, "title": "unknown status fixture", "onlineStatus": 77, "properties": {}}]}}}
 
 
 def run(command, dirs, **kw):
@@ -114,7 +116,38 @@ class AdsProducts(unittest.TestCase):
         self.assertEqual({r["product_id"]: r["clicks"] for r in rows}, {"100": 10, "200": 30})
 
 
+class AdsCurrencyAndCampaignIdentity(unittest.TestCase):
+    def test_currency_is_preserved_and_usd_derivatives_are_currency_safe(self):
+        table = "component_ggs_whole_site_offline_campaign"
+        rows = [campaign_row("9001", "2026-07-01", "US$ 1,234.56", 2, 1),
+                campaign_row("9002", "2026-07-02", "CN¥ 88.00", 2, 1),
+                campaign_row("9003", "2026-07-03", "KRW 12,000", 0, 0),
+                campaign_row("9004", "2026-07-04", 0, 0, 0),
+                {**campaign_row("9005", "2026-07-05", 1, 1, 0), "cost": m(None)}]
+        d = write_dump({"ads-report": [range_record(table, rows)], "ads-campaigns": [CAMPAIGNS]})
+        got = {r["campaign_id"]: r for r in run("ads-daily", [d], level="campaign")["ad_daily"]}
+        self.assertEqual((got["9001"]["spend"], got["9001"]["spend_currency"], got["9001"]["spend_usd"]),
+                         (1234.56, "USD", 1234.56))
+        self.assertEqual((got["9002"]["spend"], got["9002"]["spend_currency"], got["9002"]["spend_usd"]),
+                         (88.0, "CNY", None))
+        self.assertEqual(got["9002"]["cost_reason"], "non_usd_currency")
+        self.assertEqual((got["9003"]["spend"], got["9003"]["spend_currency"]), (12000.0, "KRW"))
+        self.assertEqual((got["9004"]["spend"], got["9004"]["spend_currency"]), (0.0, "USD"))
+        self.assertIsNone(got["9005"]["spend"])
+        self.assertIn("cost/costStr", got["9005"]["cost_reason"])
 
+    def test_campaign_name_status_and_raw_status_fields_are_exposed(self):
+        d = write_dump({"ads-report": [range_record("component_ggs_whole_site_offline_campaign", [
+            campaign_row("9001", "2026-07-01", 1, 1, 0), campaign_row("9999", "2026-07-01", 1, 1, 0)])],
+            "ads-campaigns": [CAMPAIGNS]})
+        daily = {r["campaign_id"]: r for r in run("ads-report", [d])["campaign_day"]}
+        self.assertEqual(daily["9001"]["campaign_title"], "fixture campaign")
+        self.assertEqual(daily["9999"]["campaign_title_reason"], "campaign_not_found")
+        campaigns = {r["campaign_id"]: r for r in run("ads-campaigns", [d])["campaigns"]}
+        self.assertEqual(campaigns["9001"]["online_status_label"], "켜짐")
+        self.assertEqual(campaigns["9001"]["settle_status"], "fixture-settled")
+        self.assertEqual(campaigns["9001"]["week_budget_status"], "fixture-week")
+        self.assertEqual(campaigns["9002"]["online_status_label"], "unknown")
 
 
 class Inquiries(unittest.TestCase):

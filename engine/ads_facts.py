@@ -7,18 +7,35 @@ import re
 from decimal import Decimal
 
 
-def number(value):
+MONEY_MARKERS = (("US$", "USD"), ("USD", "USD"), ("$", "USD"),
+                 ("CN¥", "CNY"), ("CNY", "CNY"), ("RMB", "CNY"),
+                 ("KRW", "KRW"), ("₩", "KRW"))
+
+
+def money(value):
+    """Parse an amount without conversion, preserving its explicit currency."""
     if isinstance(value, dict):
         value = value.get("main")
     if value is None or isinstance(value, bool):
-        return None
+        return None, ""
     text = str(value).strip().replace(",", "")
-    text = re.sub(r"^(?:US\$|USD\s*|\$)", "", text).strip()
+    currency = "USD" if isinstance(value, (int, float, Decimal)) else ""
+    upper = text.upper()
+    for marker, code in MONEY_MARKERS:
+        if upper.startswith(marker.upper()):
+            text, currency = text[len(marker):].strip(), code
+            break
+    if not currency and re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)", text):
+        currency = "USD"  # historical contract for bare ads API numbers
     try:
         result = float(text)
-        return result if math.isfinite(result) else None
+        return (result, currency) if math.isfinite(result) else (None, currency)
     except (ValueError, TypeError):
-        return None
+        return None, currency
+
+
+def number(value):
+    return money(value)[0]
 
 
 def day(value):
@@ -46,13 +63,18 @@ def ratio(value, numerator, denominator, n, d, scale=1, digits=2):
 def metrics(rows):
     sums = {k: total(rows, k) for k in ("spend", "impressions", "clicks", "inquiries", "conversions", "l1plus_clicks", "l3plus_inquiries", "l1plus_inquiries", "tm_chats", "orders")}
     missing = [raw for col, raw in (("conversions", "cvr3"), ("clicks", "clickCnt"), ("impressions", "impsCnt"), ("l1plus_clicks", "fiGrowthClickCnt"), ("spend", "cost/costStr")) if sums[col] is None]
+    currencies = {r.get("spend_currency") for r in rows if r.get("spend") is not None}
+    currency = next(iter(currencies)) if len(currencies) == 1 else ""
+    usd_spend = sums["spend"] if currency == "USD" else None
+    usd_reason = "" if currency == "USD" else "non_usd_currency" if currency else "mixed_or_unknown_currency"
     return {**ratio("l1plus_click_pct", "l1plus_clicks", "l1plus_click_denominator", sums["l1plus_clicks"], sums["clicks"], 100),
             **ratio("ctr_pct", "ctr_clicks", "ctr_impressions", sums["clicks"], sums["impressions"], 100),
-            **ratio("cpc_usd", "cpc_cost_sum", "cpc_clicks", sums["spend"], sums["clicks"]),
+            **ratio("cpc_usd", "cpc_cost_sum", "cpc_clicks", usd_spend, sums["clicks"]),
             **ratio("conversion_rate", "conversion_numerator", "conversion_clicks", sums["conversions"], sums["clicks"], digits=4),
-            **ratio("cost_per_inquiry_usd", "cost_sum", "cost_inquiries", sums["spend"], sums["inquiries"]),
+            **ratio("cost_per_inquiry_usd", "cost_sum", "cost_inquiries", usd_spend, sums["inquiries"]),
             **ratio("l3plus_share_pct", "l3plus_numerator", "l3plus_conversions", sums["l3plus_inquiries"], sums["conversions"], 100),
             **{k: v for k, v in sums.items() if k not in ("l1plus_clicks",)},
+            "spend_currency": currency, "usd_reason": usd_reason,
             "l1plus_source": "fiGrowthClickCnt ÷ clickCnt" if sums["l1plus_clicks"] is not None else "표에 L1+ 클릭 수(fiGrowthClickCnt) 값 없음",
             "missing_metrics_reason": "raw 필드 누락: " + ", ".join(missing) if missing else ""}
 
@@ -79,7 +101,8 @@ def daily(dump, level, deduplicate_products=True):
                 continue
             if deduplicate_products and level == "product" and "whole_site" not in table and (str(raw.get("productId") or ""), date) in whole_days:
                 continue
-            cost_key = next((k for k in ("cost", "costStr") if number(raw.get(k)) is not None), "")
+            cost_key = next((k for k in ("cost", "costStr") if money(raw.get(k))[0] is not None), "")
+            spend, spend_currency = money(raw.get(cost_key)) if cost_key else (None, "")
             inquiry_key = "mcCnt" if "mcCnt" in raw else ""
             conversion_key = "cvr3" if "cvr3" in raw else "businessLeadsCnt"
             tm_key = "atmSessionCnt" if "atmSessionCnt" in raw else "atmSessioncCnt"
@@ -88,7 +111,7 @@ def daily(dump, level, deduplicate_products=True):
                     "source_filters": raw.get("_query_filters", ""),
                     "campaign_id": str(raw.get("campaignId") or ""),
                     "product_id": str(raw.get("productId") or ""), "keyword": raw.get("keyword", ""),
-                    "spend": number(raw.get(cost_key)), "cost_field": cost_key,
+                    "spend": spend, "spend_currency": spend_currency, "cost_field": cost_key,
                     "impressions": number(raw.get("impsCnt")), "clicks": number(raw.get("clickCnt")),
                     "inquiries": number(raw.get(inquiry_key)), "inquiries_field": inquiry_key,
                     "conversions": number(raw.get(conversion_key)), "conversions_field": conversion_key,
@@ -98,7 +121,8 @@ def daily(dump, level, deduplicate_products=True):
                     "tm_chats": number(raw.get(tm_key)), "orders": number(raw.get("orderCnt")),
                     "online_status": None, "daily_budget": None, "bid": None, "changes": None,
                     "operations_reason": "해당 일자 운영 상태 raw 없음; 현재 설정을 과거에 적용하지 않음",
-                    "cost_reason": "" if cost_key else "일별 raw에 cost/costStr 없음",
+                    "cost_reason": ("non_usd_currency" if cost_key and spend_currency != "USD" else
+                                    "" if cost_key else "일별 raw에 cost/costStr 없음"),
                     "raw": raw}
             # Only an explicit dated operational snapshot may populate the same date.
             operation = dump.operation_days.get((fact["campaign_id"], date)) if fact["campaign_id"] else None

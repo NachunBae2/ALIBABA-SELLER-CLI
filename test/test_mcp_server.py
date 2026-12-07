@@ -29,7 +29,8 @@ class McpCoverage(unittest.TestCase):
         names = {tool['name'] for tool in tools}
         self.assertEqual(names, {'seller_central_read', 'seller_cli',
                                 'seller_ads_locked', 'seller_central_result', 'seller_onboarding_status',
-                                'seller_onboarding_guidance', 'seller_weekly_ads', 'seller_weekly_report'})
+                                'seller_onboarding_guidance', 'seller_weekly_ads', 'seller_weekly_report',
+                                'seller_campaigns'})
         self.assertEqual(len(tools), len(names))
         for entry in tools:
             if entry['name'] in MCP.TASK_TOOLS:
@@ -144,7 +145,9 @@ class SellerTasks(unittest.TestCase):
                 self.assertTrue(answer['isError'])
                 self.assertEqual(contents['data']['requested_period'], {'start': self.week['start'], 'end': self.week['end']})
                 self.assertEqual(contents['data']['sections'], {
-                    'account_day': {'source': 'ads report', 'success': True, 'rc': 0, 'rows': ads},
+                    'account_day': {'source': 'ads report', 'success': True, 'rc': 0, 'rows': ads,
+                                    'account_spend_basis': 'campaign_day sum (account tables overlap by source_table)',
+                                    'campaign_day': []},
                     'store_summary': {'source': 'store summary', 'success': False, 'rc': 5,
                                       'rows': None, 'reason': 'read_failed'},
                     'inquiry_stats': {'source': 'inquiries stats', 'success': True, 'rc': 0, 'rows': []},
@@ -171,6 +174,38 @@ class SellerTasks(unittest.TestCase):
         self.assertFalse(out['success'])
         self.assertEqual(out['data']['sections']['account_day']['reason'], 'period_clipped')
         self.assertEqual(out['data']['sections']['store_summary']['reason'], 'missing_table')
+
+    def test_report_preserves_zero_notices_and_marks_rc3_incomplete(self):
+        responses = [
+            {'success': True, 'rc': 0, 'data': {'account_day': [], 'campaign_day': []},
+             'stderr': '안내: 이 기간 광고 일별표 0행 — 광고 기록 없음'},
+            {'success': False, 'rc': 3, 'data': {'store_summary': []}, 'stderr': ''},
+            {'success': True, 'rc': 0, 'data': {'inquiry_stats': []},
+             'stderr': '안내: 광고비·클릭 0'},
+        ]
+        with patch.object(MCP, 'execute_cli', side_effect=responses):
+            out = MCP.weekly_report('node', 'fixture.mjs', **self.week)
+        self.assertEqual(out['data']['sections']['account_day']['notices'],
+                         ['안내: 이 기간 광고 일별표 0행 — 광고 기록 없음'])
+        self.assertEqual(out['data']['sections']['inquiry_stats']['notices'], ['안내: 광고비·클릭 0'])
+        self.assertEqual(out['data']['sections']['store_summary']['reason'], 'incomplete')
+
+    def test_week_must_start_on_pacific_sunday(self):
+        with patch.object(MCP, 'cli_argv') as cli:
+            answer = tool('seller_weekly_report', account='fixture', start='2026-01-05', end='2026-01-11')
+            self.assertEqual(body(answer)['reason'], 'seven_day_range_required')
+            cli.assert_not_called()
+
+    def test_campaign_task_joins_allowlisted_reads_by_campaign_id(self):
+        responses = [
+            {'success': True, 'rc': 0, 'data': {'campaigns': [{'campaign_id': 'c1', 'title': 'fixture'}]}, 'stderr': ''},
+            {'success': True, 'rc': 0, 'data': {'campaign_day': [{'campaign_id': 'c1', 'clicks': 2}]}, 'stderr': ''},
+        ]
+        with patch.object(MCP, 'execute_cli', side_effect=responses):
+            out = MCP.campaign_report('node', 'fixture.mjs', 'fixture', '2026-01-01', '2026-01-31')
+        self.assertTrue(out['success'])
+        self.assertEqual(out['data']['campaigns'][0]['campaign_day'][0]['clicks'], 2)
+        self.assertEqual(out['data']['sources'], ['ads campaigns', 'ads report'])
 
 
 class JobFailures(unittest.TestCase):

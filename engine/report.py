@@ -27,6 +27,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import inquiry_attribution as ia  # noqa: E402
 import ads_facts as ar
+from ads_constants import CAMPAIGN_STATUS_LABEL
 from ad_capture_status import response_error
 from store_metrics import report_store
 
@@ -275,6 +276,9 @@ class Dump:
                         out[str(c["id"])] = {
                             "campaign_id": str(c["id"]), "campaign_type": ctype, "title": c.get("title"),
                             "sub_type": c.get("subType"), "online_status": c.get("onlineStatus"),
+                            "online_status_label": CAMPAIGN_STATUS_LABEL.get(c.get("onlineStatus"), "unknown"),
+                            "settle_status": c.get("settleStatus"),
+                            "week_budget_status": c.get("weekBudgetStatus"),
                             "bid_type": p.get("bidType"), "optimize_target": target,
                             "bid_usd": p.get("maxPrice") if p.get("maxPrice") is not None else c.get("bidRate"),
                             "bid_field": "properties.maxPrice" if p.get("maxPrice") is not None else "bidRate",
@@ -602,7 +606,8 @@ def buyer_quality(dump):
                 out.append({"query_start": dump.start, "query_end": dump.end, "level": level,
                     "scope": scope, "key": key.get("campaign_id") or key.get("month") or "",
                     "campaign_kind": key["campaign_kind"], **m,
-                    "spend_usd": m["spend"], "inquiries_cvr3": m["conversions"],
+                    "spend_usd": m["spend"] if m["spend_currency"] == "USD" else None,
+                    "spend_usd_reason": m["usd_reason"], "inquiries_cvr3": m["conversions"],
                     "table": key.get("source_table", ""), "daily_rows": len(rows)})
     return out
 
@@ -620,7 +625,8 @@ def product_performance(dump):
         cv = conv_by[pid]
         out.append({"query_start": dump.start, "query_end": dump.end, **key,
             "product_title": dump.titles.get(pid, ""), **m,
-            "spend_actual_usd": m["spend"],
+            "spend_actual_usd": m["spend"] if m["spend_currency"] == "USD" else None,
+            "spend_actual_usd_reason": m["usd_reason"],
             "spend_actual_source": "일별 상품 raw cost/costStr 합" if m["spend"] is not None else "일별 상품 raw에 cost/costStr 누락",
             "ad_inquiries_mcCnt": m["inquiries"], "ad_tm_chats_atmSessionCnt": m["tm_chats"],
             "inquiries_cvr3": m["conversions"],
@@ -701,7 +707,13 @@ def cmd_inquiry_by_product(dump, a):
 def daily_output(dump, level):
     result = []
     for row in ar.daily(dump, level):
+        if level == "campaign":
+            campaign = dump.campaigns.get(row["campaign_id"])
+            row["campaign_title"] = campaign.get("title") if campaign else ""
+            row["campaign_title_reason"] = "" if campaign else "campaign_not_found"
         calculated = ar.metrics([row])
+        calculated["spend_usd"] = calculated["spend"] if calculated["spend_currency"] == "USD" else None
+        calculated["spend_usd_reason"] = calculated["usd_reason"]
         result.append({**{k: v for k, v in row.items() if k not in calculated}, **calculated})
     return q_rows(dump, result)
 

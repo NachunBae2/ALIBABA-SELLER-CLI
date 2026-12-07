@@ -145,6 +145,15 @@ test("--weeks N covers the last N complete PST weeks (Sunday..Saturday)", async 
   assert.equal(latestCompleteWeek(sat).end.toISOString().slice(0, 10), "2026-11-07");
 });
 
+test("complete Pacific week honors daylight saving time near UTC midnight", async () => {
+  const { latestCompleteWeek } = await import("../lib/dates.mjs");
+  // 07:30 UTC is Sunday in PDT (UTC-7), but Saturday under a fixed UTC-8 offset.
+  const dstBoundary = new Date("2026-07-12T07:30:00Z");
+  const w = latestCompleteWeek(dstBoundary);
+  assert.deepEqual([w.start.toISOString().slice(0, 10), w.end.toISOString().slice(0, 10)],
+                   ["2026-07-05", "2026-07-11"]);
+});
+
 test("analytics products dumps with week granularity and passes it to the report", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "asc-cfg-"));
   const cfg = path.join(dir, "accounts.json");

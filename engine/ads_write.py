@@ -75,7 +75,8 @@ CAPTURED_TYPES = {
     47: ('campaign.rename', 'campaign.countries', 'product.add'),
 }
 TYPE_LABEL = {2: '수동', 47: '제품 프로모션', 51: '가게 프로모션'}
-STATUS_LABEL = {1: '온라인(1)', 0: '꺼짐(0)', 9: '출시 종료(9)'}
+from ads_constants import CAMPAIGN_STATUS_LABEL
+STATUS_LABEL = {code: f'{label}({code})' for code, label in CAMPAIGN_STATUS_LABEL.items()}
 DEFAULT_HOURS = list(range(24))       # 생성 화면 기본값: 하루 24시간
 # 생성 화면 고정값(카메라 캡처 w9.out): 언어·지역·스마트 제목/사진 칸은 화면 그대로 보낸다.
 CREATE_SITES = ('ES,FR,PT,DE,IT,JA,RU,AR,KO,TH,VI,TR,NL,HE,ID,HI,EN')
