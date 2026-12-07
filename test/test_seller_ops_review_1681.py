@@ -8,7 +8,7 @@ class Review1681(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
         os.environ['SELLER_OPS_HOME']=self.tmp.name
-        self.s=SellerOps('co'); self.s.company_init()
+        self.s=SellerOps('co'); self.addCleanup(self.s.close); self.s.company_init()
     def test_sales_watch_rejects_commands_outside_and_symlink(self):
         outside=Path(self.tmp.name)/'outside.json'; outside.write_text('[]')
         inbox=Path(self.tmp.name)/'co'/'inbox'; inbox.mkdir()

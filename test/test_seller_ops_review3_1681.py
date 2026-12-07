@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -39,7 +40,7 @@ class Seller55Review3Stdio(unittest.TestCase):
         fake = Path(self.home.name) / "fail-if-called.json"
         fake.write_text(json.dumps({"mock": [{"status": 500}]}))
         self.proc = subprocess.Popen(
-            ["python3", str(ROOT / "accio/gateway-server/mcp_server.py")],
+            [sys.executable, str(ROOT / "accio/gateway-server/mcp_server.py")],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
@@ -130,6 +131,7 @@ class Seller55Review3Dashboard(unittest.TestCase):
             os.environ["SELLER_OPS_HOME"] = home
             try:
                 service = SellerOps("fixture")
+                self.addCleanup(service.close)
                 service.company_init()
                 imports = Path(home) / "fixture" / "imports"
                 imports.mkdir()

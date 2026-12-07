@@ -44,6 +44,19 @@ class SellerOps:
         self.company_id = company_id
         self.mcp_mode = mcp_mode
 
+    def close(self):
+        """Release the per-company database connection."""
+        store = getattr(self, "s", None)
+        if store is not None:
+            self.s = None
+            store.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.close()
+
     def _get(self, k, i):
         x = self.s.get(k, i)
         if not x:
@@ -1438,10 +1451,11 @@ def call(name, args, audit=None):
                 "retryable": bool(getattr(e, "retryable", False)),
             },
         }
+    audit_target = None
     if audit and company:
         try:
-            target = service if "service" in locals() else SellerOps(company, create=False)
-            target.s.log_tool_call(
+            audit_target = service if "service" in locals() else SellerOps(company, create=False)
+            audit_target.s.log_tool_call(
                 now(),
                 audit["tool_name"],
                 audit["area"],
@@ -1451,4 +1465,8 @@ def call(name, args, audit=None):
             )
         except Exception:
             pass
+    if audit_target is not None and audit_target is not locals().get("service"):
+        audit_target.close()
+    if "service" in locals():
+        service.close()
     return output

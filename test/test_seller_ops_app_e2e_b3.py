@@ -2,6 +2,8 @@
 import json
 import os
 import subprocess
+import sys
+from urllib.error import HTTPError
 from pathlib import Path
 from urllib.request import urlopen
 
@@ -15,7 +17,7 @@ class BundleThreeEntryE2E(Acceptance):
 
     def _start_app(self):
         env = {**os.environ, "SELLER_OPS_HOME": self.home.name, "SELLER_OPS_TODAY": "2026-01-10"}
-        app = subprocess.Popen([str(ROOT / "bin/alibaba-ops"), "app", "serve", "--port", "0"], stdout=subprocess.PIPE, text=True, env=env)
+        app = subprocess.Popen([sys.executable, str(ROOT / "bin/alibaba-ops"), "app", "serve", "--port", "0"], stdout=subprocess.PIPE, text=True, env=env)
         self.addCleanup(self._stop_app, app)
         address = app.stdout.readline().strip()
         self.assertRegex(address, r"^http://127\.0\.0\.1:\d+$")
@@ -245,14 +247,14 @@ class BundleThreeEntryE2E(Acceptance):
         self.assertEqual(dashboard["flow_stages"][position["current_node"]], same_node_count)
 
         env = {**os.environ, "SELLER_OPS_HOME": self.home.name, "SELLER_OPS_TODAY": "2026-01-10"}
-        command = [str(ROOT / "bin/alibaba-ops"), "--company", "seller-a", "report", "dashboard", "--start", "2026-01-01", "--end", "2026-01-07"]
+        command = [sys.executable, str(ROOT / "bin/alibaba-ops"), "--company", "seller-a", "report", "dashboard", "--start", "2026-01-01", "--end", "2026-01-07"]
         cli = json.loads(subprocess.run(command, check=True, capture_output=True, text=True, env=env).stdout)["result"]
         cli.pop("reported_at")
         dashboard.pop("reported_at")
         self.assertEqual(cli, dashboard)
 
         self.call("setup_company_init", company_id="seller-b")
-        app = subprocess.Popen([str(ROOT / "bin/alibaba-ops"), "app", "serve", "--port", "0"], stdout=subprocess.PIPE, text=True, env=env)
+        app = subprocess.Popen([sys.executable, str(ROOT / "bin/alibaba-ops"), "app", "serve", "--port", "0"], stdout=subprocess.PIPE, text=True, env=env)
         try:
             address = app.stdout.readline().strip()
             with urlopen(address + "/c/seller-a/report?start=2026-01-01&end=2026-01-07", timeout=5) as response:
@@ -277,8 +279,10 @@ class BundleThreeEntryE2E(Acceptance):
                 seller_b = json.loads(response.read().decode())
             self.assertEqual(seller_b["summary"]["inquiries"], 0)
             self.assertNotIn(waiting["case_id"], json.dumps(seller_b))
-            with self.assertRaisesRegex(Exception, "HTTP Error 404"):
+            with self.assertRaises(HTTPError) as missing:
                 urlopen(address + "/c/seller-b/case/" + waiting["case_id"], timeout=5)
+            self.assertEqual(missing.exception.code, 404)
+            missing.exception.close()
             with urlopen(address + "/c/seller-a/report?start=2025-01-01&end=2025-01-02", timeout=5) as response:
                 empty_html = response.read().decode()
             self.assertIn("—", empty_html)

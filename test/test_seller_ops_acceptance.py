@@ -16,7 +16,7 @@ class Acceptance(unittest.TestCase):
         self.home = tempfile.TemporaryDirectory()
         self.addCleanup(self.home.cleanup)
         self.proc = subprocess.Popen(
-            ["python3", str(ROOT / "accio/gateway-server/mcp_server.py")],
+            [os.sys.executable, str(ROOT / "accio/gateway-server/mcp_server.py")],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
@@ -55,7 +55,9 @@ class Acceptance(unittest.TestCase):
         return answer["result"]
 
     def db(self):
-        return sqlite3.connect(str(Path(self.home.name) / "seller-a" / "ops.db"))
+        database = sqlite3.connect(str(Path(self.home.name) / "seller-a" / "ops.db"))
+        self.addCleanup(database.close)
+        return database
 
     def configure_active_flow(self):
         company = "seller-a"

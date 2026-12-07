@@ -1,4 +1,4 @@
-import json, os, subprocess, tempfile, unittest
+import json, os, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -13,6 +13,7 @@ class SellerOpsIntegration(unittest.TestCase):
     def cli(self, company, command, data=None):
         p = subprocess.run(
             [
+                sys.executable,
                 str(ROOT / "bin/alibaba-ops"),
                 "--company",
                 company,
@@ -64,13 +65,13 @@ class SellerOpsIntegration(unittest.TestCase):
 
     def test_real_stdio_mcp(self):
         proc = subprocess.Popen(
-            ["python3", str(ROOT / "accio/gateway-server/mcp_server.py")],
+            [sys.executable, str(ROOT / "accio/gateway-server/mcp_server.py")],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
             env={**os.environ, "SELLER_OPS_HOME": self.tmp.name},
         )
-        self.addCleanup(proc.kill)
+        self.addCleanup(self.stop_process, proc)
 
         def rpc(i, method, params=None):
             proc.stdin.write(
@@ -100,6 +101,20 @@ class SellerOpsIntegration(unittest.TestCase):
         self.assertTrue(json.loads(out["content"][0]["text"])["ok"])
         proc.terminate()
         proc.wait()
+
+    @staticmethod
+    def stop_process(proc):
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+        if proc.stdin:
+            proc.stdin.close()
+        if proc.stdout:
+            proc.stdout.close()
 
 
 if __name__ == "__main__":

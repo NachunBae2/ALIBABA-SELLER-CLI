@@ -4,6 +4,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+import sys
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import urlopen
@@ -26,11 +27,11 @@ class BundleTwoEntryE2E(unittest.TestCase):
         self.fake_plan = self.fake_dir / "responses.json"
         self.fake_plan.write_text(json.dumps({"telegram": [{"status": 429, "retry_after": 0}, {"status": 200}], "slack": [{"status": 200}]}))
         self.env = {**os.environ, "SELLER_OPS_HOME": self.home.name, "SELLER_OPS_NOTIFY_LIVE": "0", "SELLER_OPS_NOTIFY_FAKE": str(self.fake_plan), "SELLER_OPS_NOTIFY_TEST_SLEEP_ZERO": "1", "FAKE_SLACK_A": "xoxb-FAKE-A-SECRET", "FAKE_TG_B": "tg-FAKE-B-SECRET"}
-        self.proc = subprocess.Popen(["python3", str(ROOT / "accio/gateway-server/mcp_server.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=self.env)
+        self.proc = subprocess.Popen([sys.executable, str(ROOT / "accio/gateway-server/mcp_server.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=self.env)
         self.addCleanup(self.stop_server)
         self.seq = 0
         self.rpc("initialize", {"protocolVersion": "2024-11-05"})
-        self.app = subprocess.Popen([str(ROOT / "bin/alibaba-ops"), "app", "serve", "--port", "0"], stdout=subprocess.PIPE, text=True, env=self.env)
+        self.app = subprocess.Popen([sys.executable, str(ROOT / "bin/alibaba-ops"), "app", "serve", "--port", "0"], stdout=subprocess.PIPE, text=True, env=self.env)
         self.addCleanup(self.stop_app)
         self.address = self.app.stdout.readline().strip()
         self.assertRegex(self.address, r"^http://127\.0\.0\.1:\d+$")
@@ -98,7 +99,7 @@ class BundleTwoEntryE2E(unittest.TestCase):
         inbox.mkdir(parents=True, exist_ok=True)
         source = inbox / "watch.json"
         source.write_text(json.dumps({"complete": True, "items": [self.event("watch-1", "Please send a catalogue", inquiry="watch-inquiry")]}))
-        command = [str(ROOT / "bin/alibaba-ops"), "--company", "seller-b", "sales", "watch", "--once", "true", "--source", str(source)]
+        command = [sys.executable, str(ROOT / "bin/alibaba-ops"), "--company", "seller-b", "sales", "watch", "--once", "true", "--source", str(source)]
         watched = json.loads(subprocess.run(command, check=True, capture_output=True, text=True, env=self.env).stdout)["result"]
         self.assertEqual(watched["processed"], 1)
         cases = self.call("sales_case_list", company_id="seller-b")["items"]

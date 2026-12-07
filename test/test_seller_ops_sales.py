@@ -14,6 +14,7 @@ class SalesDeliveryTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home:
             os.environ["SELLER_OPS_HOME"] = home
             service = SellerOps("fixture")
+            self.addCleanup(service.close)
             case = service.case_ingest(
                 inquiry_id="i",
                 cid="c",

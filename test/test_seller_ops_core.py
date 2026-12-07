@@ -2,6 +2,7 @@
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -26,6 +27,11 @@ class CoreContracts(unittest.TestCase):
         else:
             os.environ["SELLER_OPS_HOME"] = self.old_home
 
+    def service(self, company):
+        service = SellerOps(company)
+        self.addCleanup(service.close)
+        return service
+
     def case(self, service, suffix="1"):
         return service.case_ingest(
             inquiry_id="i" + suffix,
@@ -41,8 +47,8 @@ class CoreContracts(unittest.TestCase):
 
     def test_c1_company_boundaries_for_every_foreign_identifier(self):
         # C-1
-        a = SellerOps("company-a")
-        b = SellerOps("company-b")
+        a = self.service("company-a")
+        b = self.service("company-b")
         a.company_init()
         b.company_init()
         docs = Path(self.home.name) / "company-a" / "docs"
@@ -65,7 +71,7 @@ class CoreContracts(unittest.TestCase):
 
     def test_c2_order_and_quote_idempotency_and_conflict(self):
         # C-2
-        service = SellerOps("idem")
+        service = self.service("idem")
         case = self.case(service)
         self.priced(service)
         arguments = (case["id"], [{"sku": "S", "qty": 2}], {"status": "pending"}, "EXW", "2026-02-01", "same-order")
@@ -83,7 +89,7 @@ class CoreContracts(unittest.TestCase):
 
     def test_c3_reject_total_mismatch_and_mixed_currency(self):
         # C-3
-        service = SellerOps("money")
+        service = self.service("money")
         case = self.case(service)
         with self.assertRaises(OpsError) as mismatch:
             service.order_draft_create(case["id"], [{"sku": "S", "qty": 1, "unit_price": "8.00", "currency": "USD"}], {"status": "confirmed", "amount": "2.00", "currency": "USD"}, "EXW", "2026-02-01", "mismatch", total_amount={"amount": "9.00", "currency": "USD"})
@@ -99,7 +105,7 @@ class CoreContracts(unittest.TestCase):
 
     def test_c4_retryable_transport_and_permanent_failure_are_recorded(self):
         # C-4
-        service = SellerOps("retry")
+        service = self.service("retry")
         self._notify_flow(service, "retry-flow")
         attempts = []
         sleeps = []
@@ -119,7 +125,7 @@ class CoreContracts(unittest.TestCase):
         self.assertEqual(run["steps"][-1]["result"]["status"], "sent")
         self.assertEqual(sleeps, [1, 2])
 
-        permanent = SellerOps("permanent")
+        permanent = self.service("permanent")
         self._notify_flow(permanent, "permanent-flow")
 
         def broken(*args, **kwargs):
@@ -135,7 +141,7 @@ class CoreContracts(unittest.TestCase):
 
     def test_c5_flow_crud_validation_missing_step_and_cycle(self):
         # C-5
-        service = SellerOps("flow")
+        service = self.service("flow")
         flow = service.flow_create("crud")
         flow = service.flow_step_add(flow["id"], "condition", {})
         first = flow["steps"][0]["id"]
@@ -158,7 +164,7 @@ class CoreContracts(unittest.TestCase):
 
     def test_c6_injected_now_creates_overdue_follow_up_action(self):
         # C-6
-        service = SellerOps("follow-up")
+        service = self.service("follow-up")
         flow = service.flow_create("follow-up")
         flow = service.flow_step_add(flow["id"], "ask_missing", {"fields": ["phone"], "follow_up_after": 3600})
         service.flow_activate(flow["id"])
@@ -184,7 +190,7 @@ class CoreContracts(unittest.TestCase):
     def cli(self, company, domain, command, arguments):
         commands = command if isinstance(command, list) else [command]
         process = subprocess.run(
-            [str(ROOT / "bin/alibaba-ops"), "--company", company, domain, *commands, "--input", json.dumps(arguments)],
+            [sys.executable, str(ROOT / "bin/alibaba-ops"), "--company", company, domain, *commands, "--input", json.dumps(arguments)],
             text=True,
             capture_output=True,
             check=True,
@@ -200,11 +206,11 @@ class CoreContracts(unittest.TestCase):
         self.assertEqual(self.scrub(cli_ingest), self.scrub(mcp_ingest))
 
         for company in ("cli-deal", "mcp-deal"):
-            service = SellerOps(company)
+            service = self.service(company)
             self.case(service)
             self.priced(service)
-        cli_case = SellerOps("cli-deal").s.list("case")[0]["id"]
-        mcp_case = SellerOps("mcp-deal").s.list("case")[0]["id"]
+        cli_case = self.service("cli-deal").s.list("case")[0]["id"]
+        mcp_case = self.service("mcp-deal").s.list("case")[0]["id"]
         order_args = {"items": [{"sku": "S", "qty": 1}], "shipping_fee": {"status": "pending"}, "incoterm": "EXW", "valid_until": "2026-02-01", "idempotency_key": "order"}
         cli_order = self.cli("cli-deal", "deal", ["order", "create"], {"case_id": cli_case, **order_args})
         mcp_order = execute("deal_order_create", {"company_id": "mcp-deal", "case_id": mcp_case, **order_args})["result"]

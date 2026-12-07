@@ -39,6 +39,22 @@ class Store:
         if create and "status" not in columns:
             self.cx.execute("ALTER TABLE idempotency ADD COLUMN status TEXT DEFAULT 'complete'")
 
+    def close(self):
+        """Close the database connection (a sqlite transaction context does not)."""
+        connection = getattr(self, "cx", None)
+        if connection is not None:
+            self.cx = None
+            connection.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.close()
+
+    def __del__(self):
+        self.close()
+
     def log_tool_call(self, called_at, tool_name, area, access, success, error_code=None):
         """Record metadata about a public tool call without storing its arguments."""
         self.cx.execute(

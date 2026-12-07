@@ -17,6 +17,7 @@ class Seller55Review2(unittest.TestCase):
         self.addCleanup(self.home.cleanup)
         os.environ["SELLER_OPS_HOME"] = self.home.name
         self.service = SellerOps("fixture")
+        self.addCleanup(self.service.close)
         self.service.company_init()
 
     def _restore_home(self):

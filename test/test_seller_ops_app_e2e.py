@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -16,7 +17,7 @@ class AppEntryE2E(Acceptance):
     def setUp(self):
         super().setUp()
         self.app = subprocess.Popen(
-            [str(ROOT / "bin/alibaba-ops"), "app", "serve", "--port", "0"],
+            [sys.executable, str(ROOT / "bin/alibaba-ops"), "app", "serve", "--port", "0"],
             stdout=subprocess.PIPE,
             text=True,
             env={**os.environ, "SELLER_OPS_HOME": self.home.name},
