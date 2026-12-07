@@ -29,7 +29,8 @@ class McpCoverage(unittest.TestCase):
         names = {tool['name'] for tool in tools}
         self.assertEqual(names, {'seller_central_read', 'seller_cli',
                                 'seller_ads_locked', 'seller_central_result', 'seller_onboarding_status',
-                                'seller_onboarding_guidance', 'seller_weekly_ads', 'seller_weekly_report'})
+                                'seller_onboarding_guidance', 'seller_weekly_ads', 'seller_weekly_report',
+                                'seller_inquiry_list', 'seller_inquiry_messages', 'seller_inquiry_draft'})
         self.assertEqual(len(tools), len(names))
         for entry in tools:
             if entry['name'] in MCP.TASK_TOOLS:
@@ -54,6 +55,20 @@ class McpCoverage(unittest.TestCase):
                                       'account': 'fixture', 'confirm': False})
             self.assertTrue(answer['isError'])
             self.assertEqual(body(answer)['reason'], 'confirm_true_required')
+
+    def test_inquiry_write_bypass_spellings_are_detected_and_never_get_yes(self):
+        cases = [('template', ['send']), ('tag', ['remove', '--tag', 'Fixture']),
+                 ('flow', ['run', 'fixture-flow'])]
+        with patch.object(MCP, 'cli_argv', return_value=('node', str(PATH))), \
+             patch.object(MCP.os.path, 'isfile', return_value=True), \
+             patch.object(MCP, 'started', return_value=('job', MCP.result({'ok': True}))) as started:
+            for command, extra in cases:
+                answer = MCP.grouped_cli({'program': 'inquiry', 'command': command, 'args': extra,
+                                          'account': 'fixture', 'confirm': True})
+                self.assertFalse(answer['isError'])
+                argv = started.call_args.args[1]
+                self.assertNotIn('--yes', argv)
+                self.assertNotIn('--send', argv)
 
     def test_ads_group_is_locked_before_cli_lookup(self):
         answer = MCP.grouped_cli({'program': 'ads', 'command': 'campaign create',
@@ -238,7 +253,7 @@ class JobFailures(unittest.TestCase):
 
 class SkillsOverMcp(unittest.TestCase):
     def test_skill_discovery_get_and_read_over_stdio(self):
-        skill_names = ('seller-onboarding', 'seller-weekly-ads', 'seller-weekly-report')
+        skill_names = ('seller-onboarding', 'seller-weekly-ads', 'seller-weekly-report', 'seller-inquiry')
         uris = [f'skill://{name}/SKILL.md' for name in skill_names]
         requests = [
             ('initialize', {'protocolVersion': '2025-06-18'}),

@@ -39,6 +39,14 @@ export class CliError extends Error {
 const EMAIL = /[\w.+-]+@[\w-]+(\.[\w-]+)+/g;
 const PHONE = /\+?\d[\d\s().-]{6,}\d/g;
 export const mask = (t) => String(t || "").replace(EMAIL, "[email]").replace(PHONE, "[phone]");
+export const maskId = (id) => { const s = String(id || ""); return s.length < 5 ? "***" : `${s.slice(0, 2)}***${s.slice(-2)}`; };
+const hash = (value) => createHash("sha256").update(String(value)).digest("hex");
+const messageRows = (page) => Array.isArray(page) ? page : page?.rows || [];
+
+export function replyStatus(value) {
+  const meanings = { "0": "unanswered", "1": "answered" };
+  return { code: value, meaning: meanings[String(value)] || "unknown" };
+}
 
 // A message: type, direction, time, id; the text only on request, masked and cut to 300 characters.
 export function brief(m, withText = false) {
@@ -114,9 +122,9 @@ export function reader(client, { now = Date.now } = {}) {
       }
       return null;
     },
-    async messages(conv, count = 20) {
-      const d = await ot("/message/listRecentMessage.htm", { contactAliId: conv.contactAliId, pointTimeStamp: now(), forward: false, count });
-      return d.messageList || [];
+    async messages(conv, count = 20, cursor = null) {
+      const d = await ot("/message/listRecentMessage.htm", { contactAliId: conv.contactAliId, pointTimeStamp: cursor || now(), forward: false, count });
+      return { rows: d.messageList || [], cursor: d.pointTimeStamp ?? d.nextTimeStamp ?? null, more: !!(d.hasMore ?? d.more) };
     },
     async inquiries(page = 1, size = 20) {
       const d = (await mc("/message/ajax/feedback/subjectList.htm", { listType: "all", pagination: { nextPage: page, pageSize: size },
@@ -174,15 +182,18 @@ export async function resolveTarget(r, req) {
   if (req.inquiryId || req.tradeId) {
     inq = await r.findInquiry(req.inquiryId, req.tradeId, Number(req.maxPages) || 30);
     if (!inq) {
-      // Operators commonly paste cid from OneTalk's conversation response into
-      // --inquiry-id.  It is not an inquiry id, but can be resolved without a
-      // second user round-trip.  Keep the distinction explicit in the result.
+      if (req.strictInquiry) return { conv: null, inq: null };
       const conversation = await r.find(req.inquiryId, "cid");
       if (!conversation) return { conv: null, inq: null };
       return { conv: conversation, inq: await r.inquiryFor(conversation, Number(req.maxPages) || 30), idKind: "conversation_id" };
     }
   }
-  if (req.buyerAliId) return { conv: await r.find(req.buyerAliId), inq };
+  if (req.buyerAliId) {
+    const conv = await r.find(req.buyerAliId);
+    if (inq && conv && !SENDER_IDS.some((k) => String(inq.sender?.[k] ?? "") === String(conv.contactAccountId)))
+      throw new CliError("--buyer-ali-id 와 --inquiry-id가 서로 다른 구매자를 가리킨다", 64);
+    return { conv, inq };
+  }
   if (inq) return { conv: await r.find(SENDER_IDS.map((k) => inq.sender?.[k]), "contactAccountId"), inq, idKind: "inquiry_id" };
   throw new CliError("대화 지정: --inquiry-id N | --trade-id N | --buyer-ali-id N", 64);
 }
@@ -200,7 +211,7 @@ async function sendUpload(send, cookies, target, path) {
 
 // Send one message, then read the conversation back: the new message of that type above the old top.
 export async function sendAndConfirm(r, conv, req, { cookies, send = sender, sleep = (ms) => new Promise((ok) => setTimeout(ok, ms)), tries = 4 } = {}) {
-  const before = await r.messages(conv, 5);
+  const before = (await r.messages(conv, 5)).rows ?? await r.messages(conv, 5);
   const top0 = before[0]?.messageId;
   const target = targetOf(conv);
   let mtype, res, productId = req.productId;
@@ -233,7 +244,7 @@ export async function sendAndConfirm(r, conv, req, { cookies, send = sender, sle
   let found = null;
   for (let i = 0; i < tries && !found; i++) {
     await sleep(1500);
-    const after = await r.messages(conv, 5);
+    const after0 = await r.messages(conv, 5); const after = after0.rows ?? after0;
     const ids = after.map((m) => m.messageId);
     const fresh = top0 != null && ids.includes(top0) ? after.slice(0, ids.indexOf(top0)) : after;
     found = fresh.find((m) => m.messageType === mtype && m.messageSendType === "send") || null;
@@ -297,6 +308,20 @@ export async function resolveTemplate(r, name) {
 }
 
 export async function run(op, req, r, deps = {}) {
+  if (op === "inquiries") {
+    const size = Number(req.size) || 20, first = Number(req.page) || 1, all = !!req.all;
+    const rows = []; let totalCount = null, page = first;
+    do {
+      const got = await r.inquiries(page, size); totalCount = got.total;
+      rows.push(...got.items); page++;
+      if (!all || !got.items.length || (totalCount != null && rows.length >= Number(totalCount))) break;
+    } while (page <= (Number(req.maxPages) || 1000));
+    if (all && totalCount != null && rows.length < Number(totalCount)) throw new CliError(`문의 페이지 완결성 실패: ${rows.length}/${totalCount}`);
+    const filtered = rows.filter((x) => (!req.unanswered || String(x.replyStatus) === "0") && (!req.unread || !!x.hasUnread));
+    return { status: "ok", page: first, size, totalCount, nextPage: first + Math.ceil(rows.length / size), inquiries: filtered.map((x) => ({
+      inquiryId: String(x.id ?? x.feedbackId ?? ""), buyerAliId: maskId(SENDER_IDS.map((k) => x.sender?.[k]).find(Boolean)), country: x.sender?.countryCode ?? x.countryCode ?? null,
+      replyStatus: replyStatus(x.replyStatus), unread: !!x.hasUnread, targetIds: x.targetIds ?? (x.productId != null ? [x.productId] : []) })) };
+  }
   if (op === "templates") {
     const list = await r.templates();
     return { status: "ok", count: list.length, templates: list.map((t) => ({ id: String(t.id), name: t.templateName })) };
@@ -315,27 +340,36 @@ export async function run(op, req, r, deps = {}) {
     return { status: "ok", count: page.rows.length, hasMore: page.more, nextCursor: page.cursor,
       conversations: page.rows.map((c, i) => ({ ...convBrief(c), level: buyers[i].level, levelSource: buyers[i].levelSource })) };
   }
-  if (!["draft", "inspect", "buyer", "messages", "send", "mark-read", "mark-unread", "tag-add", "tag-remove"].includes(op)) throw new CliError("모르는 명령: " + op, 64);
+  if (!["draft", "inspect", "buyer", "messages", "preview", "send", "mark-read", "mark-unread", "tag-add", "tag-remove"].includes(op)) throw new CliError("모르는 명령: " + op, 64);
   if (op === "draft" && req.draftKind && !["reply", "summary"].includes(req.draftKind)) throw new CliError("--draft-kind reply|summary", 64);
   if (op.startsWith("mark-") && !req.inquiryId && !req.tradeId) throw new CliError("읽음 처리는 문의 지정이 필요하다: --inquiry-id N | --trade-id N", 64);
   const { conv, inq } = await resolveTarget(r, req);
   if ((req.inquiryId || req.tradeId) && !inq) return { status: "inquiry_not_found" };
   if (op.startsWith("mark-")) return markRead(r, inq, op === "mark-read" ? "read" : "unread");
   if (!conv) return { status: "conversation_not_found" };
+  const inquiry = inq || await r.inquiryFor(conv, Number(req.maxPages) || 30);
+  if (op === "preview") {
+    let body = req.text ?? req.productId ?? req.template ?? req.tag ?? "";
+    if (req.kind === "file") body = createHash("md5").update(await readFile(req.path)).digest("hex");
+    const buyer = (await r.buyerInfo([conv]))[0] || {};
+    const identity = { cid: String(conv.cid), buyerAliId: maskId(conv.contactAliId), inquiryId: String(inquiry?.id ?? inquiry?.feedbackId ?? ""),
+      country: buyer.countryCode ?? inquiry?.sender?.countryCode ?? null, level: buyer.level ?? null, kind: req.kind || op, body: String(body) };
+    const confirmToken = hash(JSON.stringify(identity));
+    return { status: "dry_run", ...identity, bodySha256: hash(body), confirmToken,
+      idempotencyKey: hash([req.account || "", identity.cid, identity.kind, hash(body)].join("\0")) };
+  }
   if (op === "draft") {
-    const inquiry = inq || await r.inquiryFor(conv, Number(req.maxPages) || 30);
-    const result = await r.draft(conv, inquiry, await r.messages(conv, 20), req.draftKind || "reply");
+    const result = await r.draft(conv, inquiry, messageRows(await r.messages(conv, 20)), req.draftKind || "reply");
     return result.draft == null ? result : { ...result, draft: mask(result.draft) };
   }
   if (op === "inspect") {
-    const inquiry = inq || await r.inquiryFor(conv, Number(req.maxPages) || 30);
     const panel = await r.products(inquiry);
-    const messages = (await r.messages(conv, Number(req.count) || 20))
+    const messages = messageRows(await r.messages(conv, Number(req.count) || 20))
       .slice().sort((a, b) => Number(a.sendTime) - Number(b.sendTime));
     const text = messages.filter((m) => m.messageType === TYPES.text && typeof m.content === "string")
       .map((m) => mask(m.content)).join("\n");
     return { status: "ok", transport: "api", asideCalls: 0, collectionTabOpens: 0,
-      found: { conversation: true, products: panel.products, productsReason: panel.reason,
+      found: { conversation: true, inquiryProducts: inquiry?.targetIds ?? (inquiry?.productId != null ? [inquiry.productId] : []), products: panel.products, productsReason: panel.reason,
         chat: { messageCount: messages.length, countScope: "returned_messages", elements: null,
           elementsReason: "DOM 요소 수는 HTTP API에 없음", latestMessageTime: messages.at(-1)?.sendTime ?? null } },
       tail: text ? text.slice(-700) : null, tailReason: text ? null : "조회 범위에 텍스트 메시지 없음" };
@@ -346,8 +380,13 @@ export async function run(op, req, r, deps = {}) {
   }
   if (op === "tag-add" || op === "tag-remove") return changeTag(r, conv, req.tag, op === "tag-add");
   if (op === "messages") {
-    const ms = await r.messages(conv, Number(req.count) || 20);
-    return { status: "ok", count: ms.length, conversation: convBrief(conv), messages: ms.map((m) => brief(m, !!req.withText)) };
+    const count = Number(req.count) || 20, all = []; let cursor = req.cursor || null, previous = null;
+    for (let i = 0; i < (Number(req.maxPages) || 1); i++) {
+      const pg = await r.messages(conv, count, cursor); all.push(...messageRows(pg));
+      if (Array.isArray(pg) || !pg.more || !pg.cursor || String(pg.cursor) === String(previous ?? cursor)) break;
+      previous = cursor; cursor = pg.cursor;
+    }
+    return { status: "ok", count: all.length, nextCursor: cursor, conversation: convBrief(conv), messages: all.map((m) => brief(m, !!req.withText)) };
   }
   if (req.kind === "template") {
     // a template goes out as the text message the web client sends after filling the box with it

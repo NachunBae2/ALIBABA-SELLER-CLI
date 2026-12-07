@@ -42,7 +42,7 @@ RUNS = os.path.join(HERE, "runs")
 SKILLS_EXTENSION = "io.modelcontextprotocol/skills"
 SKILL_URIS = {
     f"skill://{name}/SKILL.md": name
-    for name in ("seller-onboarding", "seller-weekly-ads", "seller-weekly-report")
+    for name in ("seller-onboarding", "seller-weekly-ads", "seller-weekly-report", "seller-inquiry")
 }
 ONBOARDING_URI = "skill://seller-onboarding/SKILL.md"
 WEEKLY_REPORT_SOURCES = (
@@ -71,7 +71,7 @@ TOOLS.insert(1, {"name": "seller_cli", "description": "모든 Seller CLI 명령�
  "inputSchema": {"type": "object", "properties": {
    "program": {"type": "string", "enum": ["data", "inquiry", "manage", "accio", "ads"]},
    "command": {"type": "string"}, "args": {"type": "array", "items": {"type": "string"}},
-   "account": {"type": "string"}, "confirm": {"type": "boolean"}},
+   "account": {"type": "string"}, "confirm": {"type": "boolean"}, "confirm_token": {"type": "string"}},
    "required": ["program", "command", "account"], "additionalProperties": False}})
 TOOLS.insert(2, {"name": "seller_ads_locked", "description": "광고 쓰기/캠페인 생성 명령. 오너 지시로 모두 잠겨 있으며 항상 exit 69 동등 오류를 반환.",
  "inputSchema": {"type": "object", "properties": {"command": {"type": "string"}, "args": {"type": "array", "items": {"type": "string"}}, "account": {"type": "string"}, "confirm": {"type": "boolean"}}, "required": ["command", "account", "confirm"], "additionalProperties": False}})
@@ -85,6 +85,9 @@ TASK_TOOLS = {
         "지정한 연속 7일의 광고 실적표를 조회합니다. 기간은 미국 태평양 날짜입니다.", ("account", "start", "end")),
     "seller_weekly_report": (
         "지정한 연속 7일의 광고·상점·문의 리포트 원천표와 조회 상태를 반환합니다.", ("account", "start", "end")),
+    "seller_inquiry_list": ("문의 목록을 읽습니다.", ("account",)),
+    "seller_inquiry_messages": ("문의 대화 이력을 읽습니다.", ("account", "inquiry_id")),
+    "seller_inquiry_draft": ("문의 답장 초안을 만들되 발송하지 않습니다.", ("account", "inquiry_id")),
 }
 TOOLS.extend({
     "name": name,
@@ -142,7 +145,9 @@ def grouped_cli(args):
         return result({"success": False, "reason": "bad_command_or_args"}, True)
     if program == "ads" and command != "backups":
         return result({"success": False, "rc": 69, "reason": "ads_write_locked", "command": command}, True)
-    is_write = (program == "manage" or program == "inquiry" and (command in INQUIRY_WRITES or command == "flow")
+    combined = " ".join([command, *extra]).strip()
+    inquiry_write = any(combined == x or combined.startswith(x + " ") for x in (*INQUIRY_WRITES, "flow", "flow run"))
+    is_write = (program == "manage" or program == "inquiry" and inquiry_write
                 or program == "data" and command == "auth refresh")
     if is_write and args.get("confirm") is not True:
         return result({"success": False, "rc": 64, "reason": "confirm_true_required"}, True)
@@ -154,7 +159,12 @@ def grouped_cli(args):
     if not os.path.isfile(executable):
         return result({"success": False, "reason": "cli_missing", "program": program}, True)
     argv = [node, executable, *command.split(), *extra, "--account", account]
-    if is_write:
+    if program == "inquiry" and is_write:
+        token = args.get("confirm_token")
+        if token and os.environ.get("ALIBABA_SELLER_ALLOW_SEND") == "owner-approved":
+            argv.extend(["--send", "--confirm-token", token])
+        # Otherwise the inquiry CLI's default dry-run is deliberately retained.
+    elif is_write:
         argv.append("--yes")
     return started(uuid.uuid4().hex[:12], argv, program + " " + command)[1]
 
@@ -355,6 +365,11 @@ def task_tool(name, args):
         return result({"success": False, "reason": "account_refused"}, True)
     if name == "seller_onboarding_status":
         return read({"command": "certifications list", "account": account})
+    if name.startswith("seller_inquiry_"):
+        command = {"seller_inquiry_list": "inquiries", "seller_inquiry_messages": "messages",
+                   "seller_inquiry_draft": "draft"}[name]
+        extra = [] if name == "seller_inquiry_list" else ["--inquiry-id", args["inquiry_id"]]
+        return grouped_cli({"program": "inquiry", "command": command, "args": extra, "account": account})
     start, end = args["start"], args["end"]
     try:
         is_week = DATE.fullmatch(start) and DATE.fullmatch(end) and (date.fromisoformat(end) - date.fromisoformat(start)).days == 6

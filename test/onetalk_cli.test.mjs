@@ -362,7 +362,9 @@ test("buyer and product search use the existing public API command wiring", () =
   const opt = { "buyer-ali-id": "4000000000001", product: "Fixture Tea", "dry-run": true };
   assert.deepEqual(apiRequest(COMMANDS["send-product"], opt), { buyerAliId: "4000000000001", kind: "product", product: "Fixture Tea" });
   const log = [];
-  const code = onetalkMain(COMMANDS["send-product"], opt, { account: { name: "fixture" }, log: (line) => log.push(line), spawn: () => assert.fail("dry-run must not spawn") });
+  const code = onetalkMain(COMMANDS["send-product"], opt, { account: { name: "fixture" }, log: (line) => log.push(line), spawn: (cmd, args) =>
+    args.some((a) => String(a).endsWith("cookie_store.py")) ? { status: 0, stdout: JSON.stringify(COOKIES) } :
+      { status: 0, stdout: JSON.stringify({ status: "dry_run", product: "Fixture Tea", confirmToken: "fixture-token" }) } });
   assert.equal(code, 0);
   assert.equal(JSON.parse(log[0]).product, "Fixture Tea");
 });
@@ -495,4 +497,19 @@ test('draft dispatch masks generated contacts and never enters send', async () =
   assert.deepEqual(calls, ['summary']);
   assert.equal(out.sent, false);
   await assert.rejects(run('draft', { buyerAliId: '4000000000001', draftKind: 'enhance' }, r), /draft-kind/);
+});
+
+test("inquiries all fails closed when pagination cannot reach totalCount", async () => {
+  const r = { inquiries: async () => ({ items: [{ id: "fixture-inquiry", replyStatus: 0 }], total: 3 }) };
+  await assert.rejects(run("inquiries", { all: true, maxPages: 2 }, r), /완결성 실패/);
+});
+
+test("messages cursor stops when the server repeats the cursor", async () => {
+  let calls = 0;
+  const conv = { cid: "fixture-cid", contactAliId: "4000000000001", contactAccountId: "5000000000001" };
+  const r = { find: async () => conv, inquiryFor: async () => null,
+    messages: async () => { calls++; return { rows: [], cursor: 123, more: true }; } };
+  const out = await run("messages", { buyerAliId: "4000000000001", maxPages: 20 }, r);
+  assert.equal(out.status, "ok");
+  assert.equal(calls, 2);
 });
