@@ -30,7 +30,7 @@ class McpCoverage(unittest.TestCase):
         self.assertTrue({'seller_central_read', 'seller_cli',
                          'seller_ads_locked', 'seller_central_result', 'seller_onboarding_status',
                          'seller_onboarding_guidance', 'seller_weekly_ads', 'seller_weekly_report'}.issubset(names))
-        self.assertIn('seller_ops_company_init', names)
+        self.assertIn('setup_company_init', names)
         self.assertEqual(len(tools), len(names))
         for entry in tools:
             if entry['name'] in MCP.TASK_TOOLS:

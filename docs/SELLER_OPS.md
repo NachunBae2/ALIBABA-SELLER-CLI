@@ -1,5 +1,22 @@
 # Seller Ops (W3a)
 
+## 영역 지도 (area map)
+
+`alibaba-ops --company ID <area> <command>` and MCP `<area>_<command>` share one registry. Existing binaries remain unchanged.
+
+| Area | New commands | Existing bin commands | Read/write |
+|---|---|---|---|
+| setup | `company init/get`, `docs add/list/get/remove` | `alibaba-manage` | read/write |
+| flow | `create/get/list`, `step add/update/move/remove`, `validate/activate/deactivate` | `alibaba-accio` | read/write |
+| sales | `ingest`, `case get/list/timeline`, `fields define/get`, `reply draft/send`, `doc-send`, `run event/get/list` | `alibaba-inquiry` | read/write |
+| deal | `order create/get/list`, `quote create/get/list`, `official status` | `alibaba-manage` | read/write; status read-only |
+| notify | `channel add/list/test`, `send`, `log` | — | mock read/write |
+| ads | `report`, `campaigns` | `alibaba-data ads`, `alibaba-ads` | read-only |
+| cert | `list` | `alibaba-manage` | read-only, unverified |
+| report | `summary` | `alibaba-data` | read-only |
+
+`setup status`, `setup check`, and `setup pricelist` are reserved for W3a-2.
+
 `bin/alibaba-ops`와 `seller_ops_*` MCP 도구는 모두 `seller_ops.service.call`을 호출한다. 데이터는
 `SELLER_OPS_HOME/<company_id>/ops.db`에 분리되며 실제 전송은 기본적으로 mock/preview이다.
 

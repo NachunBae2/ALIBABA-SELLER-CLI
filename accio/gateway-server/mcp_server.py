@@ -441,7 +441,8 @@ def dispatch(req):
         params = req.get("params") or {}
         args = params.get("arguments", {})
         name = params.get("name")
-        if seller_ops_execute and isinstance(name, str) and name.startswith("seller_ops_"):
+        seller_domains = ("setup_", "flow_", "sales_", "deal_", "notify_", "ads_", "cert_", "report_")
+        if seller_ops_execute and isinstance(name, str) and name.startswith(seller_domains):
             answer = seller_ops_execute(name, args or {})
             return result(answer, not answer.get("ok", False))
         if isinstance(name, str) and name in TASK_TOOLS:

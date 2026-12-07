@@ -1,22 +1,86 @@
 #!/usr/bin/env python3
-"""JSON CLI for seller_ops. Example: alibaba-ops --company acme docs add --file x.pdf --kind brochure --title Intro"""
-import argparse,json,sys
+"""Domain-oriented JSON CLI for seller operations."""
+
+import argparse
+import json
+import sys
 from pathlib import Path
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from seller_ops.domains import DOMAINS
 from seller_ops.service import call
 
-ALIASES={"docs_add":"doc_add","docs_list":"doc_list","docs_get":"doc_get","docs_remove":"doc_remove","docs_send":"doc_send","cases_ingest":"case_ingest","cases_get":"case_get","cases_list":"case_list"}
+
+def parser():
+    """Build CLI help and commands from the shared domain tables."""
+    root = argparse.ArgumentParser(prog="alibaba-ops")
+    root.add_argument("--company", required=True)
+    areas = root.add_subparsers(dest="domain", required=True, title="areas")
+    for domain, tools in DOMAINS.items():
+        area = areas.add_parser(domain, help=domain + " operations")
+        commands = area.add_subparsers(dest="command", required=True)
+        groups = {}
+        for spec in tools:
+            if domain == "sales" and spec["name"] == "doc_send":
+                command = commands.add_parser("doc-send", help=spec["description"])
+                command.set_defaults(spec=spec)
+                command.add_argument("--input", default="{}")
+                continue
+            parts = spec["name"].split("_", 1)
+            if len(parts) == 2 and any(
+                item["name"].startswith(parts[0] + "_") for item in tools
+            ):
+                parent = groups.get(parts[0])
+                if parent is None:
+                    group = commands.add_parser(parts[0])
+                    parent = group.add_subparsers(dest="subcommand", required=True)
+                    groups[parts[0]] = parent
+                command = parent.add_parser(parts[1], help=spec["description"])
+            else:
+                command = commands.add_parser(spec["name"], help=spec["description"])
+            command.set_defaults(spec=spec)
+            command.add_argument("--input", default="{}")
+    return root
+
+
 def main():
-    p=argparse.ArgumentParser(); p.add_argument("--company",required=True); p.add_argument("command"); p.add_argument("action",nargs="?"); p.add_argument("--input",default="{}"); p.add_argument("--file"); p.add_argument("--kind"); p.add_argument("--title")
-    ns,unknown=p.parse_known_args(); name=ns.command+("_"+ns.action if ns.action else ""); name=ALIASES.get(name,name)
-    try: args=json.loads(ns.input)
-    except ValueError as e: print(json.dumps({"ok":False,"error":{"code":"invalid_json","message":str(e),"retryable":False}})); return 2
-    for key in ("file","kind","title"):
-        if getattr(ns,key) is not None: args[key]=getattr(ns,key)
-    # Remaining --key values make simple shell use convenient; structured values use --input.
-    i=0
-    while i<len(unknown):
-        if unknown[i].startswith("--") and i+1<len(unknown): args[unknown[i][2:].replace("-","_")]=unknown[i+1]; i+=2
-        else: i+=1
-    args["company_id"]=ns.company; out=call(name,args); print(json.dumps(out,ensure_ascii=False)); return 0 if out["ok"] else 1
-if __name__=="__main__": raise SystemExit(main())
+    """Parse a domain command, execute it, and print one JSON result."""
+    cli = parser()
+    namespace, unknown = cli.parse_known_args()
+    try:
+        arguments = json.loads(namespace.input)
+    except ValueError as error:
+        print(
+            json.dumps(
+                {
+                    "ok": False,
+                    "error": {
+                        "code": "invalid_json",
+                        "message": str(error),
+                        "retryable": False,
+                    },
+                }
+            )
+        )
+        return 2
+    index = 0
+    while index < len(unknown):
+        if unknown[index].startswith("--") and index + 1 < len(unknown):
+            key = unknown[index][2:].replace("-", "_")
+            value = unknown[index + 1]
+            try:
+                value = json.loads(value)
+            except ValueError:
+                pass
+            arguments[key] = value
+            index += 2
+        else:
+            cli.error("unrecognized argument: " + unknown[index])
+    arguments["company_id"] = namespace.company
+    output = call(namespace.spec["service"], arguments)
+    print(json.dumps(output, ensure_ascii=False))
+    return 0 if output["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

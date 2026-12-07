@@ -1,5 +1,20 @@
 # ALIBABA-SELLER-CLI
 
+## Seller operations area map
+
+`alibaba-ops --company ID <area> <command>` and MCP `<area>_<command>` share one registry. Existing binaries remain unchanged.
+
+| Area | New commands | Existing bin commands | Read/write |
+|---|---|---|---|
+| setup | `company init/get`, `docs add/list/get/remove` | `alibaba-manage` | read/write |
+| flow | `create/get/list`, `step add/update/move/remove`, `validate/activate/deactivate` | `alibaba-accio` | read/write |
+| sales | `ingest`, `case get/list/timeline`, `fields define/get`, `reply draft/send`, `doc-send`, `run event/get/list` | `alibaba-inquiry` | read/write |
+| deal | `order create/get/list`, `quote create/get/list`, `official status` | `alibaba-manage` | read/write; status read-only |
+| notify | `channel add/list/test`, `send`, `log` | — | mock read/write |
+| ads | `report`, `campaigns` | `alibaba-data ads`, `alibaba-ads` | read-only |
+| cert | `list` | `alibaba-manage` | read-only, unverified |
+| report | `summary` | `alibaba-data` | read-only |
+
 내 알리바바 스토어 데이터를 뽑습니다. 문의·광고·키워드·상품을 분석합니다.
 OneTalk에서 답장·명함·파일·상품 카드를 보내고, 대화 목록·대화 내용·읽음 상태를 다룹니다. 명령을 실행하면 바로 보냅니다(미리보기만 = `--dry-run`).
 
