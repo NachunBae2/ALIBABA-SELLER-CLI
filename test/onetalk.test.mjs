@@ -2,7 +2,7 @@
 process.env.ALIBABA_SELLER_PYTHON = "python3"; // same launcher name on every OS in these offline tests
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { spawn as spawnChild } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -172,6 +172,21 @@ test("post-transport runApi failures are ambiguous while known pre-transport ref
   }
 });
 
+test("lost, malformed, and timed-out engine answers are ambiguous and block a second send", () => {
+  for (const [name, failed] of [["empty", { status: null, stdout: "" }], ["broken", { status: 1, stdout: "{bad" }],
+    ["timeout", { status: null, stdout: "", error: new Error("fixture timeout") }]]) {
+    const { cfg, account } = cliFixture([]);
+    const spawn = withStore((c, a) => ({ status: 0, stdout: apiOp(a) === "preview"
+      ? JSON.stringify({ status: "dry_run", confirmToken: `${name}-token`, idempotencyKey: `${name}-key` }) : failed.stdout,
+      ...(apiOp(a) === "preview" ? {} : failed) }));
+    const argv = ["reply", "--account", "fixture", "--config", cfg, "--inquiry-id", "7", "--text", "fixture",
+      "--send", "--confirm-token", `${name}-token`];
+    assert.equal(main(argv, { spawn, env: { ALIBABA_SELLER_ALLOW_SEND: "owner-approved" }, log() {}, err() {} }), 1);
+    assert.equal(readSends(account).at(-1).result, "ambiguous");
+    assert.throws(() => main(argv, { spawn, env: { ALIBABA_SELLER_ALLOW_SEND: "owner-approved" }, log() {}, err() {} }), /진행 중|불명확|발송 기록/);
+  }
+});
+
 test("flow: conditions (spam skipped by default, country, level, first inquiry, viewed product) and placeholders", () => {
   const flow = { name: "f", when: { country: ["US"], buyerLevel: ["L2"], firstInquiry: true, viewedProduct: "any" } };
   const row = { buyer_country: "us", buyer_level: "L2", spam: false, history_inquiry: false, inquiry_count: "1" };
@@ -214,6 +229,10 @@ test("flow run: API check, then reply / card / product in order, PDF skipped whe
   assert.ok(flowAlreadySent(account, flow.name, "11"));
   actions.length = 0;
   const rerunToken = createHash("sha256").update("").digest("hex");
+  const resumedPreview = runFlowOn(flow, row, { "dry-run": true }, ctx);
+  assert.equal(resumedPreview.flowToken, rerunToken, "resume preview token is derived from the same remaining-step set");
+  assert.deepEqual(resumedPreview.stepTokens, []);
+  actions.length = 0;
   const rerun = runFlowOn(flow, row, { send: true, "confirm-token": rerunToken }, ctx);
   assert.deepEqual(rerun.steps.filter((s) => s.result === "skipped_already_sent").map((s) => s.do), ["reply", "card", "product"]);
   assert.deepEqual(actions, [["api", "inspect"], ["api", "text"], ["api", "card"], ["api", "product"]]);
@@ -395,6 +414,27 @@ test("send-log reclaims a stale lock containing pid and creation time", () => {
   appendSend(account, { at: new Date().toISOString(), idempotencyKey: "stale", result: "success" }, { timeoutMs: 50, retryMs: 5 });
   assert.equal(existsSync(lock), false);
   assert.equal(alreadySent(account, "stale"), true);
+});
+
+test("send-log reclaims stale empty and corrupt locks left before owner creation", () => {
+  for (const corrupt of [false, true]) {
+    const { account } = cliFixture([]), lock = sendLogPath(account) + ".lock";
+    mkdirSync(lock, { recursive: true });
+    if (corrupt) writeFileSync(path.join(lock, "owner.json"), "not-json");
+    const old = new Date(Date.now() - 1000); utimesSync(lock, old, old);
+    appendSend(account, { at: new Date().toISOString(), idempotencyKey: `incomplete-${corrupt}`, result: "success" }, { timeoutMs: 50, retryMs: 5 });
+    assert.equal(existsSync(lock), false);
+  }
+});
+
+test("CLI unblock audit records actor, reason, timestamp, key, and previous result", () => {
+  const { account, cfg } = cliFixture([]), at = new Date("2026-01-01T00:00:00.000Z"), now = new Date("2026-01-01T00:20:00.000Z");
+  appendSend(account, { at: at.toISOString(), idempotencyKey: "audit-key", result: "pending" });
+  assert.equal(main(["unblock", "--account", "fixture", "--config", cfg, "--key", "audit-key", "--reason", "fixture review"],
+    { env: { ALIBABA_SELLER_ALLOW_SEND: "owner-approved" }, actor: "fixture-operator", now, log() {}, err() {} }), 0);
+  const audit = readSends(account).at(-1);
+  assert.deepEqual([audit.actor, audit.reason, audit.at, audit.idempotencyKey, audit.previousResult],
+    ["fixture-operator", "fixture review", now.toISOString(), "audit-key", "pending"]);
 });
 
 test("pending reservation blocks a second reservation and survives terminal-log failure", () => {

@@ -96,6 +96,14 @@ class McpCoverage(unittest.TestCase):
                 self.assertEqual(body(answer)['reason'], 'send_flag_refused_via_mcp')
             started.assert_not_called()
 
+    def test_flag_like_message_values_are_data_but_option_spellings_are_guarded(self):
+        self.assertFalse(MCP.has_send_flag(['reply', '--text', '--yes, please']))
+        self.assertFalse(MCP.has_send_flag(['reply', '--text=--send this quotation']))
+        self.assertFalse(MCP.has_send_flag(['reply', '--text', '--confirm-token']))
+        for tokens in (['products', 'hide', '-y'], ['products', 'hide', '--ye'],
+                       ['reply', '--no-dry-run'], ['reply', '--dry-run=false']):
+            self.assertTrue(MCP.has_send_flag(tokens), tokens)
+
     def test_inquiry_unblock_is_never_reachable_through_mcp(self):
         with patch.object(MCP, 'started') as started:
             for command in ('unblock', 'inquiry unblock', 'unblock --key fixture',

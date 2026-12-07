@@ -232,10 +232,7 @@ export async function sendAndConfirm(r, conv, req, { cookies, send = sender, sle
       const found = await send.searchProducts(cookies, { query });
       const total = found.count == null ? found.products.length : Number(found.count);
       if (total === 0) {
-        // The search matches words of the product title among the account's displayed, approved products.
-        const all = await send.searchProducts(cookies, {});
-        const listed = all.count == null ? all.products.length : Number(all.count);
-        throw new CliError(`상품 검색 결과가 0개라서 보낼 수 없다: 제목에 "${query}" 가 든 상품 없음(이 계정 표시 중 승인 상품 ${listed}개, 제목 단어로 찾음). --product-id 로 지정`, 64);
+        throw Object.assign(new CliError(`상품 검색 결과가 0개라서 보낼 수 없다: 제목에 "${query}" 가 든 상품 없음. --product-id 로 지정`, 64), { status: "product_not_found" });
       }
       if (total !== 1 || found.products.length !== 1) {
         const picks = found.products.slice(0, 10).map((p) => `${p.id} ${String(p.subject || "").slice(0, 60)}`).join(" | ");
@@ -249,12 +246,17 @@ export async function sendAndConfirm(r, conv, req, { cookies, send = sender, sle
   } else if (req.kind === "file") ({ mtype, res } = await sendUpload(send, cookies, target, req.path));
   else throw new CliError("모르는 종류: " + req.kind, 64);
   let found = null;
-  for (let i = 0; i < tries && !found; i++) {
-    await sleep(1500);
-    const after0 = await r.messages(conv, 5); const after = after0.rows ?? after0;
-    const ids = after.map((m) => m.messageId);
-    const fresh = top0 != null && ids.includes(top0) ? after.slice(0, ids.indexOf(top0)) : after;
-    found = fresh.find((m) => m.messageType === mtype && m.messageSendType === "send") || null;
+  try {
+    for (let i = 0; i < tries && !found; i++) {
+      await sleep(1500);
+      const after0 = await r.messages(conv, 5); const after = after0.rows ?? after0;
+      const ids = after.map((m) => m.messageId);
+      const fresh = top0 != null && ids.includes(top0) ? after.slice(0, ids.indexOf(top0)) : after;
+      found = fresh.find((m) => m.messageType === mtype && m.messageSendType === "send") || null;
+    }
+  } catch {
+    return { status: "sent_not_confirmed", sentAttempted: true, sentMessage: !!res?.messageId,
+      readback: { messageType: mtype, seen: false, error: "readback_failed" }, message: null };
   }
   const rb = { messageType: mtype, seen: !!found };
   if (found && req.kind === "text") rb.textSeen = String(found.content || "").includes(String(req.text).trim().slice(0, 60));
@@ -321,9 +323,7 @@ async function resolveProduct(req, deps) {
   const found = await (deps.send || sender).searchProducts(deps.cookies, { query });
   const total = found.count == null ? found.products.length : Number(found.count);
   if (total === 0) {
-    const all = await (deps.send || sender).searchProducts(deps.cookies, {});
-    const listed = all.count == null ? all.products.length : Number(all.count);
-    throw new CliError(`상품 검색 결과가 0개라서 보낼 수 없다: 제목에 "${query}" 가 든 상품 없음(이 계정 표시 중 승인 상품 ${listed}개, 제목 단어로 찾음). --product-id 로 지정`, 64);
+    throw Object.assign(new CliError(`상품 검색 결과가 0개라서 보낼 수 없다: 제목에 "${query}" 가 든 상품 없음. --product-id 로 지정`, 64), { status: "product_not_found" });
   }
   if (total !== 1 || found.products.length !== 1) {
     const picks = found.products.slice(0, 10).map((p) => `${p.id} ${String(p.subject || "").slice(0, 60)}`).join(" | ");
@@ -405,6 +405,8 @@ export async function run(op, req, r, deps = {}) {
   if (op === "draft" && req.draftKind && !["reply", "summary"].includes(req.draftKind)) throw new CliError("--draft-kind reply|summary", 64);
   if (op.startsWith("mark-") && !req.inquiryId && !req.tradeId) throw new CliError("읽음 처리는 문의 지정이 필요하다: --inquiry-id N | --trade-id N", 64);
   const writeOp = ["send", "mark-read", "mark-unread", "tag-add", "tag-remove"].includes(op);
+  // Approval binds to the operation selected by this engine invocation, never a caller-supplied label.
+  if (writeOp) req = { ...req, operation: op === "send" ? req.kind : op };
   const { conv, inq } = await resolveTarget(r, req);
   if ((req.inquiryId || req.tradeId) && !inq) return writeOp ? attempted({ status: "inquiry_not_found" }, false) : { status: "inquiry_not_found" };
   const inquiry = inq || (conv && (["preview", "draft", "inspect"].includes(op) || writeOp)
@@ -474,7 +476,7 @@ export async function main(argv, stdin, { output = (s) => process.stdout.write(s
     const login = e.status >= 300 && e.status < 400 || e.httpStatus >= 300 && e.httpStatus < 400;
     const code = login ? 2 : e.code === 64 || e.code === 2 ? e.code : 1;
     // one line, no request data; transport errors name the endpoint and status only
-    output(JSON.stringify({ status: "error", sentAttempted: e.sentAttempted === true,
+    output(JSON.stringify({ status: typeof e.status === "string" ? e.status : "error", sentAttempted: e.sentAttempted === true,
       error: login ? "로그인 필요(쿠키 만료): alibaba-data login" : String(e.message || e).replace(/\?.*$/s, "").slice(0, 200) }));
     return code;
   } finally {

@@ -108,15 +108,24 @@ test("send-card by buyer ali id posts a type 57 card and confirms it in the read
   assert.deepEqual(w.sent.map(([t, tg]) => [t, tg.conversationId, tg.recipientAliId, tg.chatToken]), [[57, "c1", "4000000000001", "chat-token-a"]]);
 });
 
-test("engine preview binds the real operation, and opposite tag/mark commands get different tokens and keys", async () => {
+test("every opposite write pair from the command registry rejects the other operation's token", async () => {
   const w = fakeWorld();
-  for (const [a, b, req] of [["tag-add", "tag-remove", { buyerAliId: w.convs[0].contactAliId, tag: "VIP" }],
-    ["mark-read", "mark-unread", { inquiryId: "900000001" }]]) {
+  const actions = new Set(Object.values(COMMANDS).filter((x) => x.write).map((x) => x.action));
+  const pairs = [...actions].flatMap((action) => {
+    const opposite = action.endsWith("-add") ? action.replace(/-add$/, "-remove") :
+      action.endsWith("-read") ? action.replace(/-read$/, "-unread") : null;
+    return opposite && actions.has(opposite) ? [[action, opposite]] : [];
+  });
+  assert.deepEqual(pairs, [["mark-read", "mark-unread"], ["tag-add", "tag-remove"]]);
+  for (const [a, b] of pairs) {
+    const req = a.startsWith("tag-") ? { buyerAliId: w.convs[0].contactAliId, tag: "VIP" } : { inquiryId: "900000001" };
     const pa = await run("preview", { ...req, account: "fixture", operation: a }, w.r, w.deps);
     const pb = await run("preview", { ...req, account: "fixture", operation: b }, w.r, w.deps);
     assert.equal(pa.kind, a); assert.equal(pb.kind, b);
     assert.notEqual(pa.confirmToken, pb.confirmToken);
     assert.notEqual(pa.idempotencyKey, pb.idempotencyKey);
+    await assert.rejects(engineRun(b, { ...req, account: "fixture", operation: a, confirmToken: pa.confirmToken,
+      idempotencyKey: pa.idempotencyKey, resolvedCid: pa.cid }, w.r, w.deps), /토큰/);
   }
 });
 
@@ -166,6 +175,16 @@ test("a send the conversation does not show is sent_not_confirmed", async () => 
   assert.equal(res.status, "sent_not_confirmed");
   assert.equal(res.sentMessage, true);
   assert.equal(res.readback.seen, false);
+});
+
+test("read-back exceptions after transport return sent_not_confirmed with sentAttempted", async () => {
+  const w = fakeWorld();
+  const messages = w.r.messages.bind(w.r); let calls = 0;
+  w.r.messages = async (...args) => { if (++calls > 1) throw new Error("fixture readback failure"); return messages(...args); };
+  const res = await run("send", { buyerAliId: "4000000000001", kind: "card" }, w.r, w.deps);
+  assert.equal(res.status, "sent_not_confirmed");
+  assert.equal(res.sentAttempted, true);
+  assert.equal(res.readback.error, "readback_failed");
 });
 
 test("file: a PDF goes out as a file card (53), an image as an image message (60)", async () => {
@@ -374,8 +393,8 @@ test("send-product refuses zero, multiple, paginated and invalid results without
       return args.query ? { products: [], count: 0 } : { products: [{ id: "11000000000001", subject: "Fixture Mug" }], count: 1 };
     };
     await assert.rejects(run("send", { buyerAliId: w.convs[0].contactAliId, kind: "product", product: "Other Brand" }, w.r, w.deps),
-      (e) => e.code === 64 && e.message.includes('"Other Brand"') && e.message.includes("승인 상품 1개"));
-    assert.deepEqual(queries, [{ query: "Other Brand" }, {}]);
+      (e) => e.code === 64 && e.status === "product_not_found" && e.message.includes('"Other Brand"'));
+    assert.deepEqual(queries, [{ query: "Other Brand" }], "empty results stop without a second product lookup");
     w.send.searchProducts = async () => ({ products: [{ id: "11000000000001", subject: "Fixture Mug" }, { id: "11000000000002", subject: "Fixture Cup" }], count: 2 });
     await assert.rejects(run("send", { buyerAliId: w.convs[0].contactAliId, kind: "product", product: "Fixture" }, w.r, w.deps),
       (e) => e.code === 64 && e.message.includes("11000000000001 Fixture Mug | 11000000000002 Fixture Cup"));

@@ -99,14 +99,30 @@ TOOLS.extend({
 
 INQUIRY_WRITES = frozenset(("reply", "send-card", "send-file", "send-product", "mark-read", "mark-unread", "template send", "tag add", "tag remove"))
 SEND_FLAGS = frozenset(("--send", "--confirm-token", "--flow-token", "--key", "--yes", "--dry-run"))
+# Options whose following token is data under the Seller CLI parser.  In particular, text such as
+# "--yes, please" is not reinterpreted as an option merely because it begins with a dash.
+VALUE_FLAGS = frozenset(("--account", "--start", "--end", "--days", "--weeks", "--granularity", "--out",
+    "--from", "--pages", "--config", "--type", "--country", "--status", "--limit", "--max-pages",
+    "--text", "--text-file", "--path", "--product-id", "--product", "--template", "--tag",
+    "--inquiry-id", "--trade-id", "--buyer-ali-id", "--draft-kind", "--page", "--size", "--reason"))
 
 
 def has_send_flag(tokens):
-    """MCP never accepts caller-controlled send/approval switches, including --x=value."""
+    """Reject approval options only where the CLI parser treats a token as an option."""
+    value_position = False
     for value in tokens:
+        if value_position:
+            value_position = False
+            continue
+        if value == "--":
+            break
         flag, sep, assigned = value.partition("=")
-        if flag in SEND_FLAGS and (flag != "--dry-run" or sep and assigned.lower() == "false"):
+        # --no-dry-run and argparse-style unambiguous --ye/-y spellings enable a write just as --yes does.
+        normalized = {"-y": "--yes", "--ye": "--yes", "--no-dry-run": "--dry-run"}.get(flag, flag)
+        if normalized in SEND_FLAGS and (normalized != "--dry-run" or flag == "--no-dry-run" or sep and assigned.lower() == "false"):
             return True
+        if not sep and flag in VALUE_FLAGS:
+            value_position = True
     return False
 
 JOBS = {}
