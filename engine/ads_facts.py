@@ -25,8 +25,10 @@ def money(value):
         if upper.startswith(marker.upper()):
             text, currency = text[len(marker):].strip(), code
             break
+    # Ads API costs historically use USD: "$" and a bare numeric value therefore
+    # mean USD.  We never apply this convention to an explicit different symbol.
     if not currency and re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)", text):
-        currency = "USD"  # historical contract for bare ads API numbers
+        currency = "USD"
     try:
         result = float(text)
         return (result, currency) if math.isfinite(result) else (None, currency)
@@ -63,10 +65,24 @@ def ratio(value, numerator, denominator, n, d, scale=1, digits=2):
 def metrics(rows):
     sums = {k: total(rows, k) for k in ("spend", "impressions", "clicks", "inquiries", "conversions", "l1plus_clicks", "l3plus_inquiries", "l1plus_inquiries", "tm_chats", "orders")}
     missing = [raw for col, raw in (("conversions", "cvr3"), ("clicks", "clickCnt"), ("impressions", "impsCnt"), ("l1plus_clicks", "fiGrowthClickCnt"), ("spend", "cost/costStr")) if sums[col] is None]
-    currencies = {r.get("spend_currency") for r in rows if r.get("spend") is not None}
-    currency = next(iter(currencies)) if len(currencies) == 1 else ""
+    spend_rows = [r for r in rows if r.get("spend") is not None]
+    currencies = {r.get("spend_currency") or "" for r in spend_rows}
+    currency_rows = collections.defaultdict(list)
+    for row in spend_rows:
+        currency_rows[row.get("spend_currency") or ""].append(row)
+    spend_by_currency = {code: total(values, "spend")
+                         for code, values in sorted(currency_rows.items())}
+    currency = next(iter(currencies)) if len(currencies) == 1 and "" not in currencies else ""
+    if "" in currencies or not currencies:
+        usd_reason = "unknown_currency"
+    elif len(currencies) > 1:
+        usd_reason = "mixed_currency"
+        sums["spend"] = None
+    else:
+        usd_reason = "" if currency == "USD" else "non_usd_currency"
     usd_spend = sums["spend"] if currency == "USD" else None
-    usd_reason = "" if currency == "USD" else "non_usd_currency" if currency else "mixed_or_unknown_currency"
+    if "" in currencies:
+        sums["spend"] = None
     return {**ratio("l1plus_click_pct", "l1plus_clicks", "l1plus_click_denominator", sums["l1plus_clicks"], sums["clicks"], 100),
             **ratio("ctr_pct", "ctr_clicks", "ctr_impressions", sums["clicks"], sums["impressions"], 100),
             **ratio("cpc_usd", "cpc_cost_sum", "cpc_clicks", usd_spend, sums["clicks"]),
@@ -74,7 +90,8 @@ def metrics(rows):
             **ratio("cost_per_inquiry_usd", "cost_sum", "cost_inquiries", usd_spend, sums["inquiries"]),
             **ratio("l3plus_share_pct", "l3plus_numerator", "l3plus_conversions", sums["l3plus_inquiries"], sums["conversions"], 100),
             **{k: v for k, v in sums.items() if k not in ("l1plus_clicks",)},
-            "spend_currency": currency, "usd_reason": usd_reason,
+            "spend_currency": currency, "spend_by_currency": spend_by_currency,
+            "usd_reason": usd_reason,
             "l1plus_source": "fiGrowthClickCnt ÷ clickCnt" if sums["l1plus_clicks"] is not None else "표에 L1+ 클릭 수(fiGrowthClickCnt) 값 없음",
             "missing_metrics_reason": "raw 필드 누락: " + ", ".join(missing) if missing else ""}
 

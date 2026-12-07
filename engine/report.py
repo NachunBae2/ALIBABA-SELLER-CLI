@@ -863,7 +863,8 @@ def cmd_ads_products(dump, a):
 
 def conversion_summary(dump, rows):
     camp = [r for r in ar.daily(dump, "campaign") if str(r["raw"].get("campaignType") or "") == "51"]
-    camp_cost = ar.total(camp, "spend")
+    camp_metrics = ar.metrics(camp)
+    camp_cost = camp_metrics["spend"] if camp_metrics["spend_currency"] == "USD" else None
     camp_conv = ar.total(camp, "conversions")
     kept = [c for c in rows if not is_true(c["is_repeat"]) and not is_true(c["is_punish"])]
     has_channel = any("channelDisplay" in r for r in dump.ad_tables.get(CONV_TABLE, []))
@@ -871,6 +872,8 @@ def conversion_summary(dump, rows):
             "campaign_table_conversions": camp_conv, "campaign_table_l3plus": ar.total(camp, "l3plus_inquiries"),
             "campaign_table_source": "실측: %s cvr3·l3PlusCvr3 일별 합 (화면 Conversions·L3+ 와 같은 표)" % CAMPAIGN_TABLES[0],
             "campaign_spend_usd": r2(camp_cost),
+            "campaign_spend_by_currency": camp_metrics["spend_by_currency"],
+            "campaign_spend_usd_reason": camp_metrics["usd_reason"],
             **ar.ratio("spend_per_conversion_usd", "conversion_cost_sum", "conversion_count", camp_cost, camp_conv),
             "detail_rows": len(rows),
             "detail_l3plus_buyer_level": sum(1 for c in rows if l3plus(c["buyer_level"])),

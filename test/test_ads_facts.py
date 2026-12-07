@@ -10,6 +10,37 @@ import report
 
 
 class DailyFacts(unittest.TestCase):
+    def test_metrics_mixed_usd_and_cny_keeps_currency_totals(self):
+        got = ar.metrics([
+            {"spend": 10, "spend_currency": "USD"},
+            {"spend": 20, "spend_currency": "CNY"},
+        ])
+        self.assertIsNone(got["spend"])
+        self.assertEqual(got["spend_currency"], "")
+        self.assertEqual(got["usd_reason"], "mixed_currency")
+        self.assertEqual(got["spend_by_currency"], {"CNY": 20, "USD": 10})
+
+    def test_metrics_usd_and_unknown_currency_is_unknown(self):
+        got = ar.metrics([
+            {"spend": 10, "spend_currency": "USD"},
+            {"spend": 20, "spend_currency": ""},
+        ])
+        self.assertIsNone(got["spend"])
+        self.assertEqual(got["usd_reason"], "unknown_currency")
+        self.assertEqual(got["spend_by_currency"], {"": 20, "USD": 10})
+
+    def test_metrics_single_usd_preserves_existing_output(self):
+        got = ar.metrics([{"spend": 12.5, "spend_currency": "USD"}])
+        self.assertEqual((got["spend"], got["spend_currency"], got["usd_reason"]),
+                         (12.5, "USD", ""))
+        self.assertEqual(got["spend_by_currency"], {"USD": 12.5})
+
+    def test_metrics_empty_rows_has_no_currency_total(self):
+        got = ar.metrics([])
+        self.assertIsNone(got["spend"])
+        self.assertEqual(got["usd_reason"], "unknown_currency")
+        self.assertEqual(got["spend_by_currency"], {})
+
     def test_campaign_targets_keep_empty_raw_and_failure_distinct(self):
         record = {"replay": {"kind": "campaign-targets", "campaignId": "9001", "path": "/api/campaign/{campaignId}/adgroup/batch"},
                   "json": {"ok": True, "data": []}}
