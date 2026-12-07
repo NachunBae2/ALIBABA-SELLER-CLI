@@ -1052,7 +1052,7 @@ alibaba-data ads brand-groups --from <덤프> --csv
 
 바이어 이름·연락처·주소와 은행·결제 식별 정보는 저장·출력 allowlist에서 제외합니다. 금액은 응답 원값을 유지하고 없는 필드는 빈칸과 사유를 남깁니다. 인증 목록은 HTTP 200 빈 본문, 정산은 `500 / site config exception.`이 관측되어 현재 성공 데이터 계약은 미검증입니다.
 
-인증 목록의 출력 필드 21개는 `certId`, `certName`, `certNo`, `certOrg`, `certType`, `certCategory`, `canCertCategory`, `relatedCategory`, `productPostingCategories`, `origin`, `isCompliance`, `certStatus`, `certExistStatus`, `verifyErrorMsg`, `availableDate`, `createDate`, `lastUpdDate`, `bindingProductCount`, `bindingProductMaxCount`, `bindProdAction`, `canAmountNotBindProd`이며, `companyId`, `memo`, `description`은 제외합니다. 허용 필드라도 객체나 객체를 담은 목록은 값 대신 컨테이너 종류와 하위 키 이름만 표시하고, `verifyErrorMsg`의 이메일·전화번호는 가립니다.
+인증 목록의 출력 필드 21개는 `certId`, `certName`, `certNo`, `certOrg`, `certType`, `certCategory`, `canCertCategory`, `relatedCategory`, `productPostingCategories`, `origin`, `isCompliance`, `certStatus`, `certExistStatus`, `verifyErrorMsg`, `availableDate`, `createDate`, `lastUpdDate`, `bindingProductCount`, `bindingProductMaxCount`, `bindProdAction`, `canAmountNotBindProd`이며, `companyId`, `memo`, `description`은 제외합니다. 허용 필드라도 객체는 값 대신 컨테이너 종류와 하위 키 이름을, 객체를 담은 목록은 원문 대신 항목 개수만 표시합니다. 객체의 키와 `unknown_fields`는 최대 20개이며 숫자로만 된 키는 `#`으로 치환하고, 넘친 경우 `keys_truncated: true`를 표시합니다. `verifyErrorMsg`의 이메일·전화번호는 가립니다. 단, 구분자 없는 번호와 8자리 이하 번호는 전화번호로 가리지 않으며, 하이픈·점으로 이어진 9~15자리 숫자는 전화번호가 아니어도 `[phone]`이 될 수 있습니다.
 
 인증 목록 행은 `availableDate`를 `available_date`로 내보내고, `_blank_reasons` 대신 `missing_fields`, `unknown_fields`, `unknown_fields_observed`를 제공합니다. `missing_fields`와 `unknown_fields`는 JSON에서는 목록, CSV와 `--out` 파일에서는 `; `로 이은 문자열입니다. 변경 전 덤프처럼 미지 필드 관측 여부를 알 수 없으면 `unknown_fields`는 `null`, `unknown_fields_observed`는 `false`입니다.
 

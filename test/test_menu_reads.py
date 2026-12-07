@@ -221,6 +221,29 @@ class MenuReads(unittest.TestCase):
             '2026-12-07 10:30:00; expired 2026-12-07 2027-01-01; '
             '2026-12-07T10:30:00+09:00; [phone]; [phone]; [email]')
 
+    def test_phone_redaction_uses_ascii_boundaries_next_to_cjk_text(self):
+        source = ('전화010-1234-5678로 연락처：+86 138-1234-5678까지 '
+                  '号码021-1234-5678请 번호(02)123-4567입니다 '
+                  '2026-12-07에 1601234567890번')
+        self.assertEqual(redact_free_text(source),
+                         '전화[phone]로 연락처：[phone]까지 号码[phone]请 번호[phone]입니다 '
+                         '2026-12-07에 1601234567890번')
+
+    def test_collection_ignores_server_unknown_field_prior_values(self):
+        page = next(p for p in PAGES if p['key'] == 'certifications-list')
+        secrets = ('임의 문장', 'x@y.z')
+        result = self.run_page(page, [{
+            'certId': 'fixture', 'unknown_fields': list(secrets),
+            'unknown_fields_observed': False,
+        }])
+        self.assertEqual(result['status'], 'ok')
+        dumped = json.dumps(result, ensure_ascii=False)
+        for secret in secrets:
+            self.assertNotIn(secret, dumped)
+        projected = json.loads(result['records'][0]['text'])
+        row = get_path(projected, page['menuRead']['path'])[0]
+        self.assertEqual(row['unknown_fields'], ['unknown_fields', 'unknown_fields_observed'])
+
     def test_non_certification_projection_still_drops_containers(self):
         page = next(p for p in PAGES if p['key'] == 'orders-refunds')
         row = {'id': ['fixture-id'], 'issueStatus': {'value': 'fixture-status'}}
@@ -242,9 +265,42 @@ class MenuReads(unittest.TestCase):
         row = get_path(safe, page['menuRead']['path'])[0]
         self.assertEqual(row['productPostingCategories'], {'type': 'list', 'count': 2})
         self.assertLessEqual(len(row['relatedCategory']['keys']), 20)
+        self.assertIs(row['relatedCategory']['keys_truncated'], True)
         self.assertIn('#', row['relatedCategory']['keys'])
         self.assertEqual(row['bindProdAction'], {'type': 'object', 'keys': ['keys', 'type']})
         self.assertNotIn('spoofed-private-key', json.dumps(row))
+
+    def test_unknown_fields_are_bounded_normalized_and_marked_truncated(self):
+        page = next(p for p in PAGES if p['key'] == 'certifications-list')
+        source = {str(i): 'private' for i in range(25)}
+        source.update({f'newKey{i:02d}': 'private' for i in range(25)})
+        safe = project(payload(page, [source]), page, observe_unknown_fields=True)
+        row = get_path(safe, page['menuRead']['path'])[0]
+        self.assertEqual(len(row['unknown_fields']), 20)
+        self.assertIn('#', row['unknown_fields'])
+        self.assertIs(row['keys_truncated'], True)
+
+    def test_replay_rebounds_old_projected_container_and_unknown_key_summaries(self):
+        page = next(p for p in PAGES if p['key'] == 'certifications-list')
+        many = [str(i) for i in range(25)] + [f'key{i:02d}' for i in range(25)]
+        old = payload(page, [{
+            'relatedCategory': {'type': 'object', 'keys': many},
+            'unknown_fields': many,
+            'unknown_fields_observed': True,
+        }])
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = Path(tmp) / 'raw'; raw.mkdir()
+            (raw / (page['key'] + '.jsonl')).write_text(
+                json.dumps({'status': 200, 'json': old}) + '\n')
+            with contextlib.redirect_stderr(io.StringIO()):
+                tables = report.COMMANDS[page['key']](report.Dump([tmp]), args())
+        row = tables['certifications_list'][0]
+        self.assertEqual(len(row['relatedCategory']['keys']), 20)
+        self.assertIn('#', row['relatedCategory']['keys'])
+        self.assertIs(row['relatedCategory']['keys_truncated'], True)
+        self.assertEqual(len(row['unknown_fields']), 20)
+        self.assertIn('#', row['unknown_fields'])
+        self.assertIs(row['keys_truncated'], True)
 
     def test_http_collect_dump_text_preserves_dates(self):
         page = next(p for p in PAGES if p['key'] == 'certifications-list')
