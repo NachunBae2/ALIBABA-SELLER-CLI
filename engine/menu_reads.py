@@ -77,6 +77,11 @@ def project(value, page):
             obj = get_path(row, parent) if parent else row
             if isinstance(obj, dict) and leaf in obj:
                 set_path(item, field, val)
+        if page['key'] == 'certifications-list':
+            # Preserve only unexpected key names, never their values.
+            prior = row.get('unknown_fields') if isinstance(row.get('unknown_fields'), list) else []
+            discovered = set(row) - set(contract['fields']) - set(contract.get('ignoredFields', [])) - {'unknown_fields'}
+            item['unknown_fields'] = sorted(discovered | {name for name in prior if isinstance(name, str)})
         clean.append(item)
     set_path(safe, contract['path'], clean)
     if job.get('totalPath'):
@@ -136,6 +141,9 @@ def report_menu(dump, args, page):
             continue
         seen.add(signature)
         for item in get_path(value, page['menuRead']['path']):
+            if page['key'] == 'certifications-list':
+                rows.append(certification_row(item, page['menuRead']['fields']))
+                continue
             row, reasons = {}, {}
             for field in page['menuRead']['fields']:
                 val = get_path(item, field)
@@ -157,3 +165,16 @@ def report_menu(dump, args, page):
         for error in errors:
             print('API 오류: ' + compact(scrub(error)), file=sys.stderr)
     return tables
+
+
+def certification_row(item, fields):
+    """Describe an Auth Center row without assigning undocumented semantics."""
+    row = {('available_date' if field == 'availableDate' else field): item.get(field)
+           for field in fields}
+    row['missing_fields'] = [field for field in fields if field not in item]
+    row['unknown_fields'] = sorted(set(item.get('unknown_fields', [])))
+    row['status_meaning'] = 'unverified'
+    row['available_date_note'] = '만료일 아님(미검증)'
+    row['binding_product_count_note'] = ('이 행 응답에 없음'
+                                         if 'bindingProductCount' not in item else None)
+    return row

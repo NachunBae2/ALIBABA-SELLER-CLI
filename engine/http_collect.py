@@ -485,6 +485,12 @@ def collect(pg, a, session, resume):
                     out['records'].append({'url': url, 'status': response['status'], 'text': compact(scrub(j)),
                         'replay': {'kind': 'page', 'tag': job['tag'], **job.get('replay', {})}, 'error': scrub(failure)})
                     break
+            if job.get('reportObservedFieldsOnly'):
+                observed_rows = get_path(j, job['rowsPath'])
+                if isinstance(observed_rows, list) and all(isinstance(row, dict) for row in observed_rows):
+                    cov['rows'] = len(observed_rows)
+                    cov['fields_observed'] = bool(observed_rows)
+                    cov['observed_fields'] = sorted({key for row in observed_rows for key in row})
             if job.get('readContract'):
                 from misc_data import error, normalize
                 problem = error(response, j)

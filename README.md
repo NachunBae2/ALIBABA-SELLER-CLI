@@ -1068,3 +1068,5 @@ alibaba-data ads brand-groups --from <덤프> --csv
 | `knowledge files` | 지식베이스 폴더·파일의 메타데이터를 볼 때 |
 
 `alibaba-data <명령> --account A --transport api --json`으로 조회하고, `--out DIR`로 표별 CSV를 저장합니다. 키워드 성과(`ads brand`)만 기간을 선택합니다(기본 최근 7일). 원본 응답을 저장하거나 로그인하지 않습니다. 표와 제한은 [명령 레퍼런스](docs/REFERENCE.md#광고상품상점-운영-조회)를 참고하세요.
+
+인증의 화면 상세·인라인 첨부를 조회하는 API는 아직 확인되지 않았습니다.

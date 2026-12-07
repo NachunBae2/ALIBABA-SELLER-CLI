@@ -90,7 +90,10 @@ class MenuReads(unittest.TestCase):
                         self.assertIn('0행', notice.getvalue())
                     else:
                         self.assertEqual(output[0][field], 'fixture-raw')
-                        self.assertEqual(bool(output[0]['_blank_reasons']), len(page['menuRead']['fields']) > 1)
+                        if page['key'] == 'certifications-list':
+                            self.assertIn(page['menuRead']['fields'][1], output[0]['missing_fields'])
+                        else:
+                            self.assertEqual(bool(output[0]['_blank_reasons']), len(page['menuRead']['fields']) > 1)
 
     def test_errors_and_empty_http_fail_with_original_codes(self):
         for page in PAGES:
@@ -134,13 +137,19 @@ class MenuReads(unittest.TestCase):
             result = collect(page, args(), Session([{'hasError': False, 'content': content}]), {})
             self.assertEqual(result['status'], 'api_failed')
 
-    def test_auth_center_keeps_raw_columns_and_success_on_saved_replay(self):
+    def test_auth_center_projects_variable_synthetic_rows_without_interpretation(self):
         page = next(p for p in PAGES if p['key'] == 'certifications-list')
-        row = {'certId': 'fixture-cert', 'certName': 'Fixture Certificate',
-               'certCategory': 'CERTIFICATION', 'certStatus': 'VERIFICATION_SUCCESS',
-               'bindingProductCount': 0, 'certExistStatus': False,
-               'companyId': 'PRIVATE_SENTINEL', 'certOrg': 'PRIVATE_SENTINEL'}
-        result = self.run_page(page, [row])
+        sample20 = dict.fromkeys(('availableDate bindProdAction bindingProductMaxCount canAmountNotBindProd '
+                                  'canCertCategory certCategory certExistStatus certId certName certNo certOrg '
+                                  'certType companyId createDate description isCompliance lastUpdDate memo origin '
+                                  'verifyErrorMsg').split(), 'fixture-20')
+        sample23 = dict.fromkeys(('availableDate bindProdAction bindingProductMaxCount canAmountNotBindProd '
+                                  'canCertCategory certCategory certExistStatus certId certName certNo certOrg '
+                                  'certType companyId createDate description isCompliance lastUpdDate memo origin '
+                                  'certStatus bindingProductCount relatedCategory productPostingCategories').split(), 'fixture-23')
+        partial = {'certId': 'fixture-partial', 'availableDate': 'fixture-date',
+                   'brandNewServerKey': 'PRIVATE_SENTINEL'}
+        result = self.run_page(page, [sample20, sample23, partial])
         self.assertEqual(result['status'], 'ok')
         self.assertNotIn('PRIVATE_SENTINEL', json.dumps(result))
         with tempfile.TemporaryDirectory() as tmp:
@@ -149,12 +158,32 @@ class MenuReads(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()):
                 tables = report.COMMANDS[page['key']](report.Dump([tmp]), args())
             self.assertNotIn('_exit', tables)
-            actual = tables['certifications_list'][0]
-            self.assertEqual(actual['certId'], row['certId'])
-            self.assertEqual(actual['bindingProductCount'], 0)
-            self.assertIs(actual['certExistStatus'], False)
-            self.assertEqual(actual['certType'], '')
-            self.assertIn('certType', actual['_blank_reasons'])
+            rows = tables['certifications_list']
+            self.assertEqual(len(rows), 3)
+            self.assertNotIn('companyId', json.dumps(rows))
+            self.assertNotIn('memo', json.dumps(rows))
+            self.assertNotIn('description', json.dumps(rows))
+            self.assertIsNone(rows[0]['bindingProductCount'])
+            self.assertIn('bindingProductCount', rows[0]['missing_fields'])
+            self.assertEqual(rows[0]['binding_product_count_note'], '이 행 응답에 없음')
+            self.assertEqual(rows[2]['unknown_fields'], ['brandNewServerKey'])
+            self.assertEqual(rows[2]['available_date'], 'fixture-date')
+            self.assertEqual(rows[2]['available_date_note'], '만료일 아님(미검증)')
+            self.assertEqual(rows[2]['status_meaning'], 'unverified')
+            self.assertFalse(any('expir' in key.lower() for row in rows for key in row))
+
+    def test_compliance_draft_empty_is_observed_as_zero_rows(self):
+        source = next(p for p in json.loads((Path(__file__).resolve().parents[1] / 'engine/pages.json').read_text())['pages']
+                      if p['key'] == 'compliance-certs')
+        page = copy.deepcopy(source)
+        page['requests'] = [next(job for job in page['requests'] if job.get('reportObservedFieldsOnly'))]
+        response = {'code': 200, 'content': {'list': [], 'total': 0}}
+        result = collect(page, args(), Session([response]), {})
+        self.assertEqual(result['status'], 'ok')
+        coverage = result['coverage'][0]
+        self.assertEqual(coverage['rows'], 0)
+        self.assertIs(coverage['fields_observed'], False)
+        self.assertEqual(coverage['observed_fields'], [])
 
     def test_pagination_completeness_and_bound_context(self):
         page = next(p for p in PAGES if p['key']=='logistics-orders')
