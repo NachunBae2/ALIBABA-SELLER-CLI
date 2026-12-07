@@ -484,7 +484,39 @@ alibaba-manage restore <백업파일> | backups
 | `키체인이 15초 동안 응답하지 않음(잠겨 있거나 GUI 세션이 아님)` (종료 코드 69) | 키체인이 잠겼거나 승인 창이 화면에 안 보임(SSH 등) | 맥 화면의 승인 창 확인 또는 GUI 터미널에서 `security unlock-keychain ~/Library/Keychains/login.keychain-db` 후 다시. 대기 시간은 `ALIBABA_SELLER_KEYCHAIN_TIMEOUT=30`. |
 | `keychain_item_missing` | 저장한 비밀번호를 못 찾음 | 설정의 서비스·이메일과 비밀번호 저장 명령의 서비스·이메일을 같게 맞춰 다시 저장. |
 | `저장된 로그인 쿠키 없음: alibaba-data login --account <계정키>` 또는 `로그인 필요(쿠키 만료): alibaba-data login` | OneTalk 명령이 쓸 로그인이 없거나 만료됨 | `alibaba-data login --account <계정키>` 후 다시 실행. |
+
+### 기계 판독 인증 실패 (`auth_reason`)
+
+일반 조회에서 저장 쿠키가 없으면 첫 페이지의 `saved_cookie_unavailable`에서 `EXIT_LOGIN(3)`으로
+즉시 멈춥니다. 예전처럼 페이지마다 종료 코드 3/5를 남기며 계속하지 않으며, 남은 페이지는
+manifest와 stdout 요약에 `미시도(not_attempted)`로 기록합니다.
+
+인증 실패 시 기존 종료 코드는 그대로 유지되고 stderr의 마지막 줄에
+`{"auth_reason":"…","account":"계정키","next":"운영자 조치"}`가 출력됩니다. 이 줄에는 이메일,
+비밀번호, 쿠키가 포함되지 않습니다. 네트워크 없이 미리 점검하려면
+`alibaba-data auth check --account mystore --json` 또는 모든 계정에 대해
+`alibaba-data auth check --all`을 실행합니다. `credentialSource`는 생략 시 `keychain`이며
+`keychain`, `browser_session`, `saved_login_selector`, `unsupported:<이름>`을 지정할 수 있습니다.
+
+| auth_reason | 기존 종료 코드 | 원인 | 운영자 조치 |
+|---|---:|---|---|
+| `account_not_configured` | 3 | `accounts.json`에 계정 키 없음(빈 계정 목록 포함) | 계정 키 등록 |
+| `account_config_unreadable` | 3 | 설정 읽기/JSON 파싱 실패 또는 계정 값이 객체가 아님 | 파일 권한과 JSON/계정 객체 형식 확인 |
+| `credential_ref_missing` | auth check: 3 / login: 1 | 키체인 서비스/계정 참조 없음 | 두 참조 필드 설정 |
+| `saved_credential_absent` | auth check: 3 / login: 1 | 참조한 키체인 항목 없음 | OS 키체인에 자격 등록 |
+| `credential_store_locked` | 69 | 키체인 잠김 또는 시간 초과 | 키체인 잠금 해제 후 재시도 |
+| `credential_source_unsupported` | 3 | 지원하지 않는 원천(`chun-erp`, `vault` 등) | `keychain` 또는 `browser_session` 사용. 춘 ERP는 오너 전용 IPC만 사용 |
+| `login_selector_unsupported` | 3 | 공식 저장 로그인 선택 UI가 필요하지만 CLI transport가 호출할 수 없음 | keychain 참조 등록 또는 브라우저에서 로그인 후 `login --browser` |
+| `no_browser_session` | 3 | 셀러 로그인 쿠키 없음 | 브라우저 로그인 후 세션 저장 |
+| `multiple_sessions` | 64 | 로그인 프로필이 여러 개 | `--profile`로 하나 선택 |
+| `wrong_account` | 3 | `loginId`와 로그인 셀러 불일치 | 올바른 셀러로 재로그인 |
+| `session_expired` | 2 | 재읽기 후에도 쿠키 만료 또는 캡차(둘을 구분할 수 없음) | 브라우저에서 셀러센터를 열어 캡차 여부를 확인한 뒤 재로그인하고 쿠키 재저장 |
+| `challenge_required` | 5 | 캡차·슬라이더·2단계 인증 | 브라우저에서 사람 확인 완료 |
+| `unknown_auth` | 1 | 분류되지 않은 인증 실패 | stderr를 보존해 지원팀 전달 |
 | `npm.ps1 cannot be loaded because running scripts is disabled on this system.` | PowerShell이 스크립트 실행을 막음 | `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` 실행 후 `npm link` 재시도. 조직 관리 PC는 관리자 정책을 따르기. |
+
+등록표의 `exit`는 인증 점검(`auth check`) 기준입니다. `--login` 경로는 기존 호환 종료 코드 1을
+유지할 수 있으며, Node 소비자는 등록표의 `exit`를 판단에 사용하지 않고 사유와 조치 문구만 읽습니다.
 
 ## 이럴 때 이 명령
 

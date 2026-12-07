@@ -19,6 +19,7 @@ Read-only task tools and their bundled skills cover onboarding, weekly ads and w
 The CLI runs with --transport api, so a gateway call never loops back into the gateway.
 """
 from datetime import date
+import ast
 from hashlib import sha256
 import json
 import os
@@ -37,6 +38,31 @@ DEFAULT_ACCOUNT = "thedozers"
 BLOCKED_ACCOUNTS = ("wonnischoice", "linea")
 ACCOUNT = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+def _auth_reason_next():
+    """Read the Python-owned registry without maintaining an MCP-side copy."""
+    roots = [Path(HERE)]
+    config_path = Path(os.environ.get("SELLER_GW_CONFIG") or Path(HERE) / "config.json")
+    try:
+        roots.append(Path(json.loads(config_path.read_text(encoding="utf-8"))["SELLER_CLI"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    try:
+        candidates = (ancestor / "engine" / "auth_reasons.py"
+                      for root in roots for ancestor in (root, *root.parents))
+        registry = next(path for path in candidates if path.is_file())
+        tree = ast.parse(registry.read_text(encoding="utf-8"), filename=str(registry))
+        assignment = next(node for node in tree.body if isinstance(node, ast.Assign)
+                          and any(isinstance(target, ast.Name) and target.id == "AUTH_REASONS"
+                                  for target in node.targets))
+        value = ast.literal_eval(assignment.value)
+        return {reason: fields["next"] for reason, fields in value.items()}
+    except (OSError, SyntaxError, ValueError, TypeError, KeyError, AttributeError, StopIteration) as exc:
+        print("warning: auth reason registry unavailable; forwarding reason codes without next (%s)" %
+              type(exc).__name__, file=sys.stderr)
+        return {}
+
+
+AUTH_REASON_NEXT = _auth_reason_next()
 JOB_ID = re.compile(r"^[0-9a-f]{12}$")
 RUNS = os.path.join(HERE, "runs")
 SKILLS_EXTENSION = "io.modelcontextprotocol/skills"
@@ -308,6 +334,25 @@ def _pattern(text):
     return "\\n".join(x.strip() for x in text.splitlines() if x.strip())[-1500:]
 
 
+def auth_failure(stderr, rc=None):
+    """Last valid auth contract line wins; unrelated JSON diagnostics are ignored."""
+    if not rc:
+        return {}
+    for line in reversed((stderr or "").splitlines()):
+        try:
+            value = json.loads(line)
+        except ValueError:
+            continue
+        reason = value.get("auth_reason") if isinstance(value, dict) else None
+        if not isinstance(reason, str):
+            continue
+        if not AUTH_REASON_NEXT:
+            return {"auth_reason": reason}
+        if reason in AUTH_REASON_NEXT:
+            return {"auth_reason": reason, "next": AUTH_REASON_NEXT[reason]}
+    return {}
+
+
 def _count(data):
     """(mode, n) of the rows in one CLI JSON answer, so the caller can compare two runs.
     'list' = len of the first row list found, 'flat' = items of a flat row object."""
@@ -339,9 +384,12 @@ def execute_cli(argv, require_full_week=False):
         passed = {"mode": _count(data)[0], "rows": _count(data)[1], "stderr": _pattern(proc.stderr)}
         out = {"success": proc.returncode == 0, "rc": proc.returncode, "data": data,
                "stdout": proc.stdout, "stderr": proc.stderr[-20000:], "passed": passed}
+        out.update(auth_failure(proc.stderr, proc.returncode))
         if require_full_week and out["success"] and "아직 집계 전" in proc.stderr:
             out.update(success=False, reason="period_clipped")
     except subprocess.TimeoutExpired:
+        # A timeout has no child return code and may leave a partial stderr line; do not
+        # promote an unconfirmed auth reason from a process that did not finish.
         out = {"success": False, "rc": None, "reason": "timeout_1800s", "data": None}
     except OSError as e:
         out = {"success": False, "rc": None, "reason": type(e).__name__, "data": None}
@@ -433,9 +481,13 @@ def weekly_report(node, cli, account, start, end):
                            "rows": rows if reason is None else None}
         if reason:
             sections[table]["reason"] = reason
+            sections[table].update({key: output[key] for key in ("auth_reason", "next") if key in output})
     success = all(section["success"] for section in sections.values())
-    return {"success": success, "rc": 0 if success else 1,
-            "data": {"requested_period": {"start": start, "end": end}, "sections": sections}}
+    answer = {"success": success, "rc": 0 if success else 1,
+              "data": {"requested_period": {"start": start, "end": end}, "sections": sections}}
+    auth = next((section for section in sections.values() if section.get("auth_reason")), {})
+    answer.update({key: auth[key] for key in ("auth_reason", "next") if key in auth})
+    return answer
 
 
 def task_tool(name, args):

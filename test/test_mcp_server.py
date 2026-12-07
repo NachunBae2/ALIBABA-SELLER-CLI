@@ -2,6 +2,7 @@ from hashlib import sha256
 import importlib.util
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,8 @@ PATH = Path(__file__).resolve().parents[1] / 'accio' / 'gateway-server' / 'mcp_s
 SPEC = importlib.util.spec_from_file_location('seller_mcp_server', PATH)
 MCP = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MCP)
+sys.path.insert(0, str(PATH.parents[2] / 'engine'))
+import auth_reasons
 
 
 def body(answer):
@@ -24,6 +27,101 @@ def tool(name, **arguments):
 
 
 class McpCoverage(unittest.TestCase):
+    def run_isolated_server(self, root, config=None):
+        server = Path(root) / 'gateway' / 'mcp_server.py'
+        server.parent.mkdir(parents=True)
+        shutil.copy2(PATH, server)
+        config_path = Path(root) / 'gateway-config.json'
+        if config is not None:
+            config_path.write_text(json.dumps(config), encoding='utf-8')
+        request = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}) + '\n'
+        env = {'SELLER_GW_CONFIG': str(config_path)}
+        return subprocess.run([sys.executable, str(server)], input=request, text=True,
+                              capture_output=True, cwd=PATH.parents[2], env=env, check=False)
+
+    def test_standalone_server_without_registry_starts_and_lists_tools(self):
+        with tempfile.TemporaryDirectory() as td:
+            proc = self.run_isolated_server(td)
+        self.assertEqual(proc.returncode, 0)
+        self.assertTrue(json.loads(proc.stdout)['result']['tools'])
+        self.assertEqual(proc.stderr.count('warning: auth reason registry unavailable'), 1)
+
+    def test_server_finds_registry_via_configured_seller_cli(self):
+        with tempfile.TemporaryDirectory() as td:
+            proc = self.run_isolated_server(td, {'SELLER_CLI': str(PATH.parents[2] / 'bin' / 'alibaba-data.mjs')})
+        self.assertEqual(proc.returncode, 0)
+        self.assertTrue(json.loads(proc.stdout)['result']['tools'])
+        self.assertEqual(proc.stderr, '')
+
+    def test_nonliteral_registry_warns_but_server_starts(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / 'seller'
+            (root / 'engine').mkdir(parents=True)
+            (root / 'bin').mkdir()
+            (root / 'engine' / 'auth_reasons.py').write_text('AUTH_REASONS = dict()\n', encoding='utf-8')
+            proc = self.run_isolated_server(Path(td) / 'install',
+                                            {'SELLER_CLI': str(root / 'bin' / 'alibaba-data.mjs')})
+        self.assertEqual(proc.returncode, 0)
+        self.assertTrue(json.loads(proc.stdout)['result']['tools'])
+        self.assertEqual(proc.stderr.count('warning: auth reason registry unavailable'), 1)
+
+    def test_node_marker_and_mcp_ast_read_identical_registry(self):
+        script = "import('./lib/cli.mjs').then(m => console.log(JSON.stringify(m.authReasons())))"
+        node = subprocess.run(['node', '-e', script], cwd=PATH.parents[2], text=True,
+                              capture_output=True, check=True)
+        registry = json.loads(node.stdout)
+        self.assertEqual(MCP.AUTH_REASON_NEXT,
+                         {reason: fields['next'] for reason, fields in registry.items()})
+
+    def test_execute_cli_extracts_machine_readable_auth_failure(self):
+        contract = {"auth_reason": "no_browser_session", "account": "fixture", "next": "브라우저 로그인"}
+        proc = subprocess.CompletedProcess([], 3, "", "detail\n" + json.dumps(contract, ensure_ascii=False) + "\n")
+        with patch.object(MCP.subprocess, "run", return_value=proc):
+            got = MCP.execute_cli(["node", str(PATH)])
+        self.assertEqual(got["rc"], 3)
+        self.assertEqual(got["auth_reason"], "no_browser_session")
+        self.assertEqual(got["next"], auth_reasons.AUTH_REASONS["no_browser_session"]["next"])
+
+    def test_auth_contract_requires_failure_and_registered_reason(self):
+        registered = json.dumps({"auth_reason": "no_browser_session", "next": "untrusted"})
+        unknown = json.dumps({"auth_reason": "invented", "next": "untrusted"})
+        self.assertEqual(MCP.auth_failure(registered, 0), {})
+        self.assertEqual(MCP.auth_failure(unknown, 3), {})
+        self.assertNotEqual(MCP.auth_failure(registered, 3)["next"], "untrusted")
+        for invalid in ([], {}, 7, None):
+            with self.subTest(invalid=invalid):
+                line = json.dumps({"auth_reason": invalid})
+                self.assertEqual(MCP.auth_failure(line, 3), {})
+
+    def test_missing_registry_forwards_reason_without_next(self):
+        line = json.dumps({'auth_reason': 'no_browser_session', 'next': 'untrusted'})
+        with patch.object(MCP, 'AUTH_REASON_NEXT', {}):
+            self.assertEqual(MCP.auth_failure(line, 3), {'auth_reason': 'no_browser_session'})
+
+    def test_read_tools_preserve_auth_contract_and_redact_secrets(self):
+        failure = {"success": False, "rc": 3, "auth_reason": "no_browser_session",
+                   "next": "synthetic operator action", "data": None, "stderr": ""}
+        rendered = MCP.result(failure, True)
+        with patch.object(MCP, "read", return_value=rendered):
+            answers = [
+                tool("seller_weekly_ads", account="fixture", start="2026-01-04", end="2026-01-10"),
+                tool("seller_central_read", command="ads campaigns", account="fixture"),
+            ]
+        responses = [dict(failure, data=None),
+                     {"success": True, "rc": 0, "data": {"store_summary": []}, "stderr": ""},
+                     {"success": True, "rc": 0, "data": {"inquiry_stats": []}, "stderr": ""}]
+        with patch.object(MCP, "read_commands", return_value={x[0] for x in MCP.WEEKLY_REPORT_SOURCES}), \
+             patch.object(MCP, "cli_argv", return_value=("node", str(PATH))), \
+             patch.object(MCP, "execute_cli", side_effect=responses), \
+             patch.object(MCP, "start_job", side_effect=lambda job, name, operation, *args: (job, MCP.result(operation(*args), True))):
+            answers.append(tool("seller_weekly_report", account="fixture", start="2026-01-04", end="2026-01-10"))
+        for answer in answers:
+            value = body(answer)
+            self.assertEqual(value["auth_reason"], "no_browser_session")
+            self.assertTrue(value["next"])
+            text = json.dumps(value, ensure_ascii=False)
+            for secret in ("FAKE_SECRET_VALUE", "private@example.test", "FAKE_COOKIE_STRING"):
+                self.assertNotIn(secret, text)
     def test_mcp_value_flags_equal_cli_flags_with_value_single_source(self):
         source = Path(__file__).resolve().parents[1] / 'lib' / 'flags-with-value.json'
         expected = set(json.loads(source.read_text(encoding='utf-8')))

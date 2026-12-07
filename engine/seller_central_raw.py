@@ -28,6 +28,7 @@ from http_session import aside_command
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cookie_store  # noqa: E402
 import secret_store  # noqa: E402
+import auth_reasons  # noqa: E402
 from ad_capture_status import response_error  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -39,6 +40,14 @@ REDACT = re.compile(r"((?:[\w-]*(?:csrf|xsrf|token)[\w-]*|_m_h5_tk(?:_enc)?)=)[^
 REDACT_JSON = re.compile(r"(\\?\"[\w-]*(?:csrf|xsrf)[\w-]*\\?\"\s*:\s*\\?\")[^\"\\]+", re.I)
 EXIT_SESSION, EXIT_ACCOUNT, EXIT_SECRET, EXIT_BLOCKED = 2, 3, 4, 5
 EXIT_LOGIN = 3  # login needed: no saved cookies, or still expired after one re-read from the browser
+AUTH_INTERRUPTION_EXITS = {
+    "session_expired": EXIT_SESSION,
+    "session_expired_or_captcha": EXIT_SESSION,
+    "wrong_account": EXIT_ACCOUNT,
+    "login_expired": EXIT_LOGIN,
+    "saved_cookie_unavailable": EXIT_LOGIN,
+    "bot_blocked": EXIT_BLOCKED,
+}
 LOGIN_URL = re.compile(r"^https?://(?:login|passport)\.(?:[\w-]+\.)*alibaba\.com", re.I)
 
 
@@ -425,6 +434,27 @@ def scan(paths):
     return hits
 
 
+MANIFEST_SUM_METRICS = ('collectionTabOpens', 'refreshTabOpens', 'httpRequests', 'asideCalls',
+                        'cookieRefreshes', 'replBatches', 'elapsedSeconds')
+
+
+def valid_manifest_page(page):
+    """Whether a cached page has the minimum schema needed by merge and aggregation."""
+    if not isinstance(page, dict) or not isinstance(page.get("key"), str) or not page["key"]:
+        return False
+    if not isinstance(page.get("status"), str):
+        return False
+    if any(not isinstance(page.get(field), int) or isinstance(page[field], bool) or page[field] < 0
+           for field in ("records", "replays", "tables")):
+        return False
+    metrics = page.get("metrics", {})
+    if not isinstance(metrics, dict):
+        return False
+    return all(key not in metrics or
+               (isinstance(metrics[key], (int, float)) and not isinstance(metrics[key], bool))
+               for key in MANIFEST_SUM_METRICS)
+
+
 def main(argv=None):
     a = parse_args(argv if argv is not None else sys.argv[1:])
     pages = load_pages()
@@ -438,18 +468,52 @@ def main(argv=None):
         return 0
     if not a.account:
         raise SystemExit("--account is required")
-    acc = load_account(a.config, a.account)
+    try:
+        acc = load_account(a.config, a.account)
+    except (OSError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        auth_reasons.emit("account_config_unreadable", a.account)
+        return EXIT_ACCOUNT
+    except SystemExit as exc:
+        print(str(exc), file=sys.stderr)
+        auth_reasons.emit("account_not_configured", a.account)
+        return EXIT_ACCOUNT
+    if not isinstance(acc, dict):
+        auth_reasons.emit("account_config_unreadable", a.account)
+        return EXIT_ACCOUNT
+    # Cookie-backed reads and plain browser imports do not need credentials.
+    # Reject unusable credential sources only when this invocation will sign in.
+    if a.login or a.sign_in:
+        source = auth_reasons.credential_source(acc)
+        if source == "saved_login_selector":
+            auth_reasons.emit("login_selector_unsupported", a.account)
+            return EXIT_ACCOUNT
+        unsupported = auth_reasons.unsupported(acc)
+        if unsupported:
+            auth_reasons.emit("credential_source_unsupported", a.account, unsupported)
+            return EXIT_ACCOUNT
     if a.login:
         st = login(acc)
         print(json.dumps({"account": a.account, "login": st}, ensure_ascii=False))
-        return 0 if st in ("signed_in", "already_signed_in") else 69 if st.startswith("keychain_timeout") else 1
+        if st in ("signed_in", "already_signed_in"):
+            return 0
+        reason = ("credential_store_locked" if st.startswith("keychain_timeout") else
+                  "credential_ref_missing" if st == "no_keychain_config" else
+                  "saved_credential_absent" if st == "keychain_item_missing" else "unknown_auth")
+        auth_reasons.emit(reason, a.account)
+        return 69 if reason == "credential_store_locked" else 1
     if a.browser_login:
         try:
             if a.sign_in and a.browser_login == "aside":
                 raise secret_store.StoreError("--sign-in 은 --browser chrome|edge 에만")
             rec = cookie_store.capture(acc, a.browser_login, a.profile, a.via_cdp, udd=a.user_data_dir, signin=a.sign_in)
+        except secret_store.KeychainTimeout as e:
+            print("오류: %s" % e, file=sys.stderr)
+            auth_reasons.emit("credential_store_locked", a.account)
+            return e.code
         except secret_store.StoreError as e:
             print("오류: %s" % e, file=sys.stderr)
+            auth_reasons.emit(getattr(e, "auth_reason", "unknown_auth"), a.account)
             return e.code
         print(json.dumps({"account": a.account, "login": "saved", **cookie_store.summary(rec)}, ensure_ascii=False))
         return 0
@@ -488,14 +552,51 @@ def main(argv=None):
     manifest = {"account": a.account, "start": a.start_d.isoformat(), "end": a.end_d.isoformat(),
                 "generatedAt": dt.datetime.now().astimezone().isoformat(timespec="seconds"), "pages": []}
     files, code = [], 0
-    for pg in pages:
+    existing_manifest = None
+    prior_manifest = None
+    prior_manifest_path = os.path.join(out_dir, "manifest.json")
+    manifest_problem = None
+    discarded_manifest_pages = 0
+    if os.path.isfile(prior_manifest_path):
+        try:
+            with open(prior_manifest_path, encoding="utf-8") as fh:
+                candidate = json.load(fh)
+            if not isinstance(candidate, dict):
+                manifest_problem = "resume manifest must be a JSON object"
+            elif not isinstance(candidate.get("pages"), list):
+                manifest_problem = "resume manifest pages must be a list"
+            else:
+                cached_pages = candidate["pages"]
+                candidate["pages"] = [page for page in cached_pages if valid_manifest_page(page)]
+                discarded_manifest_pages += len(cached_pages) - len(candidate["pages"])
+                if (candidate.get("start"), candidate.get("end")) == (a.start_d.isoformat(), a.end_d.isoformat()):
+                    existing_manifest = candidate
+                else:
+                    manifest_problem = "resume range differs from existing dump; choose a separate output folder"
+        except (OSError, ValueError):
+            manifest_problem = "resume manifest is unreadable or invalid JSON"
+    if a.resume and manifest_problem:
+        reusable_raw = any(os.path.isfile(os.path.join(out_dir, "raw", pg["key"] + ".jsonl"))
+                           for pg in pages)
+        if reusable_raw:
+            print(manifest_problem, file=sys.stderr)
+            return 1
+        # With no cache to reuse, the manifest cannot contribute any progress.  Ignore a broken or
+        # differently ranged one and restore the fresh-collection behavior.
+    if a.resume:
+        prior_manifest = existing_manifest
+    def mark_remaining_not_attempted(page_index):
+        for pending in pages[page_index + 1:]:
+            summary = {"key": pending["key"], "status": "not_attempted", "records": 0,
+                       "replays": 0, "tables": 0, "metrics": {}}
+            summary.update(page_meta(pending, a))
+            manifest["pages"].append(summary)
+            print("%-28s %-15s 미시도(not_attempted)" %
+                  (pending["key"], "not_attempted"), flush=True)
+    for page_index, pg in enumerate(pages):
         previous = []
         prior_path = os.path.join(out_dir, "raw", pg["key"] + ".jsonl")
         if a.resume and os.path.isfile(prior_path):
-            with open(os.path.join(out_dir, "manifest.json"), encoding="utf-8") as fh:
-                prior_manifest = json.load(fh)
-            if (prior_manifest.get("start"), prior_manifest.get("end")) != (a.start_d.isoformat(), a.end_d.isoformat()):
-                raise SystemExit("resume range differs from existing dump; choose a separate output folder")
             with open(prior_path, encoding="utf-8") as fh:
                 previous = [json.loads(line) for line in fh if line.strip()]
         res = run_capture(pg, acc, a, previous)
@@ -550,17 +651,9 @@ def main(argv=None):
         print("%-28s %-15s records=%s replays=%s tables=%s" % (pg["key"], st, summary["records"], summary["replays"], summary["tables"]), flush=True)
         if st != "ok":
             code = code or (3 if pg.get("rangeReplay") or pg.get("operationLogs") else 5)
-        if st in ("session_expired", "session_expired_or_captcha"):
-            code = EXIT_SESSION
-            break
-        if st == "wrong_account":
-            code = EXIT_ACCOUNT
-            break
-        if st == "login_expired":
-            code = EXIT_LOGIN
-            break
-        if st == "bot_blocked":
-            code = EXIT_BLOCKED
+        if st in AUTH_INTERRUPTION_EXITS:
+            code = AUTH_INTERRUPTION_EXITS[st]
+            mark_remaining_not_attempted(page_index)
             break
         if st != "ok":  # a runner that died (aside_failed, chrome_failed, ...) is a failure, not an empty page
             print("%s: %s %s" % (pg["key"], st, res.get("detail") or ""), file=sys.stderr)
@@ -568,17 +661,28 @@ def main(argv=None):
                 print(note, file=sys.stderr)
             code = code or 1
     mp =os.path.join(out_dir, "manifest.json")
-    if os.path.exists(mp):  # rerun of some pages into an existing folder: keep the other pages' entries
-        try:
-            with open(mp, encoding="utf-8") as fh:
-                prev = json.load(fh)
-            done = {p["key"] for p in manifest["pages"]}
-            manifest["pages"] = [p for p in prev.get("pages", []) if p.get("key") not in done] + manifest["pages"]
-        except (OSError, ValueError):
-            pass
-    manifest['metrics'] = {key: sum(page.get('metrics', {}).get(key, 0) for page in manifest['pages'])
-                           for key in ('collectionTabOpens', 'refreshTabOpens', 'httpRequests', 'asideCalls', 'cookieRefreshes', 'replBatches', 'elapsedSeconds')}
-    manifest['transport'] = sorted({p.get('metrics', {}).get('transport', a.transport) for p in manifest['pages']})
+    merge_manifest = prior_manifest if a.resume else existing_manifest
+    if merge_manifest:  # rerun of some pages into an existing folder: keep valid cached page entries
+        done = {p["key"] for p in manifest["pages"]}
+        retained = [p for p in merge_manifest["pages"]
+                    if valid_manifest_page(p)
+                    if p.get("key") not in done
+                    and (not a.resume or p.get("status") != "ok"
+                         or os.path.isfile(os.path.join(out_dir, "raw", str(p.get("key")) + ".jsonl")))]
+        manifest["pages"] = retained + manifest["pages"]
+    if discarded_manifest_pages:
+        print("ignored %d invalid manifest page entries" % discarded_manifest_pages, file=sys.stderr)
+    manifest['metrics'] = {
+        key: sum(value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
+                 for page in manifest['pages']
+                 for value in [page.get('metrics', {}).get(key, 0)])
+        for key in MANIFEST_SUM_METRICS
+    }
+    manifest['transport'] = sorted({
+        value if isinstance(value, str) else a.transport
+        for page in manifest['pages']
+        for value in [page.get('metrics', {}).get('transport', a.transport)]
+    })
     with open(mp, "w", encoding="utf-8") as fh:
         json.dump(manifest, fh, ensure_ascii=False, indent=1)
     files.append(mp)
@@ -596,13 +700,19 @@ def main(argv=None):
         import inquiry_attribution
         inquiry_attribution.main([out_dir])
     stop = {"session_expired": "session expired -> alibaba-data login, then rerun",
+            "session_expired_or_captcha": "session expired or captcha -> open Seller Central in a browser to check, then rerun",
             "wrong_account": "the browser is signed in to a different seller than loginId -> sign in as loginId, then rerun",
             "login_expired": "saved login cookies expired, still expired after one re-read from the source browser"
                              " -> sign in to Seller Central in that browser, then alibaba-data login --browser ...",
+            "saved_cookie_unavailable": "no saved login cookies -> alibaba-data login --browser ..., then rerun",
             "bot_blocked": "Alibaba answered with a bot check (slider/captcha) also in an off-screen window"
                            " -> rerun later, or renew login"}
     if code and st in stop:
         print(stop[st], file=sys.stderr)
+        auth_reasons.emit({"session_expired": "session_expired", "session_expired_or_captcha": "session_expired",
+                           "wrong_account": "wrong_account", "login_expired": "session_expired",
+                           "saved_cookie_unavailable": "no_browser_session",
+                           "bot_blocked": "challenge_required"}.get(st, "unknown_auth"), a.account)
     return code
 
 
