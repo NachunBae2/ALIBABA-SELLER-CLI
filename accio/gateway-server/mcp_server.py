@@ -49,7 +49,7 @@ BLOCKED_ACCOUNTS = ("wonnischoice", "linea")
 ACCOUNT = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 JOB_ID = re.compile(r"^[0-9a-f]{12}$")
-RUNS = os.path.join(HERE, "runs")
+RUNS = os.environ.get("SELLER_GW_RUNS", os.path.join(HERE, "runs"))
 SKILLS_EXTENSION = "io.modelcontextprotocol/skills"
 SKILL_URIS = {
     f"skill://{name}/SKILL.md": name

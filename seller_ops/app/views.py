@@ -122,13 +122,19 @@ def case(company, case_id):
     for delivery in deliveries:
         key = (delivery["language"], delivery["version"])
         grouped[key] = grouped.get(key, 0) + 1
+    sensitive = {"street", "city", "postal_code", "country", "recipient", "phone", "company_name"}
+    history = [
+        {**item, "from": _masked(item.get("from")), "to": _masked(item.get("to"))}
+        if item.get("field") in sensitive else item
+        for item in extraction.get("field_history", [])
+    ]
     return {
         "company_id": company,
         "case_id": case_id,
         "position": service.case_position(case_id),
         "timeline": timeline,
         "fields": present + missing,
-        "field_history": extraction.get("field_history", []),
+        "field_history": history,
         "orders": orders,
         "quotes": quotes,
         "deliveries": [{"language": key[0], "version": key[1], "count": count} for key, count in grouped.items()],

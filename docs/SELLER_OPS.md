@@ -60,6 +60,12 @@ Telegram은 `chat_id`를 `target`으로 지정한다.
 
 기본 실행은 네트워크를 사용하지 않는 mock이며 실제 발송은 `SELLER_OPS_NOTIFY_LIVE=1`을 명시한 경우에만 허용된다.
 
+`SELLER_OPS_NOTIFY_FAKE`와 `SELLER_OPS_NOTIFY_TEST_SLEEP_ZERO`는 합성 응답 파일과 대기 없는 재시도를 사용하는 시험 전용 환경 변수다.
+
+시험 전용 가짜 전송기와 `SELLER_OPS_NOTIFY_LIVE=1`은 동시에 사용할 수 없다.
+
+게이트웨이 작업 결과는 기본적으로 `accio/gateway-server/runs`에 저장되며 `SELLER_GW_RUNS`로 위치를 바꿀 수 있다.
+
 신규 문의 감시는 상주 프로세스가 아니라 `sales watch --source snapshot.json --once true`로 한 번 실행한다.
 
 cron 예시는 `*/5 * * * * alibaba-ops --company seller-a sales watch --source /safe/inquiries.json --once true`이다.

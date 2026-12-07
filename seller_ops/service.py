@@ -1,7 +1,7 @@
 """The single application-service API used by both CLI and MCP."""
 
 from datetime import datetime, timezone
-import hashlib, json, shutil, uuid, subprocess, time
+import hashlib, json, os, shutil, uuid, subprocess, time
 from pathlib import Path
 from .store import Store
 from .money import total
@@ -955,9 +955,15 @@ class SellerOps:
                 if not exc.retryable or attempts >= int(max_retries):
                     status = "failed"
                     break
-                (sleep or time.sleep)(float(exc.retry_after or 2 ** (attempts - 1)))
+                delay = 0 if os.environ.get("SELLER_OPS_NOTIFY_TEST_SLEEP_ZERO") == "1" else float(exc.retry_after or 2 ** (attempts - 1))
+                (sleep or time.sleep)(delay)
         obj = {"id": uid("notification"), "channel_id": channel_id, "event_type": event_type, "case_id": case_id, "message": safe_message, "status": status, "attempts": attempts, "error_code": code, "created_at": now()}
         self.s.put("notification", obj["id"], obj)
+        if status == "sent":
+            evidence = {"ok": True, "error_code": None, "retryable": False, "checked_at": now(), "result": "passed"}
+            channel["last_test"] = evidence
+            self.s.put("channel", channel_id, channel)
+            self.s.put("setup", "channels", {"id": "channels", "passed": True, "evidence": evidence})
         fingerprint = hashlib.sha256(json.dumps({"channel_id": channel_id, "event_type": event_type, "case_id": case_id}, sort_keys=True).encode()).hexdigest()
         self.s.cx.execute("INSERT INTO idempotency VALUES(?,?,?,?)", ("notification", key, fingerprint, obj["id"]))
         self.s.cx.commit()

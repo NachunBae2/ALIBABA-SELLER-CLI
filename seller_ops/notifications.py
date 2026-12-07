@@ -33,23 +33,31 @@ def resolve_secret(reference):
 
 
 def _fake(payload):
+    """Use the file-backed, test-only transport selected by the environment."""
     path = os.environ.get("SELLER_OPS_NOTIFY_FAKE")
     if not path:
         return None
+    if os.environ.get("SELLER_OPS_NOTIFY_LIVE") == "1":
+        raise TransportError("fake_and_live_conflict")
     source = Path(path)
-    state_path = source.with_suffix(source.suffix + ".state")
-    log_path = source.with_suffix(source.suffix + ".sent")
+    state_path = source.parent / ".notify-fake-state.json"
+    log_path = source.parent / "sent.jsonl"
     plan = json.loads(source.read_text())
-    index = int(state_path.read_text()) if state_path.exists() else 0
-    response = (plan.get("responses") or [{"status": 200}])[min(index, len(plan.get("responses") or [{}]) - 1)]
-    state_path.write_text(str(index + 1))
-    with log_path.open("a") as stream:
-        stream.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    states = json.loads(state_path.read_text()) if state_path.exists() else {}
+    channel = payload["kind"]
+    index = int(states.get(channel, 0))
+    responses = plan.get(channel, plan.get("responses", [{"status": 200}]))
+    response = responses[min(index, len(responses) - 1)]
+    states[channel] = index + 1
+    state_path.write_text(json.dumps(states, sort_keys=True))
     status = int(response.get("status", 200))
     if response.get("timeout"):
         raise TransportError("timeout", ambiguous=True)
     if status >= 400:
         raise TransportError(str(status), status == 429 or status >= 500, retry_after=response.get("retry_after"))
+    # Test-only evidence deliberately records no target, token, or message body.
+    with log_path.open("a") as stream:
+        stream.write(json.dumps({"channel": channel, "attempt": index + 1, "redacted_body_length": len(payload["message"])}, ensure_ascii=False) + "\n")
     return {"status": status}
 
 
