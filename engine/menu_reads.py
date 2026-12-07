@@ -1,9 +1,27 @@
 """Allowlisted seller-menu reads; filter both saved responses and replayed dumps."""
 import json
+import re
 import sys
 from http_session import SessionError, compact, scrub
 
 SUCCESS = (0, 200, '0', '200')
+EMAIL = re.compile(r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+')
+PHONE_CANDIDATE = re.compile(r'(?<![\w+])(?:\+\d[\d\s().-]{5,}\d|(?:\(?\d+\)?[ .-])+\d+)(?!\w)')
+
+
+def redact_free_text(value):
+    """Redact contact details without treating dates and opaque numeric IDs as phones."""
+    if not isinstance(value, str):
+        return value
+
+    def redact_phone(match):
+        candidate = match.group(0)
+        digits = re.sub(r'\D', '', candidate)
+        # A leading + is an explicit phone signal. Otherwise require enough digits
+        # to distinguish common separated phone forms from ISO dates and times.
+        return '[phone]' if candidate.startswith('+') or len(digits) >= 9 else candidate
+
+    return PHONE_CANDIDATE.sub(redact_phone, EMAIL.sub('[email]', value))
 
 
 def failure(status, value, page=None):
@@ -54,22 +72,23 @@ def parse_sse(text, module):
     return {'code': events[0]['code'], 'message': events[0].get('message'), 'data': payload}
 
 
-def _safe_field_value(value):
+def _safe_field_value(value, trust_projection=False):
     """Retain simple values, but describe containers without retaining their leaves."""
     if value is None or isinstance(value, (str, int, float, bool)):
         return value
-    if isinstance(value, list) and all(isinstance(item, (str, int, float)) and not isinstance(item, bool)
-                                       for item in value):
-        return value
     if isinstance(value, dict):
-        if (set(value) == {'type', 'keys'} and value.get('type') in ('object', 'list')
+        if (trust_projection and set(value) == {'type', 'count'} and value.get('type') == 'list'
+                and type(value.get('count')) is int and value['count'] >= 0):
+            return {'type': 'list', 'count': value['count']}
+        if (trust_projection and set(value) == {'type', 'keys'} and value.get('type') in ('object', 'list')
                 and isinstance(value.get('keys'), list)
                 and all(isinstance(key, str) for key in value['keys'])):
-            return {'type': value['type'], 'keys': sorted(value['keys'])}
-        return {'type': 'object', 'keys': sorted(str(key) for key in value)}
+            keys = value['keys']
+            return {'type': value['type'], 'keys': sorted(set('#' if key.isdigit() else key for key in keys))[:20]}
+        keys = ('#' if str(key).isdigit() else str(key) for key in value)
+        return {'type': 'object', 'keys': sorted(set(keys))[:20]}
     if isinstance(value, list):
-        keys = {str(key) for item in value if isinstance(item, dict) for key in item}
-        return {'type': 'list', 'keys': sorted(keys)}
+        return {'type': 'list', 'count': len(value)}
     return None
 
 
@@ -93,16 +112,22 @@ def project(value, page, observe_unknown_fields=False):
             parent, _, leaf = field.rpartition('.')
             obj = get_path(row, parent) if parent else row
             if isinstance(obj, dict) and leaf in obj:
-                safe_value = _safe_field_value(val)
-                if page['key'] == 'certifications-list' and field == 'verifyErrorMsg':
-                    safe_value = scrub(safe_value)
+                if page['key'] == 'certifications-list':
+                    safe_value = _safe_field_value(val, trust_projection=not observe_unknown_fields)
+                    if field == 'verifyErrorMsg':
+                        safe_value = redact_free_text(safe_value)
+                else:
+                    safe_value = val if val is None or isinstance(val, (str, int, float, bool)) else None
+                    if safe_value is None and val is not None:
+                        continue
                 set_path(item, field, safe_value)
         if page['key'] == 'certifications-list':
             # Preserve only unexpected key names, never their values.
             prior = row.get('unknown_fields') if isinstance(row.get('unknown_fields'), list) else []
             discovered = (set(row) - set(contract['fields']) - set(contract.get('ignoredFields', []))
                           - {'unknown_fields', 'unknown_fields_observed'})
-            observed = observe_unknown_fields or row.get('unknown_fields_observed') is True or 'unknown_fields' in row
+            observed = (observe_unknown_fields or row.get('unknown_fields_observed') is True
+                        or isinstance(row.get('unknown_fields'), list))
             item['unknown_fields'] = (sorted(discovered | {name for name in prior if isinstance(name, str)})
                                       if observed else None)
             item['unknown_fields_observed'] = observed
@@ -194,7 +219,7 @@ def report_menu(dump, args, page):
 def certification_row(item, fields):
     """Describe an Auth Center row without assigning undocumented semantics."""
     row = {('available_date' if field == 'availableDate' else field):
-           (scrub(item.get(field)) if field == 'verifyErrorMsg' else item.get(field))
+           (redact_free_text(item.get(field)) if field == 'verifyErrorMsg' else item.get(field))
            for field in fields}
     row['missing_fields'] = [field for field in fields if field not in item]
     observed = item.get('unknown_fields_observed') is True

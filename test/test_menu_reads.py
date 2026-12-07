@@ -13,7 +13,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'engine'))
 import report
 from http_collect import collect, get_path, set_path
-from menu_reads import failure, parse_sse, project
+from menu_reads import failure, parse_sse, project, redact_free_text
 
 PAGES = [p for p in json.loads((Path(__file__).resolve().parents[1] / 'engine/pages.json').read_text())['pages'] if p.get('menuRead')]
 CONTEXT = {'code': 200, 'data': {'userInfo': {'aliId': 'fixture-seller', 'memberType': 'fixture-member', 'locale': 'en_US', 'tenantInfo': {'site': 'ZZ', 'tenant': 'ZZ'}}}}
@@ -191,7 +191,7 @@ class MenuReads(unittest.TestCase):
             self.assertEqual(rows[1]['relatedCategory'],
                              {'type': 'object', 'keys': ['categoryId', 'privateLeaf']})
             self.assertEqual(rows[1]['productPostingCategories'],
-                             {'type': 'list', 'keys': ['nestedCode']})
+                             {'type': 'list', 'count': 1})
             self.assertEqual(rows[1]['bindProdAction'],
                              {'type': 'object', 'keys': ['actionName']})
             self.assertEqual(rows[0]['verifyErrorMsg'], 'contact [email] or [phone]')
@@ -209,6 +209,45 @@ class MenuReads(unittest.TestCase):
             self.assertIn('; ', saved_csv)
             for marker in forbidden:
                 self.assertNotIn(marker, saved_csv + stdout.getvalue())
+
+    def test_verify_error_message_uses_contact_only_redaction(self):
+        source = ('mail private@example.test, +82 10-1234-5678, (02) 123-4567; '
+                  'date 2026-12-07 id 1601234567890')
+        self.assertEqual(
+            redact_free_text(source),
+            'mail [email], [phone], [phone]; date 2026-12-07 id 1601234567890')
+
+    def test_non_certification_projection_still_drops_containers(self):
+        page = next(p for p in PAGES if p['key'] == 'orders-refunds')
+        row = {'id': ['fixture-id'], 'issueStatus': {'value': 'fixture-status'}}
+        safe = project(payload(page, [row]), page)
+        projected = get_path(safe, page['menuRead']['path'])[0]
+        self.assertNotIn('id', projected)
+        self.assertNotIn('issueStatus', projected)
+
+    def test_certification_container_summaries_are_bounded_and_unspoofable(self):
+        page = next(p for p in PAGES if p['key'] == 'certifications-list')
+        numeric_and_many = {str(i): 'private' for i in range(25)}
+        numeric_and_many.update({f'key{i:02d}': 'private' for i in range(25)})
+        rows = [{
+            'relatedCategory': numeric_and_many,
+            'productPostingCategories': ['private-a', 'private-b'],
+            'bindProdAction': {'type': 'object', 'keys': ['spoofed-private-key']},
+        }]
+        safe = project(payload(page, rows), page, observe_unknown_fields=True)
+        row = get_path(safe, page['menuRead']['path'])[0]
+        self.assertEqual(row['productPostingCategories'], {'type': 'list', 'count': 2})
+        self.assertLessEqual(len(row['relatedCategory']['keys']), 20)
+        self.assertIn('#', row['relatedCategory']['keys'])
+        self.assertEqual(row['bindProdAction'], {'type': 'object', 'keys': ['keys', 'type']})
+        self.assertNotIn('spoofed-private-key', json.dumps(row))
+
+    def test_http_collect_dump_text_preserves_dates(self):
+        page = next(p for p in PAGES if p['key'] == 'certifications-list')
+        result = self.run_page(page, [{'certId': '1601234567890', 'availableDate': '2026-12-07'}])
+        self.assertEqual(result['status'], 'ok')
+        self.assertIn('2026-12-07', result['records'][0]['text'])
+        self.assertIn('1601234567890', result['records'][0]['text'])
 
     def test_legacy_certification_dump_marks_unknown_fields_unobserved(self):
         page = next(p for p in PAGES if p['key'] == 'certifications-list')
