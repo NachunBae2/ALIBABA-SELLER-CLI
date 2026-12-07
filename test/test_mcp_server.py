@@ -24,6 +24,14 @@ def tool(name, **arguments):
 
 
 class McpCoverage(unittest.TestCase):
+    def test_mcp_value_flags_equal_cli_flags_with_value_single_source(self):
+        source = Path(__file__).resolve().parents[1] / 'lib' / 'flags-with-value.json'
+        expected = set(json.loads(source.read_text(encoding='utf-8')))
+        self.assertEqual(set(MCP.VALUE_FLAGS), expected)
+        script = "import('./lib/cli.mjs').then(m => console.log(JSON.stringify([...m.FLAGS_WITH_VALUE])))"
+        actual = json.loads(subprocess.check_output(['node', '-e', script], cwd=source.parents[1], text=True))
+        self.assertEqual(set(actual), expected)
+
     def test_tools_list_has_each_cli_group_and_async_result(self):
         tools = MCP.dispatch({'method': 'tools/list'})['tools']
         names = {tool['name'] for tool in tools}
@@ -95,6 +103,44 @@ class McpCoverage(unittest.TestCase):
                 self.assertTrue(answer['isError'], (program, command, extra))
                 self.assertEqual(body(answer)['reason'], 'send_flag_refused_via_mcp')
             started.assert_not_called()
+
+    def test_grouped_cli_parser_bypasses_are_refused_before_execute_cli(self):
+        cases = [
+            ('-- reply', ['--send']),
+            ('--limit 5 reply', ['--send']),
+            ('reply', ['--', '--send']),
+            ('--account x -- --send', []),
+            ('reply', ['-y']),
+            ('reply', ['--yes=1']),
+            ('reply', ['--no-dry-run']),
+            ('reply', ['--dry-run=false']),
+        ]
+        completed = subprocess.CompletedProcess([], 0, json.dumps({'ok': True}), '')
+        with patch.object(MCP, 'cli_argv', return_value=('node', str(PATH))), \
+             patch.object(MCP.os.path, 'isfile', return_value=True), \
+             patch.object(MCP.subprocess, 'run', return_value=completed) as run:
+            for command, extra in cases:
+                answer = MCP.grouped_cli({'program': 'inquiry', 'command': command, 'args': extra,
+                                          'account': 'fixture', 'confirm': True})
+                self.assertTrue(answer['isError'], (command, extra))
+                self.assertEqual(body(answer)['reason'], 'send_flag_refused_via_mcp')
+            run.assert_not_called()
+
+    def test_grouped_cli_to_execute_cli_allows_reads_and_flag_like_text_values(self):
+        completed = subprocess.CompletedProcess([], 0, json.dumps({'ok': True}), '')
+        with patch.object(MCP, 'cli_argv', return_value=('node', str(PATH))), \
+             patch.object(MCP.os.path, 'isfile', return_value=True), \
+             patch.object(MCP.subprocess, 'run', return_value=completed) as run:
+            reads = MCP.grouped_cli({'program': 'inquiry', 'command': 'list',
+                                     'account': 'fixture'})
+            text = MCP.grouped_cli({'program': 'inquiry', 'command': 'reply',
+                                    'args': ['--text', '--yes, please'], 'account': 'fixture',
+                                    'confirm': True})
+            self.assertFalse(reads['isError'])
+            self.assertFalse(text['isError'])
+            self.assertEqual(run.call_count, 2)
+            self.assertIn('--yes, please', run.call_args_list[1].args[0])
+            self.assertEqual(run.call_args_list[1].args[0][-1], '--dry-run')
 
     def test_flag_like_message_values_are_data_but_option_spellings_are_guarded(self):
         self.assertFalse(MCP.has_send_flag(['reply', '--text', '--yes, please']))

@@ -98,32 +98,80 @@ TOOLS.extend({
 } for name, (description, fields) in TASK_TOOLS.items())
 
 INQUIRY_WRITES = frozenset(("reply", "send-card", "send-file", "send-product", "mark-read", "mark-unread", "template send", "tag add", "tag remove"))
-SEND_FLAGS = frozenset(("--send", "--confirm-token", "--flow-token", "--key", "--yes", "--dry-run"))
-# Options whose following token is data under the Seller CLI parser.  In particular, text such as
-# "--yes, please" is not reinterpreted as an option merely because it begins with a dash.
-VALUE_FLAGS = frozenset(("--account", "--start", "--end", "--days", "--weeks", "--granularity", "--out",
-    "--from", "--pages", "--config", "--type", "--country", "--status", "--limit", "--max-pages",
-    "--text", "--text-file", "--path", "--product-id", "--product", "--template", "--tag",
-    "--inquiry-id", "--trade-id", "--buyer-ali-id", "--draft-kind", "--page", "--size", "--reason"))
+REFUSED_OPTIONS = frozenset(("send", "confirm-token", "flow-token", "key", "yes", "ye", "no-dry-run", "allow-resend"))
+
+
+def _load_value_flags():
+    """Use the CLI parser's checked-in data file; failure makes inquiry parsing fail closed."""
+    try:
+        path = Path(HERE).parents[1] / "lib" / "flags-with-value.json"
+        values = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
+            raise ValueError("invalid flags-with-value.json")
+        return frozenset(values)
+    except (OSError, ValueError):
+        return None
+
+
+VALUE_FLAGS = _load_value_flags()
+
+
+def parse_cli_args(tokens):
+    """Mirror lib/cli.mjs parseArgs, including its intentionally non-special `--` handling."""
+    if VALUE_FLAGS is None:
+        raise ValueError("CLI value option registry unavailable")
+    pos, opt = [], {"from": [], "seed": [], "transport": "accio"}
+    i = 0
+    while i < len(tokens):
+        value = tokens[i]
+        if not value.startswith("--"):
+            pos.append(value)
+            i += 1
+            continue
+        option, separator, inline = value[2:].partition("=")
+        if option in VALUE_FLAGS:
+            if separator:
+                parsed = inline
+            else:
+                i += 1
+                if i >= len(tokens):
+                    raise ValueError("missing option value")
+                parsed = tokens[i]
+            if option in ("from", "seed"):
+                opt[option].append(parsed)
+            else:
+                opt[option] = parsed
+        else:
+            opt[option] = True
+        i += 1
+    return pos, opt
 
 
 def has_send_flag(tokens):
-    """Reject approval options only where the CLI parser treats a token as an option."""
-    value_position = False
+    """Compatibility helper: report whether parsed arguments violate the MCP safety boundary."""
+    try:
+        _, opt = parse_cli_args(tokens)
+    except ValueError:
+        return True
+    return unsafe_cli_args(tokens, opt)
+
+
+def unsafe_cli_args(tokens, opt):
+    if REFUSED_OPTIONS.intersection(opt) or "" in opt:
+        return True
+    # Check inline dry-run values only in option positions; a value option may legitimately contain
+    # text such as "--dry-run=false".
+    skip_value = False
     for value in tokens:
-        if value_position:
-            value_position = False
+        if skip_value:
+            skip_value = False
             continue
-        if value == "--":
-            break
-        flag, sep, assigned = value.partition("=")
-        # --no-dry-run and argparse-style unambiguous --ye/-y spellings enable a write just as --yes does.
-        normalized = {"-y": "--yes", "--ye": "--yes", "--no-dry-run": "--dry-run"}.get(flag, flag)
-        if normalized in SEND_FLAGS and (normalized != "--dry-run" or flag == "--no-dry-run" or sep and assigned.lower() == "false"):
+        option, separator, inline = value[2:].partition("=") if value.startswith("--") else ("", "", "")
+        if option == "dry-run" and separator and inline.lower() in ("false", "0", "no"):
             return True
-        if not sep and flag in VALUE_FLAGS:
-            value_position = True
-    return False
+        if option in VALUE_FLAGS and not separator:
+            skip_value = True
+    return any(value.startswith("-") and not value.startswith("--") for value in tokens)
 
 JOBS = {}
 JOBS_LOCK = threading.Lock()
@@ -170,16 +218,20 @@ def grouped_cli(args):
     if not command or not isinstance(extra, list) or not all(isinstance(x, str) for x in extra):
         return result({"success": False, "reason": "bad_command_or_args"}, True)
     tokens = [*command.split(), *extra]
-    if program == "inquiry" and (tokens[0] == "unblock" or tokens[:2] == ["inquiry", "unblock"]):
+    try:
+        pos, opt = parse_cli_args(tokens)
+    except ValueError:
+        return result({"success": False, "rc": 64, "reason": "cli_args_unparseable_via_mcp"}, True)
+    if pos and (pos[0] == "unblock" or pos[:2] == ["inquiry", "unblock"]):
         return result({"success": False, "rc": 64, "reason": "inquiry_unblock_refused_via_mcp"}, True)
-    if has_send_flag(tokens):
+    if unsafe_cli_args(tokens, opt):
         return result({"success": False, "rc": 64, "reason": "send_flag_refused_via_mcp"}, True)
     if program == "ads" and command != "backups":
         return result({"success": False, "rc": 69, "reason": "ads_write_locked", "command": command}, True)
-    inquiry_write = any(tokens[:len(prefix)] == prefix for prefix in
+    inquiry_write = any(pos[:len(prefix)] == prefix for prefix in
                         (value.split() for value in (*INQUIRY_WRITES, "flow", "flow run")))
     is_write = (program == "manage" or program == "inquiry" and inquiry_write
-                or program == "data" and tokens[:2] == ["auth", "refresh"])
+                or program == "data" and pos[:2] == ["auth", "refresh"])
     if is_write and args.get("confirm") is not True:
         return result({"success": False, "rc": 64, "reason": "confirm_true_required"}, True)
     node, data_cli = cli_argv()
