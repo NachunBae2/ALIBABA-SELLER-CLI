@@ -30,6 +30,17 @@ import threading
 import time
 import uuid
 
+# seller_ops is repository-native and dependency-free.  Keep this adapter thin:
+# its registry and execution live beside the shared service used by the CLI.
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+try:
+    from seller_ops.mcp_tools import definitions as seller_ops_definitions, execute as seller_ops_execute
+except ImportError:  # attached standalone gateway copies predate the optional repository package
+    seller_ops_definitions = lambda: []
+    seller_ops_execute = None
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 WAIT = 25  # the gateway gives one tools/call 30 s
 INLINE_LIMIT = 200000  # the gateway cuts a tool result near 400k chars: bigger answers go to runs/<job>.json
@@ -93,6 +104,7 @@ TOOLS.extend({
                     "required": list(fields), "additionalProperties": False},
     "annotations": {"readOnlyHint": True},
 } for name, (description, fields) in TASK_TOOLS.items())
+TOOLS.extend(seller_ops_definitions())
 
 INQUIRY_WRITES = frozenset(("reply", "send-card", "send-file", "send-product", "mark-read", "mark-unread", "template send", "tag add", "tag remove"))
 
@@ -429,6 +441,9 @@ def dispatch(req):
         params = req.get("params") or {}
         args = params.get("arguments", {})
         name = params.get("name")
+        if seller_ops_execute and isinstance(name, str) and name.startswith("seller_ops_"):
+            answer = seller_ops_execute(name, args or {})
+            return result(answer, not answer.get("ok", False))
         if isinstance(name, str) and name in TASK_TOOLS:
             return task_tool(name, args)
         args = args or {}
