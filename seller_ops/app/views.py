@@ -1,0 +1,191 @@
+"""Redacted view models and server-rendered Korean HTML."""
+
+from datetime import datetime, timezone
+from html import escape
+import json
+
+from seller_ops.service import SellerOps
+
+
+NAV = (("setup", "세팅"), ("flow", "플로우"), ("board", "현황판"), ("ai", "AI 연결"), ("report", "보고"))
+
+
+def _masked(value):
+    if value is None:
+        return None
+    return str(value)[:1] + "***"
+
+
+def _active(service):
+    return next((item for item in service.s.list("flow") if item.get("active")), None)
+
+
+def companies(stores):
+    items = []
+    for company in stores:
+        service = SellerOps(company)
+        setup = service.setup_status()["stages"]
+        flow = _active(service)
+        board = service.ops_board()["items"]
+        items.append({
+            "company_id": company,
+            "setup_done": sum(row["state"] == "done" for row in setup),
+            "setup_total": 6,
+            "active_flow": None if not flow else {"name": flow["name"], "version": flow["version"]},
+            "waiting_count": sum(row.get("waiting_reason") is not None for row in board),
+            "review_count": sum(run.get("state") == "needs_review" for run in service.s.list("run")),
+        })
+    return {"companies": items}
+
+
+def setup(company):
+    service = SellerOps(company)
+    return {"company_id": company, **service.setup_status()}
+
+
+def flow(company):
+    service = SellerOps(company)
+    versions = [{"id": item["id"], "name": item["name"], "version": item["version"], "active": item["active"]} for item in service.s.list("flow")]
+    active = _active(service)
+    described = service.flow_describe(active["id"]) if active else None
+    counts = {}
+    for run in service.s.list("run"):
+        node = run.get("current_step_id")
+        if node:
+            counts[node] = counts.get(node, 0) + 1
+    if described:
+        for node in described["nodes"]:
+            node["case_count"] = counts.get(node["id"], 0)
+    return {"company_id": company, "versions": versions, "active_flow": described}
+
+
+def board(company, status=None, overdue=False):
+    service = SellerOps(company)
+    runs = {run["case_id"]: run for run in service.s.list("run")}
+    now_value = datetime.now(timezone.utc)
+    items = []
+    for row in service.ops_board()["items"]:
+        run = runs.get(row["case_id"], {})
+        state = "review" if run.get("state") == "needs_review" else "complete" if run.get("state") == "completed" else "waiting"
+        due = row.get("due_at")
+        is_overdue = False
+        if due:
+            try:
+                is_overdue = datetime.fromisoformat(due.replace("Z", "+00:00")) < now_value
+            except ValueError:
+                pass
+        item = {**row, "status": state, "overdue": is_overdue}
+        if (not status or status == state) and (not overdue or is_overdue):
+            items.append(item)
+    return {"company_id": company, "filters": {"status": status, "overdue": overdue}, "items": items}
+
+
+def case(company, case_id):
+    service = SellerOps(company)
+    raw = service.s.get("case", case_id)
+    if not raw:
+        return None
+    extraction = service.case_extract(case_id)
+    definitions = {item["key"] for item in service.s.list("field")}
+    present = [{"field": key, "state": "present", "masked": _masked(value)} for key, value in extraction["fields_present"].items()]
+    missing_names = sorted(set(extraction.get("fields_missing", [])) | (definitions - set(extraction["fields_present"])))
+    missing = [{"field": key, "state": "missing", "masked": None} for key in missing_names]
+    timeline = []
+    for run in service.run_list(case_id)["items"]:
+        timeline.append({"at": run.get("created_at"), "type": "message", "summary": "메시지 내용 가림"})
+        for step in run.get("steps", []):
+            timeline.append({"at": run.get("created_at"), "type": "step", "kind": step.get("kind"), "status": step.get("status")})
+    orders = service.order_draft_list(case_id)["items"]
+    order_ids = {item["id"] for item in orders}
+    quotes = [item for item in service.s.list("quote") if item["order_id"] in order_ids]
+    docs = {item["id"]: item for item in service.s.list("doc")}
+    deliveries = []
+    for row in service.s.cx.execute("SELECT data FROM outbox WHERE kind='send-file'"):
+        payload = json.loads(row[0])
+        if payload.get("case_id") == case_id:
+            document = docs.get(payload.get("doc_id"), {})
+            deliveries.append({"language": document.get("language"), "version": document.get("version")})
+    grouped = {}
+    for delivery in deliveries:
+        key = (delivery["language"], delivery["version"])
+        grouped[key] = grouped.get(key, 0) + 1
+    return {
+        "company_id": company,
+        "case_id": case_id,
+        "position": service.case_position(case_id),
+        "timeline": timeline,
+        "fields": present + missing,
+        "field_history": extraction.get("field_history", []),
+        "orders": orders,
+        "quotes": quotes,
+        "deliveries": [{"language": key[0], "version": key[1], "count": count} for key, count in grouped.items()],
+    }
+
+
+def ai(company):
+    service = SellerOps(company)
+    rows = service.s.cx.execute("SELECT called_at,tool_name,area,access,success,error_code FROM tool_calls ORDER BY id DESC LIMIT 50").fetchall()
+    calls = [dict(row) for row in rows]
+    example = {"mcpServers": {"alibaba-seller-ops": {"command": "python3", "args": ["accio/gateway-server/mcp_server.py"], "env": {"SELLER_OPS_HOME": "<로컬 경로>"}}}}
+    return {"company_id": company, "client_config": example, "tool_calls": calls}
+
+
+def report(company):
+    service = SellerOps(company)
+    result = service.analytics_summary("전체", "전체")
+    return {"company_id": company, "summary": result}
+
+
+def _layout(company, title, content):
+    links = "" if not company else "".join(f'<a href="/c/{escape(company)}/{path}">{label}</a>' for path, label in NAV)
+    return f'''<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>{escape(title)}</title><style>body{{font-family:system-ui,sans-serif;max-width:1100px;margin:auto;padding:24px;color:#172033}}nav a{{margin-right:16px}}table{{border-collapse:collapse;width:100%;margin:16px 0}}th,td{{border:1px solid #ccd3df;padding:8px;text-align:left;vertical-align:top}}.card{{border:1px solid #ccd3df;border-radius:8px;padding:14px;margin:12px 0}}.muted{{color:#64748b}}.bad{{color:#b91c1c;font-weight:bold}}code,pre{{background:#f1f5f9;padding:3px}}pre{{white-space:pre-wrap}}ul.flow{{list-style:none;padding:0}}ul.flow li{{border-left:4px solid #64748b;padding:10px;margin:8px}} </style></head><body><header><a href="/">고객사 목록</a><nav>{links}</nav></header><main><h1>{escape(title)}</h1>{content}</main></body></html>'''
+
+
+def html_page(kind, data):
+    company = data.get("company_id")
+    e = lambda value: escape("" if value is None else str(value))
+    if kind == "home":
+        rows = "".join(f'<tr><td><a href="/c/{e(x["company_id"])}/setup">{e(x["company_id"])}</a></td><td>{x["setup_done"]}/{x["setup_total"]}</td><td>{e((x["active_flow"] or {}).get("name"))} v{e((x["active_flow"] or {}).get("version"))}</td><td>{x["waiting_count"]}</td><td>{x["review_count"]}</td></tr>' for x in data["companies"])
+        return _layout(None, "고객사 목록", f'<table><tr><th>고객사</th><th>세팅 진행</th><th>활성 플로우</th><th>답변 대기</th><th>검토 필요</th></tr>{rows}</table>')
+    if kind == "setup":
+        rows = "".join(f'<tr><td>{e(x["stage"])} · {e(x["label"])}</td><td>{e(x["state"])}</td><td>{e("; ".join(b["message"] for b in x["blockers"]))}</td><td>{e(", ".join(b["fix_tool"] for b in x["blockers"]))}</td><td>{e((x.get("evidence") or {}).get("checked_at"))} {e((x.get("evidence") or {}).get("result"))}</td></tr>' for x in data["stages"])
+        return _layout(company, "단계별 세팅", f'<p>AI에게 시킬 다음 일을 확인합니다.</p><table><tr><th>단계</th><th>상태</th><th>막힘 사유</th><th>고칠 도구</th><th>마지막 검증</th></tr>{rows}</table>')
+    if kind == "flow":
+        versions = "".join(f'<li>{e(x["name"])} v{e(x["version"])} {"(활성)" if x["active"] else ""}</li>' for x in data["versions"])
+        active = data["active_flow"]
+        nodes = "<p>활성 플로우가 없습니다.</p>"
+        if active:
+            edge_map = {}
+            for edge in active["edges"]:
+                edge_map.setdefault(edge["from"], []).append(f'{edge["condition"]} → {edge["to"]}')
+            nodes = '<ul class="flow">' + "".join(f'<li><strong>{e(x["kind"])} · {e(x["label"])}</strong> · 지금 이 단계 문의 {x["case_count"]}건<br>질문: {e(x["question"]) or "-"}<br>필드: {e(", ".join(x["fields"])) or "-"}<br>분기: {e("; ".join(edge_map.get(x["id"], []))) or "-"}</li>' for x in active["nodes"]) + "</ul>"
+        return _layout(company, "활성 플로우", f'<h2>버전 목록</h2><ul>{versions}</ul>{nodes}')
+    if kind == "board":
+        rows = "".join(f'<tr class="{"bad" if x["overdue"] else ""}"><td><a href="/c/{e(company)}/case/{e(x["case_id"])}">{e(x["case_id"])}</a></td><td>{e(x["status"])}</td><td>{e(x["current_stage"])}</td><td>{e(x["waiting_reason"])}</td><td>{e(x["next_action"])}</td><td>{e(x["assignee"])}</td><td>{e(x["due_at"])}</td><td>{e(x["last_message_at"])}</td></tr>' for x in data["items"])
+        filters = '<p>필터: <a href="?status=waiting">대기</a> · <a href="?status=review">검토 필요</a> · <a href="?status=complete">완료</a> · <a href="?overdue=1">기한 경과</a></p>'
+        return _layout(company, "운영 현황판", filters + f'<table><tr><th>문의</th><th>상태</th><th>현재 단계</th><th>대기 이유</th><th>다음 행동</th><th>담당자</th><th>기한</th><th>마지막 메시지</th></tr>{rows}</table>')
+    if kind == "case":
+        position = data["position"]
+        fields = "".join(f'<tr><td>{e(x["field"])}</td><td>{e(x["state"])}</td><td>{e(x["masked"])}</td></tr>' for x in data["fields"])
+        timeline = "".join(f'<li>{e(x.get("at"))} · {e(x["type"])} · {e(x.get("kind") or x.get("summary"))} · {e(x.get("status"))}</li>' for x in data["timeline"])
+        history = "".join(f'<li>{e(x["field"])}: {e(x["from"])}→{e(x["to"])}</li>' for x in data["field_history"])
+        orders = "".join(f'<li>{e(x["id"])} · 소계 {e((x.get("items_subtotal") or {}).get("currency"))} {money((x.get("items_subtotal") or {}).get("amount"))} · 운임 {"확인 대기" if x.get("shipping_fee", {}).get("status") == "pending" else e(x.get("shipping_fee"))} · 최종 총액 {money((x.get("final_total") or {}).get("amount")) or "비어 있음"}</li>' for x in data["orders"])
+        quotes = "".join(f'<li>{e(x["id"])} · 소계 {e((x.get("items_subtotal") or {}).get("currency"))} {money((x.get("items_subtotal") or {}).get("amount"))} · 운임 {"확인 대기" if x.get("freight", {}).get("status") == "pending" else e(x.get("freight"))} · 최종 총액 {money((x.get("final_total") or {}).get("amount")) or "비어 있음"}</li>' for x in data["quotes"])
+        deliveries = "".join(f'<li>언어 {e(x["language"])} · 판본 {e(x["version"])} · {x["count"]}회</li>' for x in data["deliveries"])
+        content = f'<p>현재 위치: {e(position.get("current_node"))}</p><p>지나온 경로: {e(" → ".join(position.get("path", [])))}</p><h2>타임라인</h2><ul>{timeline}</ul><h2>필드</h2><table><tr><th>필드</th><th>present/missing</th><th>가린 값</th></tr>{fields}</table><h2>수량 정정 이력</h2><ul>{history}</ul><h2>주문 초안</h2><ul>{orders}</ul><h2>견적</h2><ul>{quotes}</ul><h2>발송 기록</h2><ul>{deliveries}</ul>'
+        return _layout(company, "문의 상세 " + data["case_id"], content)
+    if kind == "ai":
+        rows = "".join(f'<tr><td>{e(x["called_at"])}</td><td>{e(x["tool_name"])}</td><td>{e(x["area"])}</td><td>{e(x["access"])}</td><td>{"성공" if x["success"] else "오류 " + e(x["error_code"])}</td></tr>' for x in data["tool_calls"])
+        return _layout(company, "AI 연결", f'<h2>MCP 클라이언트 설정 예시</h2><pre>{e(json.dumps(data["client_config"], ensure_ascii=False, indent=2))}</pre><h2>최근 도구 호출 50건</h2><table><tr><th>시각</th><th>도구 이름</th><th>영역</th><th>읽기/쓰기</th><th>결과</th></tr>{rows}</table>')
+    summary = data["summary"]
+    rows = f'<tr><td>응답률</td><td>{summary["response_rate"]["numerator"]}</td><td>{summary["response_rate"]["denominator"]}</td></tr><tr><td>문의</td><td>{summary["inquiries"]}</td><td>{summary["inquiries"]}</td></tr>'
+    return _layout(company, "운영 보고 요약", f'<p>묶음3에서 대시보드를 제공합니다.</p><table><tr><th>항목</th><th>분자</th><th>분모</th></tr>{rows}</table>')
+
+
+def money(value):
+    if value is None:
+        return ""
+    try:
+        return f'{float(value):,.2f}'
+    except (TypeError, ValueError):
+        return escape(str(value))

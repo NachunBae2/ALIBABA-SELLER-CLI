@@ -176,6 +176,7 @@ class SellerOps:
 
     def setup_status(self, **a):
         labels = {"account":"계정 연결", "materials":"소개서/제안서·상품 자료·가격표", "rules":"영업 규칙", "channels":"알림 채널", "test":"미리보기 시험", "active":"활성화"}
+        fix_tools = {"account":"setup_check", "materials":"setup_docs_add", "rules":"flow_create", "channels":"notify_channel_add", "test":"flow_preview", "active":"flow_activate"}
         rows = []
         for stage, label in labels.items():
             saved = self.s.get("setup", stage); passed = bool(saved and saved.get("passed"))
@@ -183,7 +184,7 @@ class SellerOps:
             elif stage == "rules": passed = bool(self.s.list("flow"))
             elif stage == "channels": passed = bool(self.s.list("channel"))
             elif stage == "active": passed = any(x.get("active") for x in self.s.list("flow"))
-            blockers = [] if passed else [{"code": stage + "_required", "message": label + " 필요", "fix_tool": "setup_check"}]
+            blockers = [] if passed else [{"code": stage + "_required", "message": label + " 필요", "fix_tool": fix_tools[stage]}]
             rows.append({"stage": stage, "label": label, "state": "done" if passed else ("blocked" if stage == "account" else "todo"), "blockers": blockers, "evidence": (saved or {}).get("evidence")})
         return {"stages": rows}
 
@@ -640,7 +641,7 @@ class SellerOps:
             if channels:
                 self.notify_send(
                     channels[0]["id"],
-                    "신규 문의 /sales/cases/" + case_id,
+                    "신규 문의 /c/" + self.company_id + "/case/" + case_id,
                     "new-inquiry:" + case_id,
                 )
         case = self._get("case", case_id)
@@ -845,7 +846,10 @@ class SellerOps:
             runs = self.run_list(case["id"])["items"]
             run = runs[-1] if runs else {}
             waiting = run.get("waiting_for", {})
-            items.append({"case_id": case["id"], "current_stage": run.get("current_step_id", run.get("state", "new")), "waiting_reason": "missing_fields" if waiting.get("fields") else None, "next_action": run.get("next_action") or waiting or None, "assignee": run.get("assignee"), "due_at": run.get("due_at"), "last_message_at": case.get("updated_at"), "fields": {key: {"state": "present", "masked": str(value)[:1] + "***"} for key, value in self.case_extract(case["id"])["fields_present"].items()}})
+            shipping = {"street", "city", "postal_code", "country", "recipient", "phone"}
+            waiting_fields = set(waiting.get("fields", []))
+            reason = "배송지 답변 대기" if waiting_fields & shipping else ("필수 정보 답변 대기" if waiting_fields else None)
+            items.append({"case_id": case["id"], "current_stage": run.get("current_step_id", run.get("state", "new")), "waiting_reason": reason, "next_action": run.get("next_action") or waiting or None, "assignee": run.get("assignee"), "due_at": run.get("due_at"), "last_message_at": case.get("updated_at"), "fields": {key: {"state": "present", "masked": str(value)[:1] + "***"} for key, value in self.case_extract(case["id"])["fields_present"].items()}})
         return {"items": items}
 
     def case_position(self, case_id, **a):
@@ -988,7 +992,7 @@ class SellerOps:
         }
 
 
-def call(name, args):
+def call(name, args, audit=None):
     args = dict(args)
     company = args.pop("company_id", None)
     try:
@@ -996,11 +1000,11 @@ def call(name, args):
         fn = getattr(service, name, None)
         if not fn or name.startswith("_"):
             raise OpsError("unknown_operation", name)
-        return {"ok": True, "result": fn(**args)}
+        output = {"ok": True, "result": fn(**args)}
     except OpsError as e:
-        return {"ok": False, "error": e.error}
+        output = {"ok": False, "error": e.error}
     except Exception as e:
-        return {
+        output = {
             "ok": False,
             "error": {
                 "code": getattr(e, "code", "invalid_request"),
@@ -1008,3 +1012,17 @@ def call(name, args):
                 "retryable": bool(getattr(e, "retryable", False)),
             },
         }
+    if audit and company:
+        try:
+            target = service if "service" in locals() else SellerOps(company)
+            target.s.log_tool_call(
+                now(),
+                audit["tool_name"],
+                audit["area"],
+                audit["access"],
+                output["ok"],
+                None if output["ok"] else output["error"]["code"],
+            )
+        except Exception:
+            pass
+    return output

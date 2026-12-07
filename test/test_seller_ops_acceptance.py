@@ -161,7 +161,7 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(len(notifications), 1)
         message = notifications[0]["message"]
         self.assertIn("신규 문의", message)
-        self.assertIn("/sales/cases/" + case_id, message)
+        self.assertIn("/c/seller-a/case/" + case_id, message)
         self.assertFalse(any(value in message for value in ("Toronto", "Canada", "street", "phone")))
         # S2-6
         duplicate = self.first_inquiry()

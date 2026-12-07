@@ -29,7 +29,15 @@ def execute(tool_name, arguments):
             local = tool_name[len(prefix) :]
             spec = next((item for item in tools if item["name"] == local), None)
             if spec:
-                return call(spec["service"], arguments)
+                return call(
+                    spec["service"],
+                    arguments,
+                    {
+                        "tool_name": tool_name,
+                        "area": domain,
+                        "access": "read" if spec["readOnly"] else "write",
+                    },
+                )
     return {
         "ok": False,
         "error": {

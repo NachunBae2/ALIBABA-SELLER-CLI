@@ -14,8 +14,12 @@ from seller_ops.service import call
 def parser():
     """Build CLI help and commands from the shared domain tables."""
     root = argparse.ArgumentParser(prog="alibaba-ops")
-    root.add_argument("--company", required=True)
+    root.add_argument("--company")
     areas = root.add_subparsers(dest="domain", required=True, title="areas")
+    app = areas.add_parser("app", help="읽기 전용 로컬 운영 화면")
+    app_commands = app.add_subparsers(dest="app_command", required=True)
+    serve = app_commands.add_parser("serve", help="로컬 운영 화면 시작")
+    serve.add_argument("--port", type=int, default=8765)
     descriptions = {"setup":"세팅: 계정 연결·자료·가격표·단계별 상태", "flow":"플로우: 영업 정책·단계·미리보기", "sales":"영업: 문의·답변·진행 상태", "deal":"거래: 주문 초안·견적", "notify":"알림: mock 채널·알림 기록", "ads":"광고: 내보낸 보고서 조회", "cert":"인증: 공식 연동 상태", "report":"보고: 운영 성과 요약"}
     for domain, tools in DOMAINS.items():
         area = areas.add_parser(domain, help=descriptions[domain], description=descriptions[domain])
@@ -48,6 +52,13 @@ def main():
     """Parse a domain command, execute it, and print one JSON result."""
     cli = parser()
     namespace, unknown = cli.parse_known_args()
+    if namespace.domain == "app":
+        if unknown:
+            cli.error("unrecognized arguments: " + " ".join(unknown))
+        from seller_ops.app.server import serve
+        return serve(namespace.port)
+    if not namespace.company:
+        cli.error("--company is required")
     try:
         arguments = json.loads(namespace.input)
     except ValueError as error:
@@ -78,7 +89,15 @@ def main():
         else:
             cli.error("unrecognized argument: " + unknown[index])
     arguments["company_id"] = namespace.company
-    output = call(namespace.spec["service"], arguments)
+    output = call(
+        namespace.spec["service"],
+        arguments,
+        {
+            "tool_name": namespace.domain + "_" + namespace.spec["name"],
+            "area": namespace.domain,
+            "access": "read" if namespace.spec["readOnly"] else "write",
+        },
+    )
     print(json.dumps(output, ensure_ascii=False))
     return 0 if output["ok"] else 1
 

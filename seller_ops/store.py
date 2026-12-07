@@ -28,7 +28,16 @@ class Store:
         CREATE TABLE IF NOT EXISTS idempotency(kind TEXT,key TEXT,fingerprint TEXT,object_id TEXT,PRIMARY KEY(kind,key));
         CREATE TABLE IF NOT EXISTS messages(message_id TEXT PRIMARY KEY,inquiry_key TEXT,case_id TEXT,body TEXT,data TEXT);
         CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT,data TEXT);
+        CREATE TABLE IF NOT EXISTS tool_calls(id INTEGER PRIMARY KEY AUTOINCREMENT,called_at TEXT NOT NULL,tool_name TEXT NOT NULL,area TEXT NOT NULL,access TEXT NOT NULL,success INTEGER NOT NULL,error_code TEXT);
         """)
+
+    def log_tool_call(self, called_at, tool_name, area, access, success, error_code=None):
+        """Record metadata about a public tool call without storing its arguments."""
+        self.cx.execute(
+            "INSERT INTO tool_calls(called_at,tool_name,area,access,success,error_code) VALUES(?,?,?,?,?,?)",
+            (called_at, tool_name, area, access, int(success), error_code),
+        )
+        self.cx.commit()
 
     def put(self, kind, oid, data):
         self.cx.execute(
