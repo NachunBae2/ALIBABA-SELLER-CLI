@@ -487,6 +487,10 @@ alibaba-manage restore <백업파일> | backups
 
 ### 기계 판독 인증 실패 (`auth_reason`)
 
+일반 조회에서 저장 쿠키가 없으면 첫 페이지의 `saved_cookie_unavailable`에서 `EXIT_LOGIN(3)`으로
+즉시 멈춥니다. 예전처럼 페이지마다 종료 코드 3/5를 남기며 계속하지 않으며, 남은 페이지는
+manifest와 stdout 요약에 `미시도(not_attempted)`로 기록합니다.
+
 인증 실패 시 기존 종료 코드는 그대로 유지되고 stderr의 마지막 줄에
 `{"auth_reason":"…","account":"계정키","next":"운영자 조치"}`가 출력됩니다. 이 줄에는 이메일,
 비밀번호, 쿠키가 포함되지 않습니다. 네트워크 없이 미리 점검하려면
@@ -510,6 +514,9 @@ alibaba-manage restore <백업파일> | backups
 | `challenge_required` | 5 | 캡차·슬라이더·2단계 인증 | 브라우저에서 사람 확인 완료 |
 | `unknown_auth` | 1 | 분류되지 않은 인증 실패 | stderr를 보존해 지원팀 전달 |
 | `npm.ps1 cannot be loaded because running scripts is disabled on this system.` | PowerShell이 스크립트 실행을 막음 | `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` 실행 후 `npm link` 재시도. 조직 관리 PC는 관리자 정책을 따르기. |
+
+등록표의 `exit`는 인증 점검(`auth check`) 기준입니다. `--login` 경로는 기존 호환 종료 코드 1을
+유지할 수 있으며, Node 소비자는 등록표의 `exit`를 판단에 사용하지 않고 사유와 조치 문구만 읽습니다.
 
 ## 이럴 때 이 명령
 

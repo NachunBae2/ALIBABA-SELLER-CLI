@@ -19,6 +19,7 @@ Read-only task tools and their bundled skills cover onboarding, weekly ads and w
 The CLI runs with --transport api, so a gateway call never loops back into the gateway.
 """
 from datetime import date
+import ast
 from hashlib import sha256
 import json
 import os
@@ -37,21 +38,25 @@ DEFAULT_ACCOUNT = "thedozers"
 BLOCKED_ACCOUNTS = ("wonnischoice", "linea")
 ACCOUNT = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-AUTH_REASON_NEXT = {
-    "account_not_configured": "accounts.json에 계정 키를 등록",
-    "account_config_unreadable": "accounts.json의 읽기 권한과 JSON/계정 객체 형식을 확인",
-    "credential_ref_missing": "keychainService와 keychainAccount를 설정",
-    "saved_credential_absent": "OS 키체인에 계정 자격 증명을 저장",
-    "credential_store_locked": "키체인 잠금을 해제하고 다시 실행",
-    "credential_source_unsupported": "keychain 또는 browser_session 원천으로 계정을 다시 설정",
-    "login_selector_unsupported": "이 CLI는 저장 로그인 선택기를 호출할 수 없음 — keychain 참조 등록 또는 브라우저에서 셀러센터 로그인 후 login --browser",
-    "no_browser_session": "지원 브라우저에서 셀러센터에 로그인한 뒤 세션을 저장",
-    "multiple_sessions": "--profile로 사용할 로그인 프로필 하나를 선택",
-    "wrong_account": "설정 loginId와 같은 셀러로 다시 로그인",
-    "session_expired": "캡차일 수도 있음 — 브라우저에서 셀러센터를 열어 확인한 뒤 재로그인하고 쿠키를 다시 저장",
-    "challenge_required": "브라우저에서 캡차·슬라이더·2단계 인증을 완료",
-    "unknown_auth": "stderr 상세를 보존해 지원팀에 전달",
-}
+def _auth_reason_next():
+    """Read the Python-owned registry without maintaining an MCP-side copy."""
+    roots = [Path(HERE), Path.cwd()]
+    config_path = Path(os.environ.get("SELLER_GW_CONFIG") or Path(HERE) / "config.json")
+    try:
+        roots.append(Path(json.loads(config_path.read_text(encoding="utf-8"))["SELLER_CLI"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    candidates = (ancestor / "engine" / "auth_reasons.py"
+                  for root in roots for ancestor in (root, *root.parents))
+    registry = next(path for path in candidates if path.is_file())
+    tree = ast.parse(registry.read_text(encoding="utf-8"), filename=str(registry))
+    assignment = next(node for node in tree.body if isinstance(node, ast.Assign)
+                      and any(isinstance(target, ast.Name) and target.id == "AUTH_REASONS"
+                              for target in node.targets))
+    return {reason: fields["next"] for reason, fields in ast.literal_eval(assignment.value).items()}
+
+
+AUTH_REASON_NEXT = _auth_reason_next()
 JOB_ID = re.compile(r"^[0-9a-f]{12}$")
 RUNS = os.path.join(HERE, "runs")
 SKILLS_EXTENSION = "io.modelcontextprotocol/skills"
@@ -98,8 +103,6 @@ TASK_TOOLS = {
         "운영자에게 안내할 인증·인허가 서류 등록 및 심사 확인 절차를 반환합니다.", ()),
     "seller_weekly_ads": (
         "지정한 연속 7일의 광고 실적표를 조회합니다. 기간은 미국 태평양 날짜입니다.", ("account", "start", "end")),
-    "seller_campaigns": (
-        "계정의 광고 캠페인 목록을 조회합니다.", ("account",)),
     "seller_weekly_report": (
         "지정한 연속 7일의 광고·상점·문의 리포트 원천표와 조회 상태를 반환합니다.", ("account", "start", "end")),
 }
@@ -240,6 +243,8 @@ def auth_failure(stderr, rc=None):
         except ValueError:
             continue
         reason = value.get("auth_reason") if isinstance(value, dict) else None
+        if not isinstance(reason, str):
+            continue
         if reason in AUTH_REASON_NEXT:
             return {"auth_reason": reason, "next": AUTH_REASON_NEXT[reason]}
     return {}
@@ -280,6 +285,8 @@ def execute_cli(argv, require_full_week=False):
         if require_full_week and out["success"] and "아직 집계 전" in proc.stderr:
             out.update(success=False, reason="period_clipped")
     except subprocess.TimeoutExpired:
+        # A timeout has no child return code and may leave a partial stderr line; do not
+        # promote an unconfirmed auth reason from a process that did not finish.
         out = {"success": False, "rc": None, "reason": "timeout_1800s", "data": None}
     except OSError as e:
         out = {"success": False, "rc": None, "reason": type(e).__name__, "data": None}
@@ -392,8 +399,6 @@ def task_tool(name, args):
         return result({"success": False, "reason": "account_refused"}, True)
     if name == "seller_onboarding_status":
         return read({"command": "certifications list", "account": account})
-    if name == "seller_campaigns":
-        return read({"command": "ads campaigns", "account": account})
     start, end = args["start"], args["end"]
     try:
         is_week = DATE.fullmatch(start) and DATE.fullmatch(end) and (date.fromisoformat(end) - date.fromisoformat(start)).days == 6

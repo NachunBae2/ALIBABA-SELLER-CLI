@@ -449,6 +449,9 @@ def main(argv=None):
         print(str(exc), file=sys.stderr)
         auth_reasons.emit("account_not_configured", a.account)
         return EXIT_ACCOUNT
+    if not isinstance(acc, dict):
+        auth_reasons.emit("account_config_unreadable", a.account)
+        return EXIT_ACCOUNT
     # Cookie-backed reads and plain browser imports do not need credentials.
     # Reject unusable credential sources only when this invocation will sign in.
     if a.login or a.sign_in:
@@ -520,7 +523,7 @@ def main(argv=None):
     manifest = {"account": a.account, "start": a.start_d.isoformat(), "end": a.end_d.isoformat(),
                 "generatedAt": dt.datetime.now().astimezone().isoformat(timespec="seconds"), "pages": []}
     files, code = [], 0
-    for pg in pages:
+    for page_index, pg in enumerate(pages):
         previous = []
         prior_path = os.path.join(out_dir, "raw", pg["key"] + ".jsonl")
         if a.resume and os.path.isfile(prior_path):
@@ -593,6 +596,12 @@ def main(argv=None):
             break
         if st == "saved_cookie_unavailable":
             code = EXIT_LOGIN
+            for pending in pages[page_index + 1:]:
+                summary = {"key": pending["key"], "status": "not_attempted", "records": 0,
+                           "replays": 0, "tables": 0, "metrics": {}}
+                summary.update(page_meta(pending, a))
+                manifest["pages"].append(summary)
+                print("%-28s %-15s 미시도(not_attempted)" % (pending["key"], "not_attempted"), flush=True)
             break
         if st == "bot_blocked":
             code = EXIT_BLOCKED

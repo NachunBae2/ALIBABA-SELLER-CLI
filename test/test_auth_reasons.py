@@ -102,6 +102,26 @@ class AuthReasons(unittest.TestCase):
     def test_saved_cookie_unavailable_emits_no_browser_session(self):
         self.assert_contract("no_browser_session", *self.status_failure("saved_cookie_unavailable"))
 
+    def test_non_object_account_is_config_unreadable(self):
+        for account in ([], "bad", 7, None):
+            with self.subTest(account=account):
+                self.assert_contract("account_config_unreadable", *self.invoke_raw(
+                    [], load_account=Mock(return_value=account)))
+
+    def test_saved_cookie_unavailable_marks_remaining_pages_not_attempted(self):
+        pages = [{"key": key, "url": "https://invalid.test"} for key in ("first", "second", "third")]
+        summary = {"key": "first", "status": "saved_cookie_unavailable", "records": 0,
+                   "replays": 0, "tables": 0, "metrics": {}}
+        with tempfile.TemporaryDirectory() as td:
+            rc, stdout, _ = self.invoke_raw(["--out", td], load_pages=Mock(return_value=pages),
+                run_capture=Mock(return_value={"status": "saved_cookie_unavailable", "records": []}),
+                write_page=Mock(return_value=(summary, [])), scan=Mock(return_value=[]))
+            manifest = json.loads((Path(td) / "manifest.json").read_text())
+        self.assertEqual(rc, 3)
+        self.assertEqual([p["status"] for p in manifest["pages"]],
+                         ["saved_cookie_unavailable", "not_attempted", "not_attempted"])
+        self.assertIn("미시도(not_attempted)", stdout)
+
     def test_cookie_reads_ignore_four_unusable_credential_sources(self):
         accounts = (
             {"keychainService": "browser-saved-login:chrome", "keychainAccount": "ref"},

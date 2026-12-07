@@ -13,6 +13,8 @@ PATH = Path(__file__).resolve().parents[1] / 'accio' / 'gateway-server' / 'mcp_s
 SPEC = importlib.util.spec_from_file_location('seller_mcp_server', PATH)
 MCP = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MCP)
+sys.path.insert(0, str(PATH.parents[2] / 'engine'))
+import auth_reasons
 
 
 def body(answer):
@@ -31,7 +33,7 @@ class McpCoverage(unittest.TestCase):
             got = MCP.execute_cli(["node", str(PATH)])
         self.assertEqual(got["rc"], 3)
         self.assertEqual(got["auth_reason"], "no_browser_session")
-        self.assertEqual(got["next"], MCP.auth_failure(proc.stderr, 3)["next"])
+        self.assertEqual(got["next"], auth_reasons.AUTH_REASONS["no_browser_session"]["next"])
 
     def test_auth_contract_requires_failure_and_registered_reason(self):
         registered = json.dumps({"auth_reason": "no_browser_session", "next": "untrusted"})
@@ -39,15 +41,18 @@ class McpCoverage(unittest.TestCase):
         self.assertEqual(MCP.auth_failure(registered, 0), {})
         self.assertEqual(MCP.auth_failure(unknown, 3), {})
         self.assertNotEqual(MCP.auth_failure(registered, 3)["next"], "untrusted")
+        for invalid in ([], {}, 7, None):
+            with self.subTest(invalid=invalid):
+                line = json.dumps({"auth_reason": invalid})
+                self.assertEqual(MCP.auth_failure(line, 3), {})
 
-    def test_four_read_tools_preserve_auth_contract_and_redact_secrets(self):
+    def test_read_tools_preserve_auth_contract_and_redact_secrets(self):
         failure = {"success": False, "rc": 3, "auth_reason": "no_browser_session",
                    "next": "synthetic operator action", "data": None, "stderr": ""}
         rendered = MCP.result(failure, True)
         with patch.object(MCP, "read", return_value=rendered):
             answers = [
                 tool("seller_weekly_ads", account="fixture", start="2026-01-04", end="2026-01-10"),
-                tool("seller_campaigns", account="fixture"),
                 tool("seller_central_read", command="ads campaigns", account="fixture"),
             ]
         responses = [dict(failure, data=None),
@@ -71,7 +76,7 @@ class McpCoverage(unittest.TestCase):
         names = {tool['name'] for tool in tools}
         self.assertEqual(names, {'seller_central_read', 'seller_cli',
                                 'seller_ads_locked', 'seller_central_result', 'seller_onboarding_status',
-                                'seller_onboarding_guidance', 'seller_weekly_ads', 'seller_weekly_report', 'seller_campaigns'})
+                                'seller_onboarding_guidance', 'seller_weekly_ads', 'seller_weekly_report'})
         self.assertEqual(len(tools), len(names))
         for entry in tools:
             if entry['name'] in MCP.TASK_TOOLS:
