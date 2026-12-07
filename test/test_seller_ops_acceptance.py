@@ -47,8 +47,9 @@ class Acceptance(unittest.TestCase):
         output = self.rpc("tools/call", {"name": tool_name, "arguments": arguments})
         return json.loads(output["content"][0]["text"])
 
-    def call(self, tool_name, **arguments):
-        arguments.setdefault("confirm", True)
+    def call(self, tool_name, _auto_confirm=True, **arguments):
+        if _auto_confirm:
+            arguments.setdefault("confirm", True)
         answer = self.raw_call(tool_name, **arguments)
         self.assertTrue(answer["ok"], answer)
         return answer["result"]
@@ -126,10 +127,10 @@ class Acceptance(unittest.TestCase):
             self.assertEqual(database.execute("SELECT count(*) FROM objects WHERE kind='delivery'").fetchone()[0], 0)
             self.assertEqual(database.execute("SELECT count(*) FROM objects WHERE kind='notification'").fetchone()[0], 0)
         # S1-6
-        self.assertEqual(states["channels"]["state"], "done")
+        self.assertEqual(states["channels"]["state"], "todo")
         self.assertEqual(states["test"]["state"], "done")
         self.assertEqual(self.call("notify_channel_list", company_id="seller-a")["items"][0]["name"], "slack-test")
-        self.assertTrue(all(states[name]["state"] == "done" for name in ("account", "materials", "rules", "channels", "test", "active")))
+        self.assertTrue(all(states[name]["state"] == "done" for name in ("account", "materials", "rules", "test", "active")))
         # S1-7
         result = self.first_inquiry()
         self.assertEqual(result["run"]["flow_id"], self.fixture["flow"]["id"])

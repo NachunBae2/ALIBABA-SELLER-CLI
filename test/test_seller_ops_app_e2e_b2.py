@@ -25,7 +25,7 @@ class BundleTwoEntryE2E(unittest.TestCase):
         self.fake_dir.mkdir()
         self.fake_plan = self.fake_dir / "responses.json"
         self.fake_plan.write_text(json.dumps({"telegram": [{"status": 429, "retry_after": 0}, {"status": 200}], "slack": [{"status": 200}]}))
-        self.env = {**os.environ, "SELLER_OPS_HOME": self.home.name, "SELLER_OPS_NOTIFY_FAKE": str(self.fake_plan), "SELLER_OPS_NOTIFY_TEST_SLEEP_ZERO": "1", "FAKE_SLACK_A": "xoxb-FAKE-A-SECRET", "FAKE_TG_B": "tg-FAKE-B-SECRET"}
+        self.env = {**os.environ, "SELLER_OPS_HOME": self.home.name, "SELLER_OPS_NOTIFY_LIVE": "0", "SELLER_OPS_NOTIFY_FAKE": str(self.fake_plan), "SELLER_OPS_NOTIFY_TEST_SLEEP_ZERO": "1", "FAKE_SLACK_A": "xoxb-FAKE-A-SECRET", "FAKE_TG_B": "tg-FAKE-B-SECRET"}
         self.proc = subprocess.Popen(["python3", str(ROOT / "accio/gateway-server/mcp_server.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=self.env)
         self.addCleanup(self.stop_server)
         self.seq = 0
@@ -122,7 +122,8 @@ class BundleTwoEntryE2E(unittest.TestCase):
         self.assertNotIn("Original Secret Road", case_html)
         self.assertNotIn("Original Secret Road", json.dumps(case_json))
 
-        # h: successful delivery supplies channel connection evidence on setup.
+        # h: the later CLI watch uses the fake transport, so its successful
+        # delivery (unlike the earlier MCP previews) supplies real evidence.
         setup_html, setup_json = self.both("/c/seller-b/setup")
         channel_stage = next(item for item in setup_json["stages"] if item["stage"] == "channels")
         self.assertEqual(channel_stage["state"], "done")

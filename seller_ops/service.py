@@ -1000,8 +1000,6 @@ class SellerOps:
         # Incoming webhook URLs are credentials, so only the reference is persisted.
         stored_target = "incoming_webhook" if kind == "slack" and str(target).startswith(("http://", "https://")) else target
         payload = {"name": name, "kind": kind, "target": stored_target, "secret_ref": secret_ref, "secret": label}
-        if kind == "mock":
-            payload["last_test"] = {"ok": True, "error_code": None, "retryable": False, "checked_at": now()}
         return self._idem(
             "channel",
             idempotency_key or name,
@@ -1027,9 +1025,19 @@ class SellerOps:
         """Test a channel without contacting a network."""
         channel = self._get("channel", channel_id)
         checked = now()
+        if self.mcp_mode:
+            # MCP is a preview-only surface: do not call the transport and do
+            # not turn an unperformed test into durable setup evidence.
+            return {
+                "channel_id": channel_id,
+                "ok": True,
+                "status": "preview",
+                "tested": False,
+                "reason": "mcp_preview_only",
+                "checked_at": checked,
+            }
         try:
-            if not self.mcp_mode:
-                send_notification(channel, "seller_ops connection test")
+            send_notification(channel, "seller_ops connection test")
             result = {"ok": True, "error_code": None, "retryable": False, "checked_at": checked}
         except TransportError as exc:
             result = {"ok": False, "error_code": exc.code, "retryable": exc.retryable, "checked_at": checked}
@@ -1366,8 +1374,14 @@ class SellerOps:
         newest_coverage = newest.get("coverage", {})
         campaign_spend = {}
         campaign_rows = []
-        for item in relevant_imports:
-            campaign_rows.extend(row for row in item.get("campaign_daily_spend", []) if row.get("date") in requested)
+        # Account and campaign totals must use the same winning import for
+        # each date.  Otherwise a corrected overlapping import is added to
+        # the stale value and the two dashboard totals contradict each other.
+        for day, (item, _rows) in latest_by_day.items():
+            campaign_rows.extend(
+                row for row in item.get("campaign_daily_spend", [])
+                if row.get("date") == day
+            )
         for row in campaign_rows:
             currency = row["currency"]
             campaign_spend[currency] = str(Decimal(campaign_spend.get(currency, "0")) + Decimal(row["amount"]))
