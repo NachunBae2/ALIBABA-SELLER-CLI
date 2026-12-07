@@ -19,13 +19,30 @@ def extract(messages, definitions):
         company = company or re.search(r"\bThis is\s+.+?\s+from\s+([A-Z][\w &.-]+?)(?=[.,]|$)", message, re.I)
         if company:
             found["company_name"] = company.group(1).strip()
-        quantities.extend(int(x) for x in re.findall(r"\b(?:make that\s+)?(\d+)\s+(?:[\w-]+\s+)?samples?\b", message, re.I))
+        quantities.extend(
+            int(x)
+            for x in re.findall(
+                r"\b(?:make that\s+)?(\d+)\s+(?:(?:[\w-]+\s+)?samples?|units?)\b",
+                message,
+                re.I,
+            )
+        )
     if quantities:
         found["quantity"] = quantities[-1]
         history = [{"field": "quantity", "from": a, "to": b} for a, b in zip(quantities, quantities[1:]) if a != b]
     for key, (city, country) in {"toronto": ("Toronto", "CA"), "vancouver": ("Vancouver", "CA"), "seoul": ("Seoul", "KR")}.items():
         if re.search(r"\b" + key + r"\b", text, re.I):
             found.update(city=city, country=country)
+    address_patterns = {
+        "street": r"\bstreet(?:\s+is)?[ :]\s*([^,;]+)",
+        "postal_code": r"\bpostal(?: code)?(?:\s+is)?[ :]\s*([A-Z0-9 -]+)",
+        "recipient": r"\brecipient(?:\s+is)?[ :]\s*([^,;]+)",
+        "phone": r"\bphone(?:\s+is)?[ :]\s*([+0-9() -]+)",
+    }
+    for key, pattern in address_patterns.items():
+        match = re.search(pattern, text, re.I)
+        if match:
+            found[key] = match.group(1).strip()
     rules = {"brochure_request": r"company profile|brochure|proposal", "sample_request": r"\bsamples?\b", "shipping_quote": r"quote delivery|shipping quote", "price_quote": r"\bquote\b|price", "freight_request": r"\bfreight\b", "price_negotiation": r"can you do\s+\d|target price|discount", "delivery_guarantee": r"guarantee (?:arrival|delivery)|arrive by"}
     intents = [tag for tag, pattern in rules.items() if re.search(pattern, text, re.I)]
     return {

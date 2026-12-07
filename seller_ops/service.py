@@ -129,7 +129,13 @@ class SellerOps:
         if not doc.get("approved", False):
             raise OpsError("document_not_approved", "only an approved document version may be sent")
         key = idempotency_key or case_id + ":" + doc["sha256"]
-        payload = {"case_id": case_id, "doc_id": doc_id, "sha256": doc["sha256"]}
+        payload = {
+            "case_id": case_id,
+            "doc_id": doc_id,
+            "sha256": doc["sha256"],
+            "language": doc["language"],
+            "version": doc["version"],
+        }
         if not send:
             return dict(
                 deliver(self.s, "send-file", payload, confirm_token, False),
@@ -289,17 +295,21 @@ class SellerOps:
 
     def reply_draft(self, case_id, template=None, fields=None, **a):
         info = self.case_extract(case_id)
-        wanted = set(fields or info["fields_missing"])
+        requested = list(fields or info["fields_missing"])
+        missing = [key for key in requested if not info["fields_present"].get(key)]
         definitions = {x["key"]: x for x in self.s.list("field")}
         questions = [
-            definitions[x]["question"]
-            for x in info["fields_missing"]
-            if x in wanted and x in definitions
+            definitions[key]["question"]
+            for key in missing
+            if key in definitions
         ]
+        undefined = [key for key in missing if key not in definitions]
+        if undefined:
+            questions.append("Please provide " + ", ".join(undefined) + ".")
         return {
             "case_id": case_id,
             "text": ((template + " ") if template else "") + " ".join(questions),
-            "asked_fields": [x for x in info["fields_missing"] if x in wanted],
+            "asked_fields": missing,
             "needsReview": False,
         }
 
@@ -492,10 +502,12 @@ class SellerOps:
         return self._flow_edit(flow_id, edit)
 
     def flow_step_remove(self, flow_id, step_id, **a):
-        return self._flow_edit(
-            flow_id,
-            lambda f: f.update(steps=[x for x in f["steps"] if x["id"] != step_id]),
-        )
+        def edit(flow):
+            if not any(step["id"] == step_id for step in flow["steps"]):
+                raise OpsError("not_found", "step not found")
+            flow["steps"] = [step for step in flow["steps"] if step["id"] != step_id]
+
+        return self._flow_edit(flow_id, edit)
 
     def flow_validate(self, flow_id, **a):
         return validate_flow(self._get("flow", flow_id))
@@ -565,7 +577,7 @@ class SellerOps:
             for run in self.s.list("run")
             if run["case_id"] == case_id and run["state"] == "waiting"
         ]
-        if ingested["processed"] == 0 and not waiting:
+        if ingested["processed"] == 0:
             return {"processed": 0, "runs_created": 0, "deliveries": 0}
         if waiting:
             run = waiting[-1]
@@ -621,8 +633,16 @@ class SellerOps:
                 "state": "running",
                 "steps": [],
                 "created_at": now_value or now(),
+                "flow_version": flow["version"],
             }
             start_index = 0
+            channels = self.s.list("channel")
+            if channels:
+                self.notify_send(
+                    channels[0]["id"],
+                    "신규 문의 /sales/cases/" + case_id,
+                    "new-inquiry:" + case_id,
+                )
         case = self._get("case", case_id)
         case["message_bodies"] = [
             row[0]
@@ -638,6 +658,24 @@ class SellerOps:
             run["steps"].append({"step_id": "handoff", "kind": "handoff", "status": "needs_review", "result": {"intents": handoff, "draft": {"text": "담당자가 확인 후 답변하겠습니다.", "needsReview": True}}})
             self.s.put("run", run["id"], run)
             return {"processed": 1, "runs_created": 0 if waiting else 1, "run": run, "deliveries": 0}
+        shipping_fields = ("street", "city", "postal_code", "country", "recipient", "phone")
+        if waiting and "shipping_quote" in extraction["intents"] and all(fields.get(key) for key in shipping_fields):
+            run.update(
+                state="needs_review",
+                current_step_id=flow["steps"][start_index]["id"] if start_index < len(flow["steps"]) else None,
+                assignee="sales_owner",
+                next_action="freight_check",
+                due_at=now_value or now(),
+            )
+            run["steps"].append(
+                {
+                    "step_id": run.get("current_step_id"),
+                    "kind": "freight_check",
+                    "status": "needs_review",
+                }
+            )
+            self.s.put("run", run["id"], run)
+            return {"processed": 1, "runs_created": 0, "run": run, "deliveries": 0}
         index_by_id = {step["id"]: i for i, step in enumerate(flow["steps"])}
         index = start_index
         while index < len(flow["steps"]):
@@ -654,11 +692,43 @@ class SellerOps:
                     index = index_by_id[target] if target else index + 1
                     continue
                 if kind == "ask_missing":
+                    if config.get("intent") and config["intent"] not in extraction["intents"]:
+                        action["result"] = {"skipped": True}
+                        run["steps"].append(action)
+                        index += 1
+                        continue
                     action["result"] = self.reply_draft(
                         case_id, fields=config.get("fields")
                     )
+                    if action["result"]["asked_fields"]:
+                        run.update(
+                            state="waiting",
+                            current_step_id=step["id"],
+                            waiting_for={
+                                "fields": action["result"]["asked_fields"],
+                                "follow_up_after": config.get("follow_up_after"),
+                            },
+                        )
+                        run["steps"].append(action)
+                        break
                 elif kind == "send_document":
-                    action["result"] = self.doc_send(case_id, config["doc_id"])
+                    if config.get("intent") and config["intent"] not in extraction["intents"]:
+                        action["result"] = {"skipped": True}
+                    else:
+                        document = self._get("doc", config["doc_id"])
+                        requested = fields.get("language", "en")
+                        if document["language"] != requested:
+                            action["result"] = {"skipped": True, "reason": "language"}
+                        else:
+                            key = case_id + ":" + document["sha256"]
+                            preview = self.doc_send(case_id, document["id"], key)
+                            action["result"] = self.doc_send(
+                                case_id,
+                                document["id"],
+                                key,
+                                preview["confirm_token"],
+                                True,
+                            )
                 elif kind == "wait_for_reply":
                     run.update(
                         state="waiting", current_step_id=step["id"], waiting_for=config
@@ -667,6 +737,11 @@ class SellerOps:
                     run["steps"].append(action)
                     break
                 elif kind == "create_order_draft":
+                    if "price_quote" not in extraction["intents"]:
+                        action["result"] = {"skipped": True}
+                        run["steps"].append(action)
+                        index += 1
+                        continue
                     required = ("items", "shipping_fee", "incoterm", "valid_until")
                     if any(key not in config for key in required):
                         action.update(
@@ -675,12 +750,23 @@ class SellerOps:
                         run["state"] = "needs_review"
                         run["steps"].append(action)
                         break
+                    order_config = dict(config)
+                    order_config["items"] = [dict(item) for item in config["items"]]
+                    if fields.get("quantity"):
+                        order_config["items"][0]["qty"] = fields["quantity"]
                     action["result"] = self.order_draft_create(
                         case_id=case_id,
                         idempotency_key=run["id"] + ":" + step["id"],
-                        **config,
+                        **order_config,
                     )
                     run["order_id"] = action["result"]["id"]
+                    if config.get("create_quote"):
+                        quote = self.quote_create(
+                            run["order_id"],
+                            config["valid_until"],
+                            run["id"] + ":quote:" + step["id"],
+                        )
+                        action["result"]["quote_id"] = quote["id"]
                 elif kind == "create_quote":
                     order_id = config.get("order_id") or run.get("order_id")
                     if not order_id or not config.get("valid_until"):
@@ -715,6 +801,7 @@ class SellerOps:
                                 config.get("message", "flow notification"),
                                 run["id"] + ":" + step["id"],
                             )
+                            action["attempts"] = attempts
                         break
                     except Exception as retried:
                         error = retried
@@ -834,6 +921,8 @@ class SellerOps:
         totals = {}
         for x in orders:
             t = x["total"]
+            if t is None:
+                continue
             totals[t["currency"]] = str(
                 __import__("decimal").Decimal(totals.get(t["currency"], "0"))
                 + __import__("decimal").Decimal(t["amount"])
