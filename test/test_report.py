@@ -375,6 +375,38 @@ class AdsPeriodCoverage(unittest.TestCase):
         self.assertEqual(out["table_coverage"]["campaign_day"]["reason"], "no_raw_rows")
         self.assertEqual(out["campaign_day"], [])
 
+    def test_totals_are_currency_safe_and_prefer_campaign_over_overlapping_accounts(self):
+        account = lambda table, cost: range_record(table, [
+            {"timeUs": m("2026-07-01"), "cost": m(cost), "clickCnt": m(1)}])
+        campaigns = range_record("component_ggs_whole_site_offline_campaign", [
+            {**campaign_row("1", "2026-07-01", "US$10", 1, 0)},
+            {**campaign_row("2", "2026-07-01", "CNY20", 1, 0)},
+            {**campaign_row("3", "2026-07-01", "EUR ?", 1, 0)},
+        ])
+        dump = write_dump({"ads-report": [
+            account("component_ggs_whole_site_offline_account", 100),
+            account("component_manual_offline_account", 200), campaigns]},
+            start="2026-07-01", end="2026-07-01")
+        out = run("ads-report", [dump], start="2026-07-01", end="2026-07-01")
+        totals = out["period_totals"]
+        self.assertIsNone(totals["spend"])
+        self.assertEqual(totals["spend_by_currency"], {"CNY": 20.0, "USD": 10.0})
+        self.assertEqual(totals["spend_unknown_currency_rows"], 1)
+        self.assertTrue(totals["spend_partial"])
+        self.assertEqual(out["account_spend_basis"], "campaign_day sum (account tables overlap by source_table)")
+
+    def test_ads_report_out_writes_only_tables_not_json_metadata(self):
+        dump = write_dump({"ads-report": [self.account_record(["2026-07-01"])]},
+                          start="2026-07-01", end="2026-07-01")
+        with tempfile.TemporaryDirectory() as out:
+            with redirect_stdout(io.StringIO()):
+                rc = report.main(["ads-report", "--from", dump, "--start", "2026-07-01",
+                                  "--end", "2026-07-01", "--out", out, "--format", "json"])
+            self.assertEqual(rc, 0)
+            self.assertTrue(os.path.exists(os.path.join(out, "account_day.csv")))
+            self.assertFalse(os.path.exists(os.path.join(out, "period_totals.csv")))
+            self.assertFalse(os.path.exists(os.path.join(out, "report_timezone.csv")))
+
 
 def pa_month(month, products):
     return {"url": "https://mydata.alibaba.com/self/.json", "replay": {"kind": "extra", "tag": "product_stats.month." + month},

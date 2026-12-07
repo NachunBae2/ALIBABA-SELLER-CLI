@@ -335,7 +335,10 @@ def weekly_report(node, cli, account, start, end):
         rows = data.get(table) if isinstance(data, dict) else None
         reason = None
         if output["rc"] == 3:
-            reason = "incomplete"
+            stderr = output.get("stderr", "").lower()
+            auth = any(word in stderr for word in ("로그인", "login", "keychain", "cookie"))
+            range_incomplete = any(word in stderr for word in ("incomplete", "미완료", "이어 받", "range"))
+            reason = "auth_failed" if auth else "incomplete" if range_incomplete else "incomplete_or_auth"
         elif not output["success"]:
             reason = output.get("reason", "read_failed")
         elif not isinstance(rows, list):
@@ -416,16 +419,31 @@ def campaign_report(node, cli, account, start, end):
     for command in ("ads campaigns", "ads report"):
         argv = read_argv(node, cli, command, account) + ["--json", "--start", start, "--end", end]
         outputs[command] = execute_cli(argv)
-    campaigns = outputs["ads campaigns"].get("data", {}).get("campaigns")
-    days = outputs["ads report"].get("data", {}).get("campaign_day")
+    campaigns = (outputs["ads campaigns"].get("data") or {}).get("campaigns")
+    days = (outputs["ads report"].get("data") or {}).get("campaign_day")
     success = all(out.get("success") for out in outputs.values()) and isinstance(campaigns, list) and isinstance(days, list)
     performance = {}
     for row in days or []:
         performance.setdefault(str(row.get("campaign_id") or ""), []).append(row)
     def attach(campaign, rows):
-        values = [row.get("spend") for row in rows if row.get("spend") is not None]
+        currency_rows = {}
+        unknown = 0
+        for row in rows:
+            if row.get("spend") is None:
+                unknown += not bool(row.get("spend_currency"))
+                continue
+            code = row.get("spend_currency") or ""
+            unknown += not bool(code)
+            currency_rows.setdefault(code, []).append(row["spend"])
+        by_currency = {code: sum(values) for code, values in sorted(currency_rows.items())}
+        known = [code for code in by_currency if code]
+        currency = known[0] if len(known) == 1 and not unknown else ""
+        spend = by_currency.get(currency) if currency else None
         return {**campaign, "campaign_day": rows,
-                "period_spend": sum(values) if rows and values else None,
+                "period_spend": spend, "period_spend_currency": currency,
+                "period_spend_by_currency": by_currency,
+                "period_spend_unknown_currency_rows": unknown,
+                "period_spend_partial": bool(unknown),
                 **({"period_spend_reason": "no_raw_rows"} if not rows else {})}
 
     joined = [attach(campaign, performance.get(str(campaign.get("campaign_id") or ""), []))
@@ -435,10 +453,13 @@ def campaign_report(node, cli, account, start, end):
                   for cid, rows in performance.items() if cid not in known)
     ads = outputs["ads report"].get("data") or {}
     partial = bool(ads.get("missing_dates"))
+    failures = {command: {key: out.get(key) for key in ("success", "rc", "reason", "stderr") if key in out}
+                for command, out in outputs.items() if not out.get("success")}
     return {"success": success and not partial, "rc": 0 if success and not partial else 1,
             **({"reason": "partial_period", "incomplete": True} if partial else {}), "data": {
         "requested_period": {"start": start, "end": end}, "campaigns": joined,
         "join_key": "campaign_id", "sources": ["ads campaigns", "ads report"],
+        **({"source_failures": failures} if failures else {}),
         **{key: ads[key] for key in ("report_timezone", "server_timezone_note", "server_available_until",
                                      "covered_dates", "missing_dates", "missing_date_reasons", "table_coverage",
                                      "period_total_basis") if key in ads}}}

@@ -276,7 +276,7 @@ class Dump:
                         out[str(c["id"])] = {
                             "campaign_id": str(c["id"]), "campaign_type": ctype, "title": c.get("title"),
                             "sub_type": c.get("subType"), "online_status": c.get("onlineStatus"),
-                            "online_status_label": CAMPAIGN_STATUS_LABEL.get(c.get("onlineStatus"), "unknown"),
+                            "online_status_label": CAMPAIGN_STATUS_LABEL.get(fnum(c.get("onlineStatus")), "unknown"),
                             "settle_status": c.get("settleStatus"),
                             "week_budget_status": c.get("weekBudgetStatus"),
                             "bid_type": p.get("bidType"), "optimize_target": target,
@@ -761,8 +761,20 @@ def cmd_ads_report(dump, a):
     tables = {level + "_day": daily_output(dump, level)
               for level in ("account", "campaign", "product", "keyword")}
     coverage = ads_period_coverage(dump, tables)
-    account_totals = period_metrics(tables["account_day"])
+    # Account tables overlap (whole-site and manual scopes). Campaign rows are
+    # the established, non-overlapping authority. Old captures without that
+    # table fall back to exactly one account source (whole-site preferred).
+    total_rows = tables["campaign_day"]
+    basis = "campaign_day sum (account tables overlap by source_table)"
+    if not total_rows:
+        sources = sorted({row.get("source_table") for row in tables["account_day"]},
+                         key=lambda name: ("whole_site" not in (name or ""), name or ""))
+        chosen = sources[0] if sources else None
+        total_rows = [row for row in tables["account_day"] if row.get("source_table") == chosen]
+        basis = "single account_day source_table: " + chosen if chosen else basis
+    account_totals = period_metrics(total_rows)
     return {**tables, **coverage,
+            "account_spend_basis": basis,
             "period_totals": account_totals,
             "period_total_basis": "covered_dates_only" if coverage["missing_dates"] else "requested_period",
             # A seven-day value is deliberately unknown when even one requested date has no raw row.
@@ -798,12 +810,15 @@ def _server_available_until(dump):
 
 
 def period_metrics(rows):
-    """Account-period sums; only explicit raw rows can establish a numeric zero."""
+    """Account-period metrics with currency-safe spend aggregation."""
     fields = ("spend", "spend_usd", "impressions", "clicks", "conversions", "inquiries", "tm_chats", "orders")
     if not rows:
-        return {field: None for field in fields}
-    return {field: (sum(r[field] for r in rows if r.get(field) is not None)
-                    if any(r.get(field) is not None for r in rows) else None) for field in fields}
+        return {**{field: None for field in fields}, "spend_currency": "", "spend_by_currency": {},
+                "spend_unknown_currency_rows": 0, "spend_partial": False, "usd_reason": "no_spend_rows"}
+    result = ar.metrics(rows)
+    # Keep the historical aliases consumed by report clients.
+    result["spend_usd"] = result["spend"] if result.get("spend_currency") == "USD" else None
+    return result
 
 
 def ads_period_coverage(dump, tables):
@@ -1694,6 +1709,8 @@ def emit(tables, a, *, raw=False):
         for name, rows in tables.items():
             if name in ("_head", "_exit"):
                 continue
+            if not (isinstance(rows, list) and all(isinstance(row, dict) for row in rows)) and not (name.startswith("_") and isinstance(rows, str)):
+                continue  # JSON metadata is not a CSV table.
             path = os.path.join(a.out, name[1:] if name.startswith("_") else name + ".csv")
             with open(path, "w", newline="", encoding="utf-8") as fh:
                 fh.write(rows if isinstance(rows, str) else to_csv(rows) if rows else "")
@@ -1704,11 +1721,15 @@ def emit(tables, a, *, raw=False):
         print(json.dumps(data, ensure_ascii=False, indent=1, default=str))
     elif a.format == "csv":
         for name, rows in data.items():
+            if not (isinstance(rows, list) and all(isinstance(row, dict) for row in rows)):
+                continue
             if len(data) > 1:
                 print("# " + name)
             sys.stdout.write(to_csv(rows) if rows else "")
     else:
         for name, rows in data.items():
+            if not (isinstance(rows, list) and all(isinstance(row, dict) for row in rows)):
+                continue
             sys.stdout.write(to_table(name, rows, a.limit or 30))
         for name, text in tables.items():
             if name.startswith("_") and name not in ("_head", "_exit"):

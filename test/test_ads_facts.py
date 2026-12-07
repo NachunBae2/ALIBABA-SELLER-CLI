@@ -38,8 +38,20 @@ class DailyFacts(unittest.TestCase):
     def test_metrics_empty_rows_has_no_currency_total(self):
         got = ar.metrics([])
         self.assertIsNone(got["spend"])
-        self.assertEqual(got["usd_reason"], "unknown_currency")
+        self.assertEqual(got["usd_reason"], "no_spend_rows")
         self.assertEqual(got["spend_by_currency"], {})
+
+    def test_money_accepts_symbols_and_suffix_and_reports_unparsed_currency(self):
+        self.assertEqual(ar.money("¥88"), (88.0, "CNY"))
+        self.assertEqual(ar.money("￥88"), (88.0, "CNY"))
+        self.assertEqual(ar.money("HK$88"), (88.0, "HKD"))
+        self.assertEqual(ar.money("88 USD"), (88.0, "USD"))
+        d = write_dump({"ads-report": [range_record("component_ggs_whole_site_offline_campaign", [
+            {"campaignId": m("1"), "timeUs": m("2026-07-01"), "cost": m("EUR ?")}
+        ])]})
+        row = run("ads-report", [d])["campaign_day"][0]
+        self.assertIsNone(row["spend"])
+        self.assertIn("currency_unparsed", row["cost_reason"])
 
     def test_campaign_targets_keep_empty_raw_and_failure_distinct(self):
         record = {"replay": {"kind": "campaign-targets", "campaignId": "9001", "path": "/api/campaign/{campaignId}/adgroup/batch"},

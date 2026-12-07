@@ -222,7 +222,7 @@ class SellerTasks(unittest.TestCase):
         self.assertEqual(out['data']['sections']['account_day']['notices'],
                          ['안내: 이 기간 광고 일별표 0행 — 광고 기록 없음'])
         self.assertEqual(out['data']['sections']['inquiry_stats']['notices'], ['안내: 광고비·클릭 0'])
-        self.assertEqual(out['data']['sections']['store_summary']['reason'], 'incomplete')
+        self.assertEqual(out['data']['sections']['store_summary']['reason'], 'incomplete_or_auth')
 
     def test_consecutive_seven_days_are_allowed_regardless_of_weekday(self):
         with patch.object(MCP, 'cli_argv', return_value=('node', str(PATH))), \
@@ -267,6 +267,34 @@ class SellerTasks(unittest.TestCase):
         campaign = out['data']['campaigns'][0]
         self.assertIsNone(campaign['period_spend'])
         self.assertEqual(campaign['period_spend_reason'], 'no_raw_rows')
+
+    def test_campaign_spend_is_currency_safe_and_timeout_is_preserved(self):
+        responses = [
+            {'success': True, 'rc': 0, 'data': {'campaigns': [{'campaign_id': 'c1'}]}, 'stderr': ''},
+            {'success': True, 'rc': 0, 'data': {'campaign_day': [
+                {'campaign_id': 'c1', 'spend': 10, 'spend_currency': 'USD'},
+                {'campaign_id': 'c1', 'spend': 20, 'spend_currency': 'CNY'},
+                {'campaign_id': 'c1', 'spend': None, 'spend_currency': ''}]}, 'stderr': ''},
+        ]
+        with patch.object(MCP, 'execute_cli', side_effect=responses):
+            campaign = MCP.campaign_report('node', 'fixture', 'fixture', '2026-01-01', '2026-01-07')['data']['campaigns'][0]
+        self.assertIsNone(campaign['period_spend'])
+        self.assertEqual(campaign['period_spend_by_currency'], {'CNY': 20, 'USD': 10})
+        self.assertEqual(campaign['period_spend_unknown_currency_rows'], 1)
+        timeout = {'success': False, 'rc': 124, 'reason': 'timeout', 'stderr': 'fixture timeout', 'data': None}
+        with patch.object(MCP, 'execute_cli', side_effect=[timeout, timeout]):
+            out = MCP.campaign_report('node', 'fixture', 'fixture', '2026-01-01', '2026-01-07')
+        self.assertEqual(out['data']['source_failures']['ads report'], {
+            'success': False, 'rc': 124, 'reason': 'timeout', 'stderr': 'fixture timeout'})
+
+    def test_rc3_reason_distinguishes_auth_range_and_unknown(self):
+        for stderr, expected in [('로그인 cookie 만료', 'auth_failed'),
+                                 ('range incomplete', 'incomplete'), ('fixture', 'incomplete_or_auth')]:
+            failed = {'success': False, 'rc': 3, 'data': {'account_day': []}, 'stderr': stderr}
+            ok = {'success': True, 'rc': 0, 'data': {}, 'stderr': ''}
+            with patch.object(MCP, 'execute_cli', side_effect=[failed, ok, ok]):
+                section = MCP.weekly_report('node', 'fixture', **self.week)['data']['sections']['account_day']
+            self.assertEqual(section['reason'], expected)
 
 
 class JobFailures(unittest.TestCase):

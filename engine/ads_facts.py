@@ -7,8 +7,8 @@ import re
 from decimal import Decimal
 
 
-MONEY_MARKERS = (("US$", "USD"), ("USD", "USD"), ("$", "USD"),
-                 ("CN¥", "CNY"), ("CNY", "CNY"), ("RMB", "CNY"),
+MONEY_MARKERS = (("US$", "USD"), ("HK$", "HKD"), ("USD", "USD"), ("$", "USD"),
+                 ("CN¥", "CNY"), ("CNY", "CNY"), ("RMB", "CNY"), ("¥", "CNY"), ("￥", "CNY"),
                  ("KRW", "KRW"), ("₩", "KRW"))
 
 
@@ -25,6 +25,10 @@ def money(value):
         if upper.startswith(marker.upper()):
             text, currency = text[len(marker):].strip(), code
             break
+    if not currency:
+        suffix = re.fullmatch(r"([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*([A-Za-z]{3})", text)
+        if suffix:
+            text, currency = suffix.group(1), suffix.group(2).upper()
     # Ads API costs historically use USD: "$" and a bare numeric value therefore
     # mean USD.  We never apply this convention to an explicit different symbol.
     if not currency and re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)", text):
@@ -66,6 +70,8 @@ def metrics(rows):
     sums = {k: total(rows, k) for k in ("spend", "impressions", "clicks", "inquiries", "conversions", "l1plus_clicks", "l3plus_inquiries", "l1plus_inquiries", "tm_chats", "orders")}
     missing = [raw for col, raw in (("conversions", "cvr3"), ("clicks", "clickCnt"), ("impressions", "impsCnt"), ("l1plus_clicks", "fiGrowthClickCnt"), ("spend", "cost/costStr")) if sums[col] is None]
     spend_rows = [r for r in rows if r.get("spend") is not None]
+    unknown_currency_rows = sum(1 for r in rows if not r.get("spend_currency") and
+                                (r.get("spend") is not None or str(r.get("cost_reason") or "").startswith("currency_unparsed")))
     currencies = {r.get("spend_currency") or "" for r in spend_rows}
     currency_rows = collections.defaultdict(list)
     for row in spend_rows:
@@ -73,7 +79,9 @@ def metrics(rows):
     spend_by_currency = {code: total(values, "spend")
                          for code, values in sorted(currency_rows.items())}
     currency = next(iter(currencies)) if len(currencies) == 1 and "" not in currencies else ""
-    if "" in currencies or not currencies:
+    if not currencies:
+        usd_reason = "no_spend_rows"
+    elif "" in currencies:
         usd_reason = "unknown_currency"
     elif len(currencies) > 1:
         usd_reason = "mixed_currency"
@@ -91,7 +99,8 @@ def metrics(rows):
             **ratio("l3plus_share_pct", "l3plus_numerator", "l3plus_conversions", sums["l3plus_inquiries"], sums["conversions"], 100),
             **{k: v for k, v in sums.items() if k not in ("l1plus_clicks",)},
             "spend_currency": currency, "spend_by_currency": spend_by_currency,
-            "usd_reason": usd_reason,
+            "spend_unknown_currency_rows": unknown_currency_rows,
+            "spend_partial": bool(unknown_currency_rows), "usd_reason": usd_reason,
             "l1plus_source": "fiGrowthClickCnt ÷ clickCnt" if sums["l1plus_clicks"] is not None else "표에 L1+ 클릭 수(fiGrowthClickCnt) 값 없음",
             "missing_metrics_reason": "raw 필드 누락: " + ", ".join(missing) if missing else ""}
 
@@ -118,7 +127,7 @@ def daily(dump, level, deduplicate_products=True):
                 continue
             if deduplicate_products and level == "product" and "whole_site" not in table and (str(raw.get("productId") or ""), date) in whole_days:
                 continue
-            cost_key = next((k for k in ("cost", "costStr") if money(raw.get(k))[0] is not None), "")
+            cost_key = next((k for k in ("cost", "costStr") if raw.get(k) not in (None, "")), "")
             spend, spend_currency = money(raw.get(cost_key)) if cost_key else (None, "")
             inquiry_key = "mcCnt" if "mcCnt" in raw else ""
             conversion_key = "cvr3" if "cvr3" in raw else "businessLeadsCnt"
@@ -138,7 +147,8 @@ def daily(dump, level, deduplicate_products=True):
                     "tm_chats": number(raw.get(tm_key)), "orders": number(raw.get("orderCnt")),
                     "online_status": None, "daily_budget": None, "bid": None, "changes": None,
                     "operations_reason": "해당 일자 운영 상태 raw 없음; 현재 설정을 과거에 적용하지 않음",
-                    "cost_reason": ("non_usd_currency" if cost_key and spend_currency != "USD" else
+                    "cost_reason": ("currency_unparsed: cost/costStr" if cost_key and spend is None else
+                                    "non_usd_currency" if cost_key and spend_currency != "USD" else
                                     "" if cost_key else "일별 raw에 cost/costStr 없음"),
                     "raw": raw}
             # Only an explicit dated operational snapshot may populate the same date.

@@ -313,6 +313,10 @@ test("--days ends on yesterday in US Pacific time, like the seller center 'Last 
   assert.deepEqual(resolveRange({ days: "7" }, day), { start: "2026-11-09", end: "2026-11-15", warnings: [] });
   assert.equal(resolveRange({ days: "30" }, day).start, "2026-10-17");
 });
+test("latest report day honors Pacific daylight saving boundary", () => {
+  // 07:30 UTC is already July 12 in PDT (but July 11 at a fixed UTC-8 offset).
+  assert.equal(latestReportDay(new Date("2026-07-12T07:30:00Z")).toISOString().slice(0, 10), "2026-07-11");
+});
 test('--max uses a freshly fetched server lower bound even when available data ends before today', () => {
   const d = fakeDumpDir();
   const now = new Date();
