@@ -95,6 +95,46 @@ test("send-card by buyer ali id posts a type 57 card and confirms it in the read
   assert.deepEqual(w.sent.map(([t, tg]) => [t, tg.conversationId, tg.recipientAliId, tg.chatToken]), [[57, "c1", "4000000000001", "chat-token-a"]]);
 });
 
+test("engine preview binds the real operation, and opposite tag/mark commands get different tokens and keys", async () => {
+  const w = fakeWorld();
+  for (const [a, b, req] of [["tag-add", "tag-remove", { buyerAliId: w.convs[0].contactAliId, tag: "VIP" }],
+    ["mark-read", "mark-unread", { inquiryId: "900000001" }]]) {
+    const pa = await run("preview", { ...req, account: "fixture", operation: a }, w.r, w.deps);
+    const pb = await run("preview", { ...req, account: "fixture", operation: b }, w.r, w.deps);
+    assert.equal(pa.kind, a); assert.equal(pb.kind, b);
+    assert.notEqual(pa.confirmToken, pb.confirmToken);
+    assert.notEqual(pa.idempotencyKey, pb.idempotencyKey);
+  }
+});
+
+test("engine rejects a changed resolved conversation before any send", async () => {
+  const w = fakeWorld();
+  const req = { buyerAliId: w.convs[0].contactAliId, account: "fixture", operation: "card", kind: "card", strictInquiry: true };
+  const preview = await run("preview", req, w.r, w.deps);
+  w.convs[0].cid = "changed-cid";
+  await assert.rejects(run("send", { ...req, confirmToken: preview.confirmToken, idempotencyKey: preview.idempotencyKey,
+    resolvedCid: preview.cid }, w.r, w.deps), /대상|토큰/);
+  assert.equal(w.sent.length, 0);
+});
+
+test("product search result and template body are re-bound by engine token verification", async () => {
+  const w = fakeWorld(); let product = "11000000000001";
+  w.send.searchProducts = async () => ({ products: [{ id: product }], count: 1 });
+  const productReq = { buyerAliId: w.convs[0].contactAliId, account: "fixture", operation: "product", kind: "product", product: "Tea", strictInquiry: true };
+  const pp = await run("preview", productReq, w.r, w.deps);
+  assert.equal(pp.productId, product);
+  product = "11000000000002";
+  await assert.rejects(run("send", { ...productReq, confirmToken: pp.confirmToken, idempotencyKey: pp.idempotencyKey, resolvedCid: pp.cid }, w.r, w.deps), /토큰/);
+  assert.equal(w.sent.length, 0);
+
+  const templateReq = { buyerAliId: w.convs[0].contactAliId, account: "fixture", operation: "template", kind: "template", template: "Fixture Brand", strictInquiry: true };
+  const tp = await run("preview", templateReq, w.r, w.deps);
+  assert.equal(tp.templateBodySha256.length, 64);
+  w.templates[0].content = "Changed body";
+  await assert.rejects(run("send", { ...templateReq, confirmToken: tp.confirmToken, idempotencyKey: tp.idempotencyKey, resolvedCid: tp.cid }, w.r, w.deps), /토큰/);
+  assert.equal(w.sent.length, 0);
+});
+
 test("text and product are each confirmed by their own message in the read-back", async () => {
   const w = fakeWorld();
   const t = await run("send", { buyerAliId: "4000000000001", kind: "text", text: "Thanks for your message." }, w.r, w.deps);
@@ -360,7 +400,7 @@ test("buyer and product search use the existing public API command wiring", () =
   assert.equal(COMMANDS.buyer.conversation, true);
   assert.deepEqual(apiRequest(COMMANDS.buyer, { "trade-id": "800000001" }), { tradeId: "800000001" });
   const opt = { "buyer-ali-id": "4000000000001", product: "Fixture Tea", "dry-run": true };
-  assert.deepEqual(apiRequest(COMMANDS["send-product"], opt), { buyerAliId: "4000000000001", kind: "product", product: "Fixture Tea" });
+  assert.deepEqual(apiRequest(COMMANDS["send-product"], opt), { operation: "product", buyerAliId: "4000000000001", kind: "product", product: "Fixture Tea" });
   const log = [];
   const code = onetalkMain(COMMANDS["send-product"], opt, { account: { name: "fixture" }, log: (line) => log.push(line), spawn: (cmd, args) =>
     args.some((a) => String(a).endsWith("cookie_store.py")) ? { status: 0, stdout: JSON.stringify(COOKIES) } :

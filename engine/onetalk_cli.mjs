@@ -307,6 +307,53 @@ export async function resolveTemplate(r, name) {
   return { status: "ok", template: hits[0].templateName, id: String(hits[0].id), text };
 }
 
+async function resolveProduct(req, deps) {
+  if (req.kind !== "product" || req.productId) return req.productId == null ? null : String(req.productId);
+  const query = String(req.product || "").trim();
+  if (!query) return null;
+  const found = await (deps.send || sender).searchProducts(deps.cookies, { query });
+  const total = found.count == null ? found.products.length : Number(found.count);
+  if (total !== 1 || found.products.length !== 1 || !/^\d+$/.test(String(found.products[0]?.id || "")))
+    throw new CliError(`상품 검색 결과가 ${total}개라서 확정할 수 없다. --product-id 로 하나 지정`, 64);
+  return String(found.products[0].id);
+}
+
+async function previewIdentity(req, r, conv, inquiry, deps) {
+  const operation = req.operation || req.kind;
+  let body = req.text ?? req.tag ?? "", productId = null, templateBodySha256 = null, templateTextResolved = null, templateName = null;
+  if (req.kind === "product") { productId = await resolveProduct(req, deps); body = productId || ""; }
+  if (req.kind === "template") {
+    const found = await resolveTemplate(r, req.template);
+    if (found.text == null) return found;
+    templateTextResolved = found.text; templateName = found.template;
+    templateBodySha256 = hash(found.text); body = templateBodySha256;
+  }
+  if (req.kind === "file") body = createHash("md5").update(await readFile(req.path)).digest("hex");
+  const buyer = conv ? (await r.buyerInfo([conv]))[0] || {} : {};
+  const cid = conv ? String(conv.cid) : `inquiry:${String(inquiry?.id ?? inquiry?.feedbackId ?? "")}`;
+  const identity = { cid, buyerAliId: conv ? maskId(conv.contactAliId) : null,
+    inquiryId: String(inquiry?.id ?? inquiry?.feedbackId ?? ""), country: buyer.countryCode ?? inquiry?.sender?.countryCode ?? null,
+    level: buyer.level ?? null, kind: String(operation || ""), body: String(body) };
+  const bodySha256 = hash(body);
+  const out = { status: "dry_run", ...identity, bodySha256, ...(productId ? { productId } : {}),
+    ...(templateName ? { template: templateName } : {}),
+    ...(templateBodySha256 ? { templateBodySha256 } : {}), confirmToken: hash(JSON.stringify(identity)),
+    idempotencyKey: hash([req.account || "", cid, identity.kind, bodySha256].join("\0")) };
+  if (templateTextResolved != null) Object.defineProperty(out, "templateText", { value: templateTextResolved });
+  return out;
+}
+
+async function verifyWrite(req, r, conv, inquiry, deps) {
+  if (!req.strictInquiry && !req.confirmToken && !req.resolvedCid && !req.idempotencyKey) return null;
+  const current = await previewIdentity(req, r, conv, inquiry, deps);
+  if (current.status !== "dry_run" || !req.confirmToken || req.confirmToken !== current.confirmToken ||
+      !req.idempotencyKey || req.idempotencyKey !== current.idempotencyKey)
+    throw new CliError("확인 토큰이 현재 대상·동작·내용과 다르다", 64);
+  if (!req.resolvedCid || String(req.resolvedCid) !== current.cid)
+    throw new CliError("미리보기 뒤 대상 대화가 바뀌었다", 64);
+  return current;
+}
+
 export async function run(op, req, r, deps = {}) {
   if (op === "inquiries") {
     const size = Number(req.size) || 20, first = Number(req.page) || 1, all = !!req.all;
@@ -345,19 +392,13 @@ export async function run(op, req, r, deps = {}) {
   if (op.startsWith("mark-") && !req.inquiryId && !req.tradeId) throw new CliError("읽음 처리는 문의 지정이 필요하다: --inquiry-id N | --trade-id N", 64);
   const { conv, inq } = await resolveTarget(r, req);
   if ((req.inquiryId || req.tradeId) && !inq) return { status: "inquiry_not_found" };
-  if (op.startsWith("mark-")) return markRead(r, inq, op === "mark-read" ? "read" : "unread");
-  if (!conv) return { status: "conversation_not_found" };
-  const inquiry = inq || await r.inquiryFor(conv, Number(req.maxPages) || 30);
+  const inquiry = inq || (conv && ["preview", "draft", "inspect"].includes(op) ? await r.inquiryFor(conv, Number(req.maxPages) || 30) : null);
   if (op === "preview") {
-    let body = req.text ?? req.productId ?? req.template ?? req.tag ?? "";
-    if (req.kind === "file") body = createHash("md5").update(await readFile(req.path)).digest("hex");
-    const buyer = (await r.buyerInfo([conv]))[0] || {};
-    const identity = { cid: String(conv.cid), buyerAliId: maskId(conv.contactAliId), inquiryId: String(inquiry?.id ?? inquiry?.feedbackId ?? ""),
-      country: buyer.countryCode ?? inquiry?.sender?.countryCode ?? null, level: buyer.level ?? null, kind: req.kind || op, body: String(body) };
-    const confirmToken = hash(JSON.stringify(identity));
-    return { status: "dry_run", ...identity, bodySha256: hash(body), confirmToken,
-      idempotencyKey: hash([req.account || "", identity.cid, identity.kind, hash(body)].join("\0")) };
+    if (!conv && !op.startsWith("mark-") && !String(req.operation || "").startsWith("mark-")) return { status: "conversation_not_found" };
+    return previewIdentity(req, r, conv, inquiry, deps);
   }
+  if (op.startsWith("mark-")) { await verifyWrite(req, r, conv, inquiry, deps); return markRead(r, inq, op === "mark-read" ? "read" : "unread"); }
+  if (!conv) return { status: "conversation_not_found" };
   if (op === "draft") {
     const result = await r.draft(conv, inquiry, messageRows(await r.messages(conv, 20)), req.draftKind || "reply");
     return result.draft == null ? result : { ...result, draft: mask(result.draft) };
@@ -378,23 +419,28 @@ export async function run(op, req, r, deps = {}) {
     const buyer = (await r.buyerInfo([conv]))[0];
     return { status: buyer.levelSource === "no_buyer_info" ? "no_buyer_info" : "ok", buyer };
   }
-  if (op === "tag-add" || op === "tag-remove") return changeTag(r, conv, req.tag, op === "tag-add");
+  if (op === "tag-add" || op === "tag-remove") { await verifyWrite(req, r, conv, inquiry, deps); return changeTag(r, conv, req.tag, op === "tag-add"); }
   if (op === "messages") {
-    const count = Number(req.count) || 20, all = []; let cursor = req.cursor || null, previous = null;
+    const count = Number(req.count) || 20, all = []; let cursor = req.cursor || null, previous = null, nextCursor = null;
     for (let i = 0; i < (Number(req.maxPages) || 1); i++) {
-      const pg = await r.messages(conv, count, cursor); all.push(...messageRows(pg));
+      const pg = await r.messages(conv, count, cursor); all.push(...messageRows(pg)); nextCursor = Array.isArray(pg) ? null : pg.cursor ?? null;
       if (Array.isArray(pg) || !pg.more || !pg.cursor || String(pg.cursor) === String(previous ?? cursor)) break;
       previous = cursor; cursor = pg.cursor;
     }
-    return { status: "ok", count: all.length, nextCursor: cursor, conversation: convBrief(conv), messages: all.map((m) => brief(m, !!req.withText)) };
+    return { status: "ok", count: all.length, nextCursor, conversation: convBrief(conv), messages: all.map((m) => brief(m, !!req.withText)) };
   }
   if (req.kind === "template") {
     // a template goes out as the text message the web client sends after filling the box with it
-    const { text, ...found } = await resolveTemplate(r, req.template);
-    if (text == null) return found;
-    return { ...(await sendAndConfirm(r, conv, { ...req, kind: "text", text }, deps)), template: found.template };
+    const verified = await verifyWrite(req, r, conv, inquiry, deps);
+    if (!verified) {
+      const { text, ...found } = await resolveTemplate(r, req.template);
+      if (text == null) return found;
+      return { ...(await sendAndConfirm(r, conv, { ...req, kind: "text", text }, deps)), template: found.template };
+    }
+    return { ...(await sendAndConfirm(r, conv, { ...req, kind: "text", text: verified.templateText }, deps)), template: verified.template };
   }
-  return sendAndConfirm(r, conv, req, deps);
+  const verified = await verifyWrite(req, r, conv, inquiry, deps);
+  return sendAndConfirm(r, conv, verified?.productId ? { ...req, productId: verified.productId, product: undefined } : req, deps);
 }
 
 // -> exit code. 2 = login missing or expired (a redirect), 64 = bad argument, 1 = anything else.

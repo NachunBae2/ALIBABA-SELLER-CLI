@@ -64,11 +64,15 @@ class McpCoverage(unittest.TestCase):
              patch.object(MCP, 'started', return_value=('job', MCP.result({'ok': True}))) as started:
             for command, extra in cases:
                 answer = MCP.grouped_cli({'program': 'inquiry', 'command': command, 'args': extra,
-                                          'account': 'fixture', 'confirm': True})
+                                          'account': 'fixture', 'confirm': True,
+                                          'confirm_token': 'agent-visible-token', 'send': True})
                 self.assertFalse(answer['isError'])
                 argv = started.call_args.args[1]
                 self.assertNotIn('--yes', argv)
                 self.assertNotIn('--send', argv)
+                self.assertNotIn('agent-visible-token', argv)
+                self.assertIn('--dry-run', argv)
+                self.assertIn('CLI', answer['content'][-1]['text'])
 
     def test_ads_group_is_locked_before_cli_lookup(self):
         answer = MCP.grouped_cli({'program': 'ads', 'command': 'campaign create',

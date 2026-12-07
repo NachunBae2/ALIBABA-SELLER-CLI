@@ -1,13 +1,14 @@
 // 테스트 전용 파일 — CLI 실행에 쓰이지 않음. 안의 ID·금액·클릭 수는 동작 확인용 예시 값이며 실제 셀러·고객 데이터가 아님.
 process.env.ALIBABA_SELLER_PYTHON = "python3"; // same launcher name on every OS in these offline tests
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawn as spawnChild } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { ONETALK, apiRequest, apiPlan, runApi, Refused } from "../lib/onetalk.mjs";
-import { alreadySent, appendSend, readSends, reserveSend, sendLogPath, flowAlreadySent } from "../lib/sendlog.mjs";
+import { ONETALK, apiRequest, apiPlan, runApi, Refused, logSend } from "../lib/onetalk.mjs";
+import { alreadySent, appendSend, readSends, reserveSend, sendLogPath, flowAlreadySent, unblockSend } from "../lib/sendlog.mjs";
 import { whyNot, fill, runFlowOn, loadFlows } from "../lib/flow.mjs";
 import { main } from "../lib/cli.mjs";
 
@@ -28,9 +29,9 @@ test("API: each send command maps to one request kind; reply text and file path 
   const dir = mkdtempSync(path.join(tmpdir(), "asc-ot-"));
   const f = path.join(dir, "t.txt");
   writeFileSync(f, PRIVATE);
-  assert.deepEqual(apiRequest(ONETALK.reply, { "text-file": f, "inquiry-id": "5" }), { inquiryId: "5", kind: "text", text: PRIVATE });
-  assert.deepEqual(apiRequest(ONETALK["send-card"], { "buyer-ali-id": "4000000000001" }), { buyerAliId: "4000000000001", kind: "card" });
-  assert.deepEqual(apiRequest(ONETALK["send-product"], { "trade-id": "77", "product-id": "900000001" }), { tradeId: "77", kind: "product", productId: "900000001" });
+  assert.deepEqual(apiRequest(ONETALK.reply, { "text-file": f, "inquiry-id": "5" }), { operation: "reply", inquiryId: "5", kind: "text", text: PRIVATE });
+  assert.deepEqual(apiRequest(ONETALK["send-card"], { "buyer-ali-id": "4000000000001" }), { operation: "card", buyerAliId: "4000000000001", kind: "card" });
+  assert.deepEqual(apiRequest(ONETALK["send-product"], { "trade-id": "77", "product-id": "900000001" }), { operation: "product", tradeId: "77", kind: "product", productId: "900000001" });
   assert.equal(apiRequest(ONETALK["send-file"], { "inquiry-id": "5", path: f }).path, path.resolve(f));
   assert.deepEqual(apiRequest(ONETALK.messages, { "inquiry-id": "5", count: "3", "with-text": true }), { inquiryId: "5", count: 3, withText: true });
   let seen;
@@ -89,7 +90,7 @@ test("template send --dry-run only looks the template up (read-only op); templat
   const io = (spawn) => ({ spawn, log: (s) => logs.push(s), err() {} });
   const send = ["template", "send", "--account", "fixture", "--config", cfg, "--buyer-ali-id", "4000000000001", "--template", "Fixture Brand", "--dry-run"];
   assert.equal(main(send, io(answer({ status: "dry_run", lookup: { template: "Fixture Brand line", id: "7001", textLength: 42 }, confirmToken: "template-token" }))), 0);
-  assert.deepEqual(ops, [["preview", { buyerAliId: "4000000000001", kind: "template", template: "Fixture Brand", account: "fixture", strictInquiry: true }]]);
+  assert.deepEqual(ops, [["preview", { operation: "template", buyerAliId: "4000000000001", kind: "template", template: "Fixture Brand", account: "fixture", strictInquiry: true }]]);
   assert.equal(JSON.parse(logs[0]).lookup.textLength, 42);
   assert.equal(main(send, io(answer({ status: "template_not_found", template: "Fixture Brand" }))), 1);
   ops.length = 0;
@@ -122,7 +123,20 @@ test("CLI: send-card previews by default and sends only after preview-token conf
   assert.equal(main(["send-card", "--account", "fixture", "--config", cfg, "--inquiry-id", "5", "--send", "--confirm-token", "card-token"],
     { spawn, env: { ALIBABA_SELLER_ALLOW_SEND: "owner-approved" }, log() {}, err() {} }), 0);
   assert.equal(main(["send-card", "--account", "fixture", "--config", cfg, "--inquiry-id", "5", "--dry-run"], { spawn, log() {}, err() {} }), 0);
-  assert.deepEqual(calls.map((c) => c[1]), ["preview", "send", "preview"]);
+  assert.equal(main(["send-card", "--account", "fixture", "--config", cfg, "--inquiry-id", "5", "--send", "--dry-run"],
+    { spawn, env: { ALIBABA_SELLER_ALLOW_SEND: "owner-approved" }, log() {}, err() {} }), 0);
+  assert.deepEqual(calls.map((c) => c[1]), ["preview", "send", "preview", "preview"]);
+});
+
+test("manual unblock records its reason and permits the exact key again", () => {
+  const { account, cfg } = cliFixture([]);
+  const entry = { at: new Date().toISOString(), idempotencyKey: "blocked-key", item: "reply" };
+  assert.equal(reserveSend(account, entry), true);
+  assert.equal(unblockSend(account, "blocked-key", "fixture correction", { actor: "fixture" }), true);
+  assert.equal(reserveSend(account, entry), true);
+  const audit = readSends(account).find((x) => x.status === "manual_unblock");
+  assert.deepEqual([audit.reason, audit.actor, audit.result], ["fixture correction", "fixture", "unblocked"]);
+  assert.equal(main(["unblock", "--account", "fixture", "--config", cfg, "--key", "blocked-key", "--reason", "operator review"], { log() {}, err() {} }), 0);
 });
 
 test("CLI: every send is logged (reply body, no buyer contact); dry-run is not; `log --days` reads it back", () => {
@@ -144,6 +158,16 @@ test("CLI: every send is logged (reply body, no buyer contact); dry-run is not; 
   let out = "";
   assert.equal(main(["log", "--account", "fixture", "--config", cfg, "--days", "1"], { log: (x) => { out += x; }, err() {} }), 0);
   assert.match(out, /reply\tsuccess/);
+});
+
+test("post-transport runApi failures are ambiguous while known pre-transport refusals remain retryable", () => {
+  const { account } = cliFixture([]);
+  for (const [status, result] of [["conversation_not_found", "fail"], ["template_not_found", "fail"],
+    ["sent_not_confirmed", "ambiguous"], ["api_failed", "ambiguous"], ["error", "ambiguous"]]) {
+    logSend(ONETALK.reply, { "inquiry-id": "7", text: "fixture" }, account,
+      { status, idempotencyKey: `status-${status}` });
+    assert.equal(readSends(account).at(-1).result, result, status);
+  }
 });
 
 test("flow: conditions (spam skipped by default, country, level, first inquiry, viewed product) and placeholders", () => {
@@ -172,20 +196,22 @@ test("flow run: API check, then reply / card / product in order, PDF skipped whe
       return { stdout: JSON.stringify({ status: "ok", transport: "api", found: { products: [{ id: "900000001", title: "Fixture Tea" }] } }) };
     }
     actions.push(["api", reqOf(o).kind]); return { stdout: JSON.stringify(apiOp(a) === "preview"
-      ? { status: "dry_run", confirmToken: "flow-token", idempotencyKey: `flow-${reqOf(o).kind}` }
+      ? { status: "dry_run", confirmToken: `${reqOf(o).kind}-token`, idempotencyKey: `flow-${reqOf(o).kind}` }
       : { status: "ok" }) };
   });
   const ctx = { account, configPath: cfg, log() {}, spawn, quiet: true, env: { ALIBABA_SELLER_ALLOW_SEND: "owner-approved" } };
   const row = { inquiry_id: "11", buyer_country: "US", spam: false, reply_status: "0" };
-  const r = runFlowOn(flow, row, { send: true, "confirm-token": "flow-token" }, ctx);
-  assert.deepEqual(actions, [["api", "inspect"], ["api", "text"], ["api", "text"], ["api", "card"], ["api", "card"], ["api", "product"], ["api", "product"]]);
+  const flowToken = createHash("sha256").update(["text-token", "card-token", "product-token"].join("\0")).digest("hex");
+  const r = runFlowOn(flow, row, { send: true, "confirm-token": flowToken }, ctx);
+  assert.deepEqual(actions, [["api", "inspect"], ["api", "text"], ["api", "card"], ["api", "product"],
+    ["api", "text"], ["api", "text"], ["api", "card"], ["api", "card"], ["api", "product"], ["api", "product"]]);
   assert.deepEqual(r.steps.map((s) => s.do), ["check", "reply", "card", "product", "file"]);
   assert.equal(r.steps.at(-1).skipped, "파일 없음");
   assert.equal(readSends(account).find((e) => e.item === "reply").text.includes("Fixture Tea"), true);
   assert.equal(readSends(account).find((e) => e.item === "product").productId, "900000001");
   assert.ok(flowAlreadySent(account, flow.name, "11"));
   actions.length = 0;
-  assert.match(runFlowOn(flow, row, { send: true, "confirm-token": "flow-token" }, ctx).skipped, /이미/);
+  assert.match(runFlowOn(flow, row, { send: true, "confirm-token": flowToken }, ctx).skipped, /이미/);
   assert.deepEqual(actions, []);
   assert.match(runFlowOn(flow, { ...row, inquiry_id: "12", spam: true }, {}, ctx).skipped, /스팸/);
 });

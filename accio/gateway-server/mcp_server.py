@@ -160,13 +160,15 @@ def grouped_cli(args):
         return result({"success": False, "reason": "cli_missing", "program": program}, True)
     argv = [node, executable, *command.split(), *extra, "--account", account]
     if program == "inquiry" and is_write:
-        token = args.get("confirm_token")
-        if token and os.environ.get("ALIBABA_SELLER_ALLOW_SEND") == "owner-approved":
-            argv.extend(["--send", "--confirm-token", token])
-        # Otherwise the inquiry CLI's default dry-run is deliberately retained.
+        # MCP inquiry writes are preview-only even if a caller supplies token/send fields.
+        # A human must copy the preview token into the local CLI.
+        argv.append("--dry-run")
     elif is_write:
         argv.append("--yes")
-    return started(uuid.uuid4().hex[:12], argv, program + " " + command)[1]
+    answer = started(uuid.uuid4().hex[:12], argv, program + " " + command)[1]
+    if program == "inquiry" and is_write:
+        answer["content"].append({"type": "text", "text": "미리보기 전용: 사람이 CLI에서 확인 후 --send --confirm-token으로 발송하세요."})
+    return answer
 
 
 def result(value, error=False):
