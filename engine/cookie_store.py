@@ -32,6 +32,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import aes  # noqa: E402
 import browser_cookies as bc  # noqa: E402
 import secret_store  # noqa: E402
+import auth_reasons as ar  # noqa: E402
 from secret_store import StoreError  # noqa: E402
 
 SERVICE = "alibaba-seller-cookies"
@@ -40,6 +41,12 @@ LOGIN_COOKIES = {"cookie2", "xman_t", "xman_us_t"}
 ISLOGIN_URL = "https://business.alibaba.com/index/isLogin"
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36"
 NOT_LOGIN = re.compile(r"(?i)not[_ ]?login|need[_ ]?login|session[_ ]?(?:expired|timeout)")
+
+
+def auth_error(message, code, reason):
+    error = bc.CookieError(message, code)
+    error.auth_reason = reason
+    return error
 
 
 # -- storage --------------------------------------------------------------------------
@@ -213,10 +220,10 @@ def choose_profile(browser, login_id, via_cdp=False, udd=None):
     ok = [f for f in found if f[1] == "ok"]
     listing = "\n".join("  %s: %s" % (p, STATE_KO[s]) for p, s, _, _ in found) or "  (쿠키 파일이 있는 프로필 없음)"
     if len(ok) > 1:
-        raise bc.CookieError("이 셀러로 로그인된 프로필이 여럿: --profile 로 하나를 고른다\n" + listing, 64)
+        raise auth_error("이 셀러로 로그인된 프로필이 여럿: --profile 로 하나를 고른다\n" + listing, 64, "multiple_sessions")
     if not ok:
-        raise bc.CookieError("%s 어느 프로필에도 이 셀러 로그인이 없다: 그 브라우저에서 셀러센터에 먼저 로그인\n%s"
-                             % (bc.browser_spec(browser)["label"], listing), 3)
+        raise auth_error("%s 어느 프로필에도 이 셀러 로그인이 없다: 그 브라우저에서 셀러센터에 먼저 로그인\n%s"
+                         % (bc.browser_spec(browser)["label"], listing), 3, "no_browser_session")
     return ok[0][0], ok[0][2], ok[0][3]
 
 
@@ -248,10 +255,10 @@ def sign_in(acc, browser, run=None):
     os.makedirs(udd, mode=0o700, exist_ok=True)
     svc, user = acc.get("keychainService"), acc.get("keychainAccount")
     if not svc or not user:
-        raise bc.CookieError("계정 설정에 keychainService·keychainAccount 가 없다(README 4단계)", 3)
+        raise auth_error("계정 설정에 keychainService·keychainAccount 가 없다(README 4단계)", 3, "credential_ref_missing")
     pw = secret_store.get_secret(svc, user)
     if not pw:
-        raise bc.CookieError("키체인에 비밀번호가 없다: %s / 계정 설정의 keychainAccount" % svc, 3)
+        raise auth_error("키체인에 비밀번호가 없다: 설정한 서비스 / 계정 참조", 3, "saved_credential_absent")
     with open(os.path.join(os.path.dirname(CDP_RUNNER), "login.js"), encoding="utf-8") as fh:
         stdin = json.dumps({"cookies": [], "script": fh.read().replace("__PARAMS__", json.dumps({"email": user, "pw": pw, "loginId": acc["loginId"], "dumpCookies": True}))})
     node = os.environ.get("ALIBABA_SELLER_NODE") or shutil.which("node") or "node"
@@ -288,9 +295,9 @@ def capture(acc, browser, profile=None, via_cdp=False, udd=None, signin=False):
         profile, cookies, route = choose_profile(browser, acc["loginId"], via_cdp, udd)
     state = identity(cookies, acc["loginId"])
     if state == "signed_out":
-        raise bc.CookieError("%s:%s 에 셀러센터 로그인 쿠키가 없다: 그 브라우저에서 셀러센터에 먼저 로그인" % (browser, profile), 3)
+        raise auth_error("%s:%s 에 셀러센터 로그인 쿠키가 없다: 그 브라우저에서 셀러센터에 먼저 로그인" % (browser, profile), 3, "no_browser_session")
     if state == "wrong_account":
-        raise bc.CookieError("%s:%s 는 계정 설정 loginId 와 다른 셀러로 로그인돼 있다" % (browser, profile), 3)
+        raise auth_error("%s:%s 는 계정 설정 loginId 와 다른 셀러로 로그인돼 있다" % (browser, profile), 3, "wrong_account")
     source = {"browser": browser, "profile": profile, "route": route}
     if udd:
         source["userDataDir"] = udd

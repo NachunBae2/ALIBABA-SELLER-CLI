@@ -213,6 +213,18 @@ def _pattern(text):
     return "\\n".join(x.strip() for x in text.splitlines() if x.strip())[-1500:]
 
 
+def auth_failure(stderr):
+    """Last valid auth contract line wins; unrelated JSON diagnostics are ignored."""
+    for line in reversed((stderr or "").splitlines()):
+        try:
+            value = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(value, dict) and isinstance(value.get("auth_reason"), str):
+            return {key: value[key] for key in ("auth_reason", "next") if key in value}
+    return {}
+
+
 def _count(data):
     """(mode, n) of the rows in one CLI JSON answer, so the caller can compare two runs.
     'list' = len of the first row list found, 'flat' = items of a flat row object."""
@@ -244,6 +256,7 @@ def execute_cli(argv, require_full_week=False):
         passed = {"mode": _count(data)[0], "rows": _count(data)[1], "stderr": _pattern(proc.stderr)}
         out = {"success": proc.returncode == 0, "rc": proc.returncode, "data": data,
                "stdout": proc.stdout, "stderr": proc.stderr[-20000:], "passed": passed}
+        out.update(auth_failure(proc.stderr))
         if require_full_week and out["success"] and "아직 집계 전" in proc.stderr:
             out.update(success=False, reason="period_clipped")
     except subprocess.TimeoutExpired:

@@ -28,6 +28,7 @@ from http_session import aside_command
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cookie_store  # noqa: E402
 import secret_store  # noqa: E402
+import auth_reasons  # noqa: E402
 from ad_capture_status import response_error  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -438,11 +439,27 @@ def main(argv=None):
         return 0
     if not a.account:
         raise SystemExit("--account is required")
-    acc = load_account(a.config, a.account)
+    try:
+        acc = load_account(a.config, a.account)
+    except (OSError, ValueError, SystemExit) as exc:
+        print(str(exc), file=sys.stderr)
+        auth_reasons.emit("account_not_configured", a.account)
+        return EXIT_ACCOUNT
+    unsupported = auth_reasons.unsupported(acc)
+    if unsupported:
+        auth_reasons.emit("credential_source_unsupported", a.account, unsupported)
+        return EXIT_ACCOUNT
     if a.login:
+        if auth_reasons.credential_source(acc) == "browser_session":
+            auth_reasons.emit("login_selector_unsupported", a.account)
+            return EXIT_LOGIN
         st = login(acc)
         print(json.dumps({"account": a.account, "login": st}, ensure_ascii=False))
-        return 0 if st in ("signed_in", "already_signed_in") else 69 if st.startswith("keychain_timeout") else 1
+        if st in ("signed_in", "already_signed_in"):
+            return 0
+        reason = "credential_store_locked" if st.startswith("keychain_timeout") else "credential_ref_missing" if st == "no_keychain_config" else "unknown_auth"
+        auth_reasons.emit(reason, a.account)
+        return 69 if reason == "credential_store_locked" else EXIT_LOGIN
     if a.browser_login:
         try:
             if a.sign_in and a.browser_login == "aside":
@@ -450,6 +467,7 @@ def main(argv=None):
             rec = cookie_store.capture(acc, a.browser_login, a.profile, a.via_cdp, udd=a.user_data_dir, signin=a.sign_in)
         except secret_store.StoreError as e:
             print("오류: %s" % e, file=sys.stderr)
+            auth_reasons.emit(getattr(e, "auth_reason", "unknown_auth"), a.account)
             return e.code
         print(json.dumps({"account": a.account, "login": "saved", **cookie_store.summary(rec)}, ensure_ascii=False))
         return 0
@@ -603,6 +621,9 @@ def main(argv=None):
                            " -> rerun later, or renew login"}
     if code and st in stop:
         print(stop[st], file=sys.stderr)
+        auth_reasons.emit({"session_expired": "session_expired", "session_expired_or_captcha": "session_expired",
+                           "wrong_account": "wrong_account", "login_expired": "session_expired",
+                           "bot_blocked": "challenge_required"}.get(st, "unknown_auth"), a.account)
     return code
 
 

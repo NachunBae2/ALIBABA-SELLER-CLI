@@ -24,6 +24,15 @@ def tool(name, **arguments):
 
 
 class McpCoverage(unittest.TestCase):
+    def test_execute_cli_extracts_machine_readable_auth_failure(self):
+        contract = {"auth_reason": "no_browser_session", "account": "fixture", "next": "브라우저 로그인"}
+        proc = subprocess.CompletedProcess([], 3, "", "detail\n" + json.dumps(contract, ensure_ascii=False) + "\n")
+        with patch.object(MCP.subprocess, "run", return_value=proc):
+            got = MCP.execute_cli(["node", str(PATH)])
+        self.assertEqual(got["rc"], 3)
+        self.assertEqual(got["auth_reason"], "no_browser_session")
+        self.assertEqual(got["next"], "브라우저 로그인")
+
     def test_tools_list_has_each_cli_group_and_async_result(self):
         tools = MCP.dispatch({'method': 'tools/list'})['tools']
         names = {tool['name'] for tool in tools}
