@@ -21,7 +21,7 @@ def definitions():
     return result
 
 
-def execute(tool_name, arguments):
+def execute(tool_name, arguments, mcp=False):
     """Resolve an MCP name through its domain declaration and call service."""
     for domain, tools in DOMAINS.items():
         prefix = domain + "_"
@@ -36,6 +36,7 @@ def execute(tool_name, arguments):
                         "tool_name": tool_name,
                         "area": domain,
                         "access": "read" if spec["readOnly"] else "write",
+                        "mcp": bool(mcp),
                     },
                 )
     return {

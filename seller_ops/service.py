@@ -32,7 +32,7 @@ def public_case(x):
 
 
 class SellerOps:
-    def __init__(self, company_id, create=True):
+    def __init__(self, company_id, create=True, mcp_mode=False):
         if not company_id:
             raise OpsError("company_required", "company_id is required")
         try:
@@ -42,6 +42,7 @@ class SellerOps:
         except FileNotFoundError:
             raise OpsError("not_found", "company not found") from None
         self.company_id = company_id
+        self.mcp_mode = mcp_mode
 
     def _get(self, k, i):
         x = self.s.get(k, i)
@@ -56,7 +57,16 @@ class SellerOps:
             resolved = candidate.resolve(strict=True)
         except (OSError, RuntimeError):
             raise OpsError("invalid_path", "input must be an existing permitted file") from None
-        allowed = [(self.s.directory / name).resolve() for name in roots]
+        company_root = self.s.directory.resolve(strict=True)
+        allowed = []
+        for name in roots:
+            raw_root = self.s.directory / name
+            try:
+                root = raw_root.resolve(strict=True)
+            except (OSError, RuntimeError):
+                continue
+            if root.is_dir() and root.is_relative_to(company_root):
+                allowed.append(root)
         if not resolved.is_file() or not any(resolved.is_relative_to(root) for root in allowed):
             raise OpsError("invalid_path", "input file is outside the permitted company directory")
         return resolved
@@ -86,8 +96,18 @@ class SellerOps:
             self.s.cx.execute("INSERT INTO idempotency(kind,key,fingerprint,object_id,status) VALUES(?,?,?,?,?)", (kind, key, fp, None, "pending"))
             self.s.cx.commit()
         except __import__("sqlite3").IntegrityError:
+            self.s.cx.rollback()
             return self._idem(kind, key, payload, create)
-        obj = create()
+        try:
+            obj = create()
+        except Exception as exc:
+            self.s.cx.rollback()
+            # An ambiguous transport outcome must remain blocked.  Failures
+            # known to happen before execution are safe to retry with the key.
+            if not bool(getattr(exc, "ambiguous", False)):
+                self.s.cx.execute("DELETE FROM idempotency WHERE kind=? AND key=? AND status='pending'", (kind, key))
+                self.s.cx.commit()
+            raise
         self.s.put(kind, obj["id"], obj)
         self.s.cx.execute(
             "UPDATE idempotency SET object_id=?,status='complete' WHERE kind=? AND key=?", (obj["id"], kind, key)
@@ -166,7 +186,7 @@ class SellerOps:
         }
         if not send:
             return dict(
-                deliver(self.s, "send-file", payload, confirm_token, False),
+                deliver(self.s, "send-file", payload, confirm_token, False, key),
                 kind="document",
             )
         return self._idem(
@@ -174,7 +194,7 @@ class SellerOps:
             key,
             payload,
             lambda: dict(
-                deliver(self.s, "send-file", payload, confirm_token, send),
+                deliver(self.s, "send-file", payload, confirm_token, send, key),
                 id=uid("delivery"),
                 kind="document",
                 case_id=case_id,
@@ -354,14 +374,14 @@ class SellerOps:
         payload = {"case_id": case_id, "text": text}
         if not send:
             return dict(
-                deliver(self.s, "reply", payload, confirm_token, False), kind="reply"
+                deliver(self.s, "reply", payload, confirm_token, False, idempotency_key), kind="reply"
             )
         return self._idem(
             "delivery",
             idempotency_key,
             payload,
             lambda: dict(
-                deliver(self.s, "reply", payload, confirm_token, send),
+                deliver(self.s, "reply", payload, confirm_token, send, idempotency_key),
                 id=uid("delivery"),
                 kind="reply",
                 case_id=case_id,
@@ -723,7 +743,13 @@ class SellerOps:
             start_index = 0
             channels = self.s.list("channel")
             if channels and not any(step["kind"] == "notify" for step in flow["steps"]):
-                self.notify_send(channels[0]["id"], event_type="new_inquiry", case_id=case_id, idempotency_key="new-inquiry:" + case_id)
+                try:
+                    notice = self.notify_send(channels[0]["id"], event_type="new_inquiry", case_id=case_id, idempotency_key="new-inquiry:" + case_id)
+                    run["steps"].append({"step_id": "new_inquiry_notification", "kind": "notify", "status": "completed", "result": notice})
+                except Exception as error:
+                    # Inquiry persistence must never strand the flow.  Keep the
+                    # notification failure as run evidence and continue.
+                    run["steps"].append({"step_id": "new_inquiry_notification", "kind": "notify", "status": "failed", "reason": str(error), "retryable": bool(getattr(error, "retryable", False))})
         case = self._get("case", case_id)
         case["message_bodies"] = [
             row[0]
@@ -1002,7 +1028,8 @@ class SellerOps:
         channel = self._get("channel", channel_id)
         checked = now()
         try:
-            send_notification(channel, "seller_ops connection test")
+            if not self.mcp_mode:
+                send_notification(channel, "seller_ops connection test")
             result = {"ok": True, "error_code": None, "retryable": False, "checked_at": checked}
         except TransportError as exc:
             result = {"ok": False, "error_code": exc.code, "retryable": exc.retryable, "checked_at": checked}
@@ -1022,8 +1049,10 @@ class SellerOps:
         case = self._get("case", case_id) if case_id else None
         event_type = event_type or "notification"
         key = idempotency_key or f"{case_id}:{event_type}:{channel_id}"
-        existing = self.s.cx.execute("SELECT object_id FROM idempotency WHERE kind='notification' AND key=?", (key,)).fetchone()
+        existing = self.s.cx.execute("SELECT object_id,status FROM idempotency WHERE kind='notification' AND key=?", (key,)).fetchone()
         if existing:
+            if existing[1] != "complete" or not existing[0]:
+                raise OpsError("idempotency_ambiguous", "a previous notification may have executed", True)
             return dict(self._get("notification", existing[0]), duplicate=True)
         company = self.s.get("company", self.company_id) or {}
         stage = "new"
@@ -1031,6 +1060,15 @@ class SellerOps:
             runs = self.run_list(case_id)["items"]
             stage = runs[-1].get("state", "new") if runs else "new"
         safe_message = f"신규 문의 1건 | {company.get('display_name', self.company_id)} | 단계 {stage} | /c/{self.company_id}/case/{case_id}"
+        # MCP callers receive the same safe template preview, but can never
+        # obtain a live-send capability.  A human must use the CLI to send.
+        if self.mcp_mode:
+            obj = {"id": uid("notification"), "status": "preview", "channel_id": channel_id, "event_type": event_type, "case_id": case_id, "message": safe_message, "deliveries": 0, "attempts": 0, "created_at": now()}
+            self.s.put("notification", obj["id"], obj)
+            fingerprint = hashlib.sha256(json.dumps({"channel_id": channel_id, "event_type": event_type, "case_id": case_id}, sort_keys=True).encode()).hexdigest()
+            self.s.cx.execute("INSERT INTO idempotency(kind,key,fingerprint,object_id,status) VALUES(?,?,?,?,?)", ("notification", key, fingerprint, obj["id"], "complete"))
+            self.s.cx.commit()
+            return dict(obj, duplicate=False)
         attempts, status, code = 0, "failed", None
         while attempts < int(max_retries):
             attempts += 1
@@ -1050,16 +1088,19 @@ class SellerOps:
                 (sleep or time.sleep)(delay)
         obj = {"id": uid("notification"), "channel_id": channel_id, "event_type": event_type, "case_id": case_id, "message": safe_message, "status": status, "attempts": attempts, "error_code": code, "created_at": now()}
         self.s.put("notification", obj["id"], obj)
+        fingerprint = hashlib.sha256(json.dumps({"channel_id": channel_id, "event_type": event_type, "case_id": case_id}, sort_keys=True).encode()).hexdigest()
         if status == "sent":
             evidence = {"ok": True, "error_code": None, "retryable": False, "checked_at": now(), "result": "passed"}
             channel["last_test"] = evidence
             self.s.put("channel", channel_id, channel)
             self.s.put("setup", "channels", {"id": "channels", "passed": True, "evidence": evidence})
-        fingerprint = hashlib.sha256(json.dumps({"channel_id": channel_id, "event_type": event_type, "case_id": case_id}, sort_keys=True).encode()).hexdigest()
         if status == "sent":
             self.s.cx.execute("INSERT INTO idempotency(kind,key,fingerprint,object_id,status) VALUES(?,?,?,?,?)", ("notification", key, fingerprint, obj["id"], "complete"))
             self.s.cx.commit()
-        else:
+        elif status == "ambiguous":
+            self.s.cx.execute("INSERT INTO idempotency(kind,key,fingerprint,object_id,status) VALUES(?,?,?,?,?)", ("notification", key, fingerprint, obj["id"], "ambiguous"))
+            self.s.cx.commit()
+        if status != "sent":
             raise OpsError("notification_" + status, "notification delivery did not complete", status == "failed")
         return dict(obj, duplicate=False)
 
@@ -1129,10 +1170,11 @@ class SellerOps:
                 amount = Decimal(str(row.get("spend", "0")))
                 spend[currency] = str(Decimal(spend.get(currency, "0")) + amount)
                 if row.get("date"):
-                    daily_spend.append({"date": row["date"], "currency": currency, "amount": str(amount)})
+                    daily_spend.append({"date": row["date"], "currency": currency, "amount": str(amount), "source": row.get("source", row.get("scope"))})
             campaign_rows = data.get("campaign_day", [])
             product_rows = data.get("product_day", [])
             campaign_ids = sorted({str(row["campaign_id"]) for row in campaign_rows if row.get("campaign_id") is not None}) or None
+            campaign_days = sorted({(str(row["campaign_id"]), str(row["date"])) for row in campaign_rows if row.get("campaign_id") is not None and row.get("date")})
             product_ids = sorted({str(row["product_id"]) for row in product_rows if row.get("product_id") is not None}) or None
             for name, rows in (("account_day", account_rows), ("campaign_day", campaign_rows), ("product_day", product_rows), ("keyword_day", data.get("keyword_day", []))):
                 totals = {}
@@ -1158,6 +1200,10 @@ class SellerOps:
             "period": {"start": period.get("start", data.get("start")), "end": period.get("end", data.get("end"))},
             "spend_by_currency": spend,
             "daily_spend": daily_spend,
+            "campaign_daily_spend": [
+                {"date": row.get("date"), "currency": str(row.get("spend_currency") or "unknown"), "amount": str(Decimal(str(row.get("spend", "0"))))}
+                for row in (data.get("campaign_day", []) if actual_format else []) if row.get("date")
+            ],
             "table_spend_by_currency": table_spend,
             "coverage": {
                 "requested_dates": requested_dates,
@@ -1171,6 +1217,7 @@ class SellerOps:
             },
             "report_timezone": data.get("report_timezone", coverage.get("report_timezone", "America/Los_Angeles")),
             "campaign_ids": campaign_ids,
+            "campaign_days": campaign_days if actual_format else [],
             "product_ids": product_ids,
             "imported_at": now(),
         }
@@ -1188,7 +1235,9 @@ class SellerOps:
         rows = data.get("campaign_day", data.get("campaigns", [])) if isinstance(data, dict) else []
         ids = sorted({str(row.get("campaign_id", row.get("id"))) for row in rows if row.get("campaign_id", row.get("id")) is not None})
         coverage = data.get("coverage", {}) if isinstance(data, dict) else {}
-        return {"company_id": self.company_id, "source": str(source), "summary": {"campaign_count": len(ids)}, "coverage": coverage, "campaign_ids": ids}
+        missing = coverage.get("missing_dates", data.get("missing_dates", []))
+        covered = coverage.get("covered_dates", coverage.get("collected_dates", data.get("covered_dates", [])))
+        return {"company_id": self.company_id, "summary": {"campaign_count": len(ids)}, "coverage": {"status": "incomplete" if data.get("incomplete", coverage.get("incomplete", False)) else "complete", "covered_date_count": len(covered), "covered_dates": covered, "missing_date_count": len(missing), "missing_dates": missing}, "campaign_ids": ids}
 
     def ads_campaigns(self, path, **a):
         """Return campaigns from an exported ads report."""
@@ -1269,9 +1318,13 @@ class SellerOps:
             cursor += timedelta(days=1)
         latest_by_day = {}
         for item in imports:
+            coverage = item.get("coverage", {})
+            declared_missing = set(coverage.get("missing_dates") or [])
             for row in item.get("daily_spend", []):
                 day = row.get("date")
-                if day in requested:
+                # A report-declared partial day is not collected merely because
+                # one account row happened to be present.
+                if day in requested and day not in declared_missing:
                     previous = latest_by_day.get(day)
                     if previous is None or item.get("imported_at", "") > previous[0].get("imported_at", ""):
                         latest_by_day[day] = (item, [])
@@ -1280,12 +1333,21 @@ class SellerOps:
         covered = sorted(latest_by_day)
         missing = sorted(set(requested) - set(covered))
         spend = {}
-        campaign_ids = set()
+        campaign_days = set()
         product_ids = set()
         for day, (item, rows) in latest_by_day.items():
-            campaign_ids.update(map(str, item.get("campaign_ids") or []))
+            campaign_days.update((str(campaign), str(cday)) for campaign, cday in item.get("campaign_days", []) if str(cday) == day)
             product_ids.update(map(str, item.get("product_ids") or []))
-            for row in rows:
+            # An export may contain both the site-wide account row and a manual
+            # account row.  Select one origin per day/currency, preferring the
+            # site-wide source, rather than adding both.
+            selected = {}
+            def source_rank(row):
+                value = str(row.get("source") or "").lower().replace("-", "_")
+                return 0 if value in ("all", "all_site", "sitewide", "site_wide", "전체 사이트") else 1
+            for row in sorted(rows, key=source_rank):
+                selected.setdefault(row["currency"], row)
+            for row in selected.values():
                 currency = row["currency"]
                 spend[currency] = str(Decimal(spend.get(currency, "0")) + Decimal(row["amount"]))
         cases = [x for x in self.s.list("case") if start <= x.get("created_at", "")[:10] <= end]
@@ -1293,14 +1355,30 @@ class SellerOps:
         unverified = []
         for case in cases:
             inquiry_day = case.get("created_at", "")[:10]
-            if case.get("campaign_id") is not None and str(case["campaign_id"]) in campaign_ids and inquiry_day in covered:
+            if case.get("campaign_id") is not None and (str(case["campaign_id"]), inquiry_day) in campaign_days:
                 attributed.append(case)
             elif any(str(product) in product_ids for product in case.get("product_ids", [])):
                 unverified.append(case)
         no_import = not imports
         reason = "no_ads_import" if no_import else ("missing_ads_dates" if missing else None)
-        newest = imports[-1] if imports else {}
+        relevant_imports = [item for item in imports if any(row.get("date") in requested for row in item.get("daily_spend", []))]
+        newest = relevant_imports[-1] if relevant_imports else {}
         newest_coverage = newest.get("coverage", {})
+        campaign_spend = {}
+        campaign_rows = []
+        for item in relevant_imports:
+            campaign_rows.extend(row for row in item.get("campaign_daily_spend", []) if row.get("date") in requested)
+        for row in campaign_rows:
+            currency = row["currency"]
+            campaign_spend[currency] = str(Decimal(campaign_spend.get(currency, "0")) + Decimal(row["amount"]))
+        raw_table_coverage = newest_coverage.get("table_coverage", {})
+        table_coverage = {}
+        for name, value in raw_table_coverage.items():
+            value = dict(value)
+            dates = sorted(set(value.get("covered_dates", [])) & set(requested))
+            value["covered_dates"] = dates
+            value["missing_dates"] = sorted(set(requested) - set(dates))
+            table_coverage[name] = value
         ads = {
             "source": "alibaba-data ads report --json",
             "period": {"start": start, "end": end},
@@ -1308,8 +1386,8 @@ class SellerOps:
             "spend_by_currency": None if no_import else spend,
             "covered_total_by_currency": None if no_import else spend,
             "total_by_currency": None if no_import or missing else spend,
-            "campaign_total_by_currency": newest.get("table_spend_by_currency", {}).get("campaign_day"),
-            "coverage": {"covered_dates": covered, "missing_dates": requested if no_import else missing, "missing_date_reasons": newest_coverage.get("missing_date_reasons", []), "server_available_until": newest_coverage.get("server_available_until"), "table_coverage": newest_coverage.get("table_coverage", {}), "incomplete": bool(missing), "no_raw_rows": no_import},
+            "campaign_total_by_currency": campaign_spend or None,
+            "coverage": {"covered_dates": covered, "missing_dates": requested if no_import else missing, "missing_date_reasons": newest_coverage.get("missing_date_reasons", []), "server_available_until": newest_coverage.get("server_available_until"), "table_coverage": table_coverage, "incomplete": bool(missing), "no_raw_rows": no_import},
             "partial": bool(no_import or missing),
             "reason": reason,
             "attribution": {"attributed": len(attributed), "product_match_unverified": len(unverified), "reason": None if attributed else "검증된 campaign_id와 날짜 근거가 없음"},
@@ -1330,7 +1408,7 @@ def call(name, args, audit=None):
     args = dict(args)
     company = args.pop("company_id", None)
     try:
-        service = SellerOps(company, create=not (audit and audit.get("access") == "read"))
+        service = SellerOps(company, create=not (audit and audit.get("access") == "read"), mcp_mode=bool(audit and audit.get("mcp")))
         fn = getattr(service, name, None)
         if not fn or name.startswith("_"):
             raise OpsError("unknown_operation", name)

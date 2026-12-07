@@ -48,6 +48,7 @@ class Acceptance(unittest.TestCase):
         return json.loads(output["content"][0]["text"])
 
     def call(self, tool_name, **arguments):
+        arguments.setdefault("confirm", True)
         answer = self.raw_call(tool_name, **arguments)
         self.assertTrue(answer["ok"], answer)
         return answer["result"]

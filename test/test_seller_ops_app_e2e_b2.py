@@ -55,31 +55,28 @@ class BundleTwoEntryE2E(unittest.TestCase):
     def test_scenarios_a_through_h(self):
         # a: configure both tenants solely through MCP tools/call.
         self.call("setup_company_init", company_id="seller-a")
-        self.call("notify_channel_add", company_id="seller-a", name="A slack", kind="slack", target="C-A", secret_ref="env:FAKE_SLACK_A")
+        self.call("notify_channel_add", company_id="seller-a", name="A slack", kind="slack", target="C-A", secret_ref="env:SELLER_OPS_SECRET_FAKE_SLACK_A")
         self.call("setup_company_init", company_id="seller-b")
         docs = Path(self.home.name) / "seller-b" / "docs"
         docs.mkdir(parents=True, exist_ok=True)
         brochure = docs / "synthetic-brochure.pdf"
         brochure.write_bytes(b"synthetic brochure")
         self.call("setup_docs_add", company_id="seller-b", file=str(brochure), kind="brochure", title="B brochure", language="en", approved=True)
-        channel = self.call("notify_channel_add", company_id="seller-b", name="B telegram", kind="telegram", target="10001", secret_ref="env:FAKE_TG_B")
+        channel = self.call("notify_channel_add", company_id="seller-b", name="B telegram", kind="telegram", target="10001", secret_ref="env:SELLER_OPS_SECRET_FAKE_TG_B")
         flow = self.call("flow_create", company_id="seller-b", name="B notify flow")
         self.call("flow_step_add", company_id="seller-b", flow_id=flow["id"], kind="notify", config={"channel_id": channel["id"]})
         self.call("flow_activate", company_id="seller-b", flow_id=flow["id"])
 
-        # b: retry 429 once, then expose the terminal delivery in HTML and JSON.
+        # b: MCP is preview-only even when a live/fake transport is configured.
         first = self.call("sales_run_event", company_id="seller-b", event=self.event("b-first"))
         case_id = first["run"]["case_id"]
-        sent = [json.loads(line) for line in (self.fake_dir / "sent.jsonl").read_text().splitlines()]
-        self.assertEqual(len(sent), 1)
-        self.assertEqual((sent[0]["channel"], sent[0]["attempt"]), ("telegram", 2))
-        self.assertGreater(sent[0]["redacted_body_length"], 0)
+        self.assertFalse((self.fake_dir / "sent.jsonl").exists())
         channels_html, channels_json = self.both("/c/seller-b/channels")
-        self.assertIn("sent", channels_html)
-        self.assertEqual((channels_json["records"][0]["status"], channels_json["records"][0]["attempts"]), ("sent", 2))
+        self.assertIn("preview", channels_html)
+        self.assertEqual((channels_json["records"][0]["status"], channels_json["records"][0]["attempts"]), ("preview", 0))
         board_html, board_json = self.both("/c/seller-b/board")
-        self.assertIn("sent", board_html)
-        self.assertEqual(board_json["items"][0]["notification"]["status"], "sent")
+        self.assertIn("preview", board_html)
+        self.assertEqual(board_json["items"][0]["notification"]["status"], "preview")
 
         # c: company A cannot see B delivery, and B cannot open an A case.
         a_html, a_json = self.both("/c/seller-a/channels")
@@ -94,7 +91,7 @@ class BundleTwoEntryE2E(unittest.TestCase):
 
         # d: MCP event replay is idempotent and sends nothing else.
         self.assertEqual(self.call("sales_run_event", company_id="seller-b", event=self.event("b-first"))["processed"], 0)
-        self.assertEqual(len((self.fake_dir / "sent.jsonl").read_text().splitlines()), 1)
+        self.assertFalse((self.fake_dir / "sent.jsonl").exists())
 
         # e: the public CLI watch entrypoint adds one case and advances its cursor.
         inbox = Path(self.home.name) / "seller-b" / "inbox"

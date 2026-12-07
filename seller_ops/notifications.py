@@ -20,8 +20,8 @@ def secret_label(reference):
     if not reference:
         return None
     scheme, separator, name = str(reference).partition(":")
-    if not separator or scheme not in ("env", "keychain") or not name:
-        raise ValueError("secret_ref must be env:NAME or keychain:service/account")
+    if not separator or scheme != "env" or not name.startswith("SELLER_OPS_SECRET_"):
+        raise ValueError("secret_ref must use env:SELLER_OPS_SECRET_*")
     return {"kind": scheme, "name": name}
 
 

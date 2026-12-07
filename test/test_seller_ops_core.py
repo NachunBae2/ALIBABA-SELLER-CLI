@@ -143,7 +143,9 @@ class CoreContracts(unittest.TestCase):
         second = flow["steps"][1]["id"]
         flow = service.flow_step_update(flow["id"], first, config={"then": second})
         flow = service.flow_step_move(flow["id"], second, 0)
-        self.assertTrue(service.flow_validate(flow["id"])["valid"])
+        # `second` mismatch falls through to `first`, whose match branches back
+        # to `second`; mismatch/fallthrough edges participate in cycle checks.
+        self.assertFalse(service.flow_validate(flow["id"])["valid"])
         flow = service.flow_step_update(flow["id"], second, config={"then": first})
         self.assertFalse(service.flow_validate(flow["id"])["valid"])
         service.flow_step_remove(flow["id"], second)

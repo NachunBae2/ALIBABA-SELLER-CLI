@@ -23,10 +23,10 @@
 ## CLI examples
 
 ```sh
-alibaba-ops --company synthetic setup company-init
-alibaba-ops --company synthetic setup docs-add --file "$SELLER_OPS_HOME/synthetic/docs/intro.pdf" --kind brochure --title Intro
-alibaba-ops --company synthetic sales case-ingest --input '{"inquiry_id":"i1","cid":"c1","message_id":"m1","sender":"fixture","timestamp":"2026-01-01T00:00:00Z","body":"Company: Example"}'
-alibaba-ops --company synthetic deal order-draft-create --input '{"case_id":"case_ID","items":[{"sku":"S1","qty":"2","unit_price":"3.10","currency":"USD"}],"shipping_fee":{"amount":"1.00","currency":"USD"},"incoterm":"EXW","valid_until":"2026-02-01","idempotency_key":"order-1"}'
+alibaba-ops --company synthetic setup company init
+alibaba-ops --company synthetic setup docs add --file "$SELLER_OPS_HOME/synthetic/docs/intro.pdf" --kind brochure --title Intro
+alibaba-ops --company synthetic sales ingest --input '{"inquiry_id":"i1","cid":"c1","message_id":"m1","sender":"fixture","timestamp":"2026-01-01T00:00:00Z","body":"Company: Example"}'
+alibaba-ops --company synthetic deal order create --input '{"case_id":"case_ID","items":[{"sku":"S1","qty":"2","unit_price":"3.10","currency":"USD"}],"shipping_fee":{"amount":"1.00","currency":"USD"},"incoterm":"EXW","valid_until":"2026-02-01","idempotency_key":"order-1"}'
 alibaba-ops --company synthetic report summary --input '{"start":"2026-01-01","end":"2026-01-31"}'
 ```
 
@@ -58,9 +58,9 @@ Slack incoming webhook 또는 `chat.postMessage` 채널 ID를 `target`으로 지
 
 Telegram은 `chat_id`를 `target`으로 지정한다.
 
-비밀 원문 대신 `env:SLACK_WEBHOOK_A`, `env:SLACK_BOT_TOKEN_A`, `env:TELEGRAM_BOT_A` 또는 `keychain:service/account` 형식의 `secret_ref`만 등록한다.
+비밀 원문 대신 허용 접두어를 사용한 `env:SELLER_OPS_SECRET_SLACK_A` 또는 `env:SELLER_OPS_SECRET_TELEGRAM_A` 형식의 `secret_ref`만 등록한다.
 
-운영자는 해당 환경 변수나 키체인 항목에 토큰을 별도로 준비해야 한다.
+운영자는 해당 환경 변수에 토큰을 별도로 준비해야 한다.
 
 기본 실행은 네트워크를 사용하지 않는 mock이며 실제 발송은 `SELLER_OPS_NOTIFY_LIVE=1`을 명시한 경우에만 허용된다.
 
@@ -72,7 +72,7 @@ Telegram은 `chat_id`를 `target`으로 지정한다.
 
 신규 문의 감시는 상주 프로세스가 아니라 `sales watch --source snapshot.json --once true`로 한 번 실행한다.
 
-cron 예시는 `*/5 * * * * alibaba-ops --company seller-a sales watch --source /safe/inquiries.json --once true`이다.
+cron 예시는 `*/5 * * * * alibaba-ops --company seller-a sales watch --source "$SELLER_OPS_HOME/seller-a/inbox/inquiries.json" --once true`이다.
 
 launchd에서는 같은 명령을 `ProgramArguments`에 두고 `StartInterval`을 운영 정책에 맞게 설정한다.
 

@@ -443,7 +443,21 @@ def dispatch(req):
         name = params.get("name")
         seller_domains = ("setup_", "flow_", "sales_", "deal_", "notify_", "ads_", "cert_", "report_")
         if seller_ops_execute and isinstance(name, str) and name.startswith(seller_domains):
-            answer = seller_ops_execute(name, args or {})
+            args = args or {}
+            company = str(args.get("company_id") or "").strip()
+            # Seller-ops tools share the gateway's account gate.  Do this
+            # before confirmation so malformed/blocked tenants never reach the
+            # repository service or create storage.
+            if any(blocked in company for blocked in BLOCKED_ACCOUNTS) or not ACCOUNT.match(company):
+                return result({"ok": False, "error": {"code": "account_refused", "message": "account refused", "retryable": False}}, True)
+            definition = next((item for item in seller_ops_definitions() if item["name"] == name), None)
+            if not definition:
+                return result({"ok": False, "error": {"code": "unknown_operation", "message": name, "retryable": False}}, True)
+            if not definition.get("annotations", {}).get("readOnlyHint") and args.get("confirm") is not True:
+                return result({"ok": False, "error": {"code": "confirm_true_required", "message": "write tools require confirm:true", "retryable": False}}, True)
+            args = dict(args)
+            args.pop("confirm", None)
+            answer = seller_ops_execute(name, args, mcp=True)
             return result(answer, not answer.get("ok", False))
         if isinstance(name, str) and name in TASK_TOOLS:
             return task_tool(name, args)

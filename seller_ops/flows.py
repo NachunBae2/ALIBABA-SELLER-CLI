@@ -28,7 +28,12 @@ def validate(flow):
         if step.get("kind") == "condition":
             config = step.get("config", {})
             targets = [config.get("then"), config.get("else")]
+            # With no explicit else target, a failed condition falls through to
+            # the following step.  That edge is just as real for cycle checks.
+            fallthrough = graph.get(step_id, [])
             graph[step_id] = [target for target in targets if target]
+            if not config.get("else"):
+                graph[step_id].extend(fallthrough)
             for target in targets:
                 if target and target not in ids:
                     errors.append(

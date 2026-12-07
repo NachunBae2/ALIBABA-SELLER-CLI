@@ -95,7 +95,7 @@ class SellerOpsIntegration(unittest.TestCase):
         out = rpc(
             3,
             "tools/call",
-            {"name": "setup_company_init", "arguments": {"company_id": "mcp-fixture"}},
+            {"name": "setup_company_init", "arguments": {"company_id": "mcp-fixture", "confirm": True}},
         )
         self.assertTrue(json.loads(out["content"][0]["text"])["ok"])
         proc.terminate()

@@ -9,21 +9,32 @@ import time
 
 def _key(store):
     path = store.directory / ".token_key"
-    if not path.exists():
+    if not path.exists() or not path.read_bytes():
+        temporary = path.with_name(path.name + "." + os.urandom(8).hex() + ".tmp")
         try:
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "wb") as stream:
                 stream.write(os.urandom(32))
-        except FileExistsError:
-            pass
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, path)
+        finally:
+            try:
+                os.unlink(temporary)
+            except FileNotFoundError:
+                pass
     os.chmod(path, 0o600)
-    return path.read_bytes()
+    key = path.read_bytes()
+    if not key:
+        raise RuntimeError("empty confirmation key")
+    return key
 
 
-def preview(store, kind, payload):
+def preview(store, kind, payload, idempotency_key=""):
     clean = json.dumps(payload, sort_keys=True, ensure_ascii=False)
-    expires = int(time.time()) + int(os.environ.get("SELLER_OPS_CONFIRM_TTL", "1800"))
-    signature = hmac.new(_key(store), f"{kind}:{expires}:{clean}".encode(), hashlib.sha256).hexdigest()
+    ttl = max(1, min(int(os.environ.get("SELLER_OPS_CONFIRM_TTL", "1800")), 86400))
+    expires = int(time.time()) + ttl
+    signature = hmac.new(_key(store), f"{kind}:{idempotency_key}:{expires}:{clean}".encode(), hashlib.sha256).hexdigest()
     token = f"{expires}.{signature}"
     return {
         "status": "preview",
@@ -32,9 +43,9 @@ def preview(store, kind, payload):
     }
 
 
-def deliver(store, kind, payload, confirm_token=None, send=False):
+def deliver(store, kind, payload, confirm_token=None, send=False, idempotency_key=""):
     """Preview or deliver a payload without ever persisting a preview."""
-    view = preview(store, kind, payload)
+    view = preview(store, kind, payload, idempotency_key)
     if not send:
         return view
     try:
@@ -44,7 +55,7 @@ def deliver(store, kind, payload, confirm_token=None, send=False):
         expires = 0
         supplied = ""
     clean = json.dumps(payload, sort_keys=True, ensure_ascii=False)
-    expected = hmac.new(_key(store), f"{kind}:{expires}:{clean}".encode(), hashlib.sha256).hexdigest()
+    expected = hmac.new(_key(store), f"{kind}:{idempotency_key}:{expires}:{clean}".encode(), hashlib.sha256).hexdigest()
     if expires < int(time.time()) or not hmac.compare_digest(supplied, expected):
         raise PermissionError("send requires matching confirm_token")
     transport = os.environ.get("SELLER_OPS_TRANSPORT", "mock")
