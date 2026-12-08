@@ -89,7 +89,7 @@ class Review1Tests(unittest.TestCase):
         self.assertEqual(caught.exception.code,"schema_not_verified")
         self.assertTrue(folder.exists()); self.assertEqual(len(self.http.calls),1)
 
-    def test_malformed_response_is_unverified_and_missing_id_is_failed(self):
+    def test_malformed_response_and_missing_id_are_unverified(self):
         folder=self._product()
         self.http.replies=[(200,b'{"result":{"required":[]}}'),(200,b'{"result":{"photobank_url":"u","file_id":"f"}}'),(200,b'{')]
         with patch.dict(os.environ,{"ALIBABA_SELLER_ALLOW_PUBLISH":"owner-approved"}):
@@ -101,8 +101,8 @@ class Review1Tests(unittest.TestCase):
         self.listing=other; folder=self._product()
         with patch.dict(os.environ,{"ALIBABA_SELLER_ALLOW_PUBLISH":"owner-approved"}):
             with self.assertRaises(ListingError) as missing: self.listing.upload("p1",confirm=True)
-        self.assertEqual(missing.exception.code,"publish_failed")
-        self.assertFalse(folder.exists()); self.assertTrue((self.listing.root/"failed"/"p1").exists())
+        self.assertEqual(missing.exception.code,"timeout_unverified")
+        self.assertTrue(missing.exception.ambiguous); self.assertTrue(folder.exists())
 
     def test_shipping_requested_id_is_exact_and_ems_is_structured(self):
         self.listing._write(self.listing.secret_file,self._credential(),secret=True)
@@ -123,7 +123,9 @@ class Review1Tests(unittest.TestCase):
         request=json.loads(publish_body); self.assertEqual(set(request),{"cat_id","xml","language"})
         root=__import__("xml.etree.ElementTree",fromlist=["ElementTree"]).fromstring(request["xml"])
         self.assertTrue(root.findall(".//field")); self.assertTrue(all(node.get("type") for node in root.findall(".//field")))
-        self.assertFalse(folder.exists())
+        self.assertTrue(caught.exception.ambiguous); self.assertTrue(folder.exists())
+        with self.listing._db() as db:
+            self.assertEqual(tuple(db.execute("SELECT status,product_id FROM uploads").fetchone()),("published_unverified","99"))
 
 
 if __name__ == "__main__": unittest.main()

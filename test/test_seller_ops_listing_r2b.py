@@ -47,9 +47,17 @@ class ListingR2BTests(unittest.TestCase):
         for index in range(3):
             with self.listing._db() as db:
                 db.execute("INSERT INTO combos(product_key,front_keyword,back_keyword,title,keywords_field,status,title_key,compact_title,reserved_at,created_at) VALUES(?,?,?,?,?,'timeout_unverified',?,?,?,?)",(f'p{index}',f'f{index}',f'b{index}',f'Title {index}','extra',f'title {index}',f'title{index}',old,old))
-        self.assertEqual(self.listing.reconcile(1, [])["decision"], "release")
-        self.assertEqual(self.listing.reconcile(2, [{"id":"9","subject":"Title 1"}])["decision"], "adopt")
-        self.assertEqual(self.listing.reconcile(3, [{"id":"8","subject":"different"}])["decision"], "ambiguous")
+        responses=iter((
+            {"items":[],"complete":True},
+            {"items":[{"id":"9","subject":"Title 1","category_id":"cat","seller_verified":True}],"complete":True},
+            {"items":[],"complete":False},
+        ))
+        self.listing._call=lambda *a,**k: next(responses)
+        with self.listing._db() as db:
+            db.execute("INSERT INTO listing_products(product_key,data_json,ready,readiness_json,updated_at) VALUES('p1','{\"category_id\":\"cat\"}',1,'{}',?)",(old,))
+        self.assertEqual(self.listing.reconcile(1)["decision"], "release")
+        self.assertEqual(self.listing.reconcile(2)["decision"], "adopt")
+        self.assertEqual(self.listing.reconcile(3)["decision"], "ambiguous")
 
 
 if __name__ == "__main__":
