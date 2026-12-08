@@ -1,9 +1,10 @@
-"""Dependency-free OpenAPI client and local state for lightweight listings.
+"""Small, local-first Alibaba listing publisher.
 
-Only customer supplied product JSON and images are accepted.  This module
-never invents commercial data and never includes credentials in its results.
+Commercial facts come from the seller workbook and images directory. Keyword
+data may arrange those facts into titles, but never invents commercial facts.
 """
 
+import csv
 import hashlib
 import hmac
 import json
@@ -11,7 +12,10 @@ import mimetypes
 import os
 import secrets
 import sqlite3
+import re
+import unicodedata
 import time
+import zipfile
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,6 +26,10 @@ from xml.etree import ElementTree as ET
 BASE = "https://openapi-api.alibaba.com/rest"
 AUTH = "https://openapi-auth.alibaba.com/oauth/authorize"
 MAX_IMAGE = 5 * 1024 * 1024
+WORKBOOK_VERSION = "1"
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png"}
+BLOCKED = (" oem ", " odm ", " private label ", " white label ", " custom logo ",
+           " custom brand ", " custom label ", " custom packaging ", " adult ")
 
 
 class ListingError(Exception):
@@ -89,6 +97,11 @@ class Listing:
         CREATE TABLE IF NOT EXISTS images(product_key TEXT,position INTEGER,file_name TEXT,sha256 TEXT,photobank_url TEXT,PRIMARY KEY(product_key,position));
         CREATE TABLE IF NOT EXISTS uploads(id INTEGER PRIMARY KEY AUTOINCREMENT,product_key TEXT,idempotency_key TEXT UNIQUE,status TEXT,product_id TEXT,created_at TEXT);
         CREATE TABLE IF NOT EXISTS api_calls(id INTEGER PRIMARY KEY AUTOINCREMENT,path TEXT,status TEXT,duration_ms INTEGER,request_hash TEXT,called_at TEXT);
+        CREATE TABLE IF NOT EXISTS keywords(id INTEGER PRIMARY KEY,keyword TEXT NOT NULL,keyword_norm TEXT NOT NULL,topic TEXT NOT NULL,source TEXT NOT NULL,source_date TEXT NOT NULL,source_file TEXT,search_index REAL,search_index_change_pct REAL,click_rate_pct REAL,click_rate_change_pct REAL,seller_scale_index REAL,seller_scale_change_pct REAL,trend_score REAL,synthetic INTEGER NOT NULL DEFAULT 0,collected_at TEXT,organic_score REAL,UNIQUE(topic,keyword_norm,source_date));
+        CREATE TABLE IF NOT EXISTS listing_products(product_key TEXT PRIMARY KEY,data_json TEXT NOT NULL,ready INTEGER NOT NULL DEFAULT 0,readiness_json TEXT NOT NULL,locked INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS combos(id INTEGER PRIMARY KEY AUTOINCREMENT,product_key TEXT NOT NULL,front_keyword TEXT NOT NULL,back_keyword TEXT NOT NULL,title TEXT NOT NULL,keywords_field TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'draft',reservation_token TEXT,title_key TEXT,compact_title TEXT,alibaba_product_id TEXT,error TEXT,reserved_at TEXT,created_at TEXT NOT NULL,UNIQUE(product_key,front_keyword),UNIQUE(product_key,title));
+        CREATE TABLE IF NOT EXISTS attempts(id INTEGER PRIMARY KEY AUTOINCREMENT,run_id TEXT,product_key TEXT,combo_id INTEGER,step TEXT,ok INTEGER,infra INTEGER,reason TEXT,alibaba_product_id TEXT,detail TEXT,created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS image_cache(md5 TEXT PRIMARY KEY,photobank_url TEXT NOT NULL,file_id TEXT NOT NULL);
         """)
         try:
             with cx:
@@ -110,11 +123,78 @@ class Listing:
         schema = {"required": ["category_id", "language", "title", "attributes", "price_tiers", "moq", "unit", "description", "images"], "note": "All values must be supplied by the customer or an upstream step; no price, MOQ, lead-time, or content is inferred."}
         self._write(self.root / "product.schema.json", schema)
         self._write(self.root / "product.example.json", example)
+        workbook = self.root / "products.xlsx"
+        if not workbook.exists(): self._write_workbook(workbook)
         if product_key:
             folder = self._product_folder(product_key, "inbox", create=True)
             (folder / "images").mkdir(exist_ok=True)
             if not (folder / "product.json").exists(): self._write(folder / "product.json", example)
-        return {"directory": str(self.root), "database": str(self.db_file), "product_key": product_key}
+        return {"directory": str(self.root), "database": str(self.db_file), "workbook": str(workbook), "product_key": product_key}
+
+    @staticmethod
+    def _write_workbook(path):
+        """Write a tiny standards-compliant xlsx template without a hard dependency."""
+        sheets = {
+            "Products": ["product_code*", "product_name_ko*", "product_name_en", "brand", "category_id*", "category_hint", "price*", "currency*", "moq*", "unit", "inventory*", "price_tiers", "attributes", "seed_keywords", "description_html", "notes"],
+            "Logistics": ["product_code*", "weight_kg*", "package_w_cm", "package_l_cm", "package_h_cm", "weight_basis"],
+            "Images": ["product_code*", "image_url_or_path*", "role_hint", "sequence"],
+            "SKUs": ["product_code", "variant_name", "option", "sku_price", "sku_inventory", "sku_image_url"],
+            "_meta": ["schema_version", "generated_at"],
+        }
+        sheets["_meta_values"] = []
+        def esc(value):
+            return str(value).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        content_types = ['<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>']
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("_rels/.rels", '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>')
+            names = list(sheets)[:5]
+            workbook = ['<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>']
+            rels = ['<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">']
+            for index, name in enumerate(names, 1):
+                workbook.append(f'<sheet name="{name}" sheetId="{index}" r:id="rId{index}"/>')
+                rels.append(f'<Relationship Id="rId{index}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{index}.xml"/>')
+                rows = [sheets[name]]
+                if name == "_meta": rows.append([WORKBOOK_VERSION, datetime.now(timezone.utc).isoformat()])
+                xml = ['<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>']
+                for rn, row in enumerate(rows, 1):
+                    xml.append(f'<row r="{rn}">')
+                    for cn, value in enumerate(row, 1):
+                        col=""; n=cn
+                        while n: n, rem=divmod(n-1,26); col=chr(65+rem)+col
+                        xml.append(f'<c r="{col}{rn}" t="inlineStr"><is><t>{esc(value)}</t></is></c>')
+                    xml.append('</row>')
+                xml.append('</sheetData></worksheet>'); archive.writestr(f"xl/worksheets/sheet{index}.xml", "".join(xml))
+                content_types.append(f'<Override PartName="/xl/worksheets/sheet{index}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>')
+            workbook.append('</sheets></workbook>'); rels.append('</Relationships>'); content_types.append('</Types>')
+            archive.writestr("xl/workbook.xml", "".join(workbook)); archive.writestr("xl/_rels/workbook.xml.rels", "".join(rels)); archive.writestr("[Content_Types].xml", "".join(content_types))
+
+    @staticmethod
+    def _xlsx_rows(path):
+        """Read values from simple xlsx files; shared strings and inline strings are supported."""
+        ns = {"m":"http://schemas.openxmlformats.org/spreadsheetml/2006/main", "r":"http://schemas.openxmlformats.org/officeDocument/2006/relationships", "p":"http://schemas.openxmlformats.org/package/2006/relationships"}
+        with zipfile.ZipFile(path) as z:
+            shared=[]
+            if "xl/sharedStrings.xml" in z.namelist():
+                root=ET.fromstring(z.read("xl/sharedStrings.xml")); shared=["".join(x.text or "" for x in si.findall(".//m:t",ns)) for si in root.findall("m:si",ns)]
+            wb=ET.fromstring(z.read("xl/workbook.xml")); relroot=ET.fromstring(z.read("xl/_rels/workbook.xml.rels")); rels={x.attrib["Id"]:x.attrib["Target"] for x in relroot}
+            result={}
+            for sheet in wb.findall(".//m:sheet",ns):
+                target=rels[sheet.attrib["{%s}id"%ns["r"]]]; target="xl/"+target.lstrip("/") if not target.startswith("xl/") else target
+                root=ET.fromstring(z.read(target)); rows=[]
+                for row in root.findall(".//m:row",ns):
+                    values=[]
+                    for cell in row.findall("m:c",ns):
+                        ref=cell.attrib.get("r","A1"); col=0
+                        for ch in re.match(r"[A-Z]+",ref).group(): col=col*26+ord(ch)-64
+                        while len(values)<col: values.append("")
+                        if cell.attrib.get("t")=="inlineStr": value="".join(x.text or "" for x in cell.findall(".//m:t",ns))
+                        else:
+                            node=cell.find("m:v",ns); value=node.text if node is not None else ""
+                            if cell.attrib.get("t")=="s" and value: value=shared[int(value)]
+                        values[col-1]=value
+                    rows.append(values)
+                result[sheet.attrib["name"]]=rows
+            return result
 
     @staticmethod
     def _safe_key(key):
@@ -171,7 +251,11 @@ class Listing:
         credential = credential or self._credentials()
         common = {"app_key": credential["app_key"], "timestamp": str(int(time.time()*1000)), "sign_method":"sha256", "simplify":"true"}
         if not token_api: common["access_token"] = credential.get("access_token", "")
-        common["sign"] = sign(path, common, credential["app_secret"])
+        signed = {**common, **(form or {})}
+        if multipart is not None:
+            signed.update({key: value for key, value, filename, _ in multipart if key != "image_bytes" and not filename})
+            common.update({key: value for key, value, filename, _ in multipart if key != "image_bytes" and not filename})
+        common["sign"] = sign(path, signed, credential["app_secret"])
         safe_hash = hashlib.sha256(json.dumps(form or {}, sort_keys=True, default=str).encode()).hexdigest()
         headers = {}; body = None
         if multipart is not None:
@@ -183,7 +267,7 @@ class Listing:
             body=urlencode(form).encode(); headers["Content-Type"]="application/x-www-form-urlencoded"
         started=time.monotonic()
         try:
-            status, raw = self.http.request("POST", BASE + path + "?" + urlencode(common), body, headers)
+            status, raw = self.http.request("POST", BASE + path + "?" + urlencode(common), body, headers, timeout=90)
             self._audit(path, status, started, safe_hash)
             data=json.loads(raw.decode()) if isinstance(raw, bytes) else raw
             if status >= 400 or (isinstance(data, dict) and (data.get("error") or data.get("error_code"))):
@@ -242,15 +326,24 @@ class Listing:
         return {"valid":True,"product_key":key,"images":rows,"schema_cache":str(cache)}
 
     def _xml(self, product, urls, template):
-        root=ET.Element("itemSchema");
-        for tag,value in (("categoryId",product["category_id"]),("language",product["language"]),("title",product["title"]),("description",product["description"]),("moq",product["moq"]),("unit",product["unit"])): ET.SubElement(root,tag).text=str(value)
-        attrs=ET.SubElement(root,"attributes")
-        for key,value in product["attributes"].items(): node=ET.SubElement(attrs,"attribute",{"fieldId":str(key)}); node.text=str(value)
-        prices=ET.SubElement(root,"priceRanges")
-        for tier in product["price_tiers"]: ET.SubElement(prices,"price",{"minQuantity":str(tier["min_quantity"]),"unitPrice":str(tier["unit_price"])})
-        images=ET.SubElement(root,"images")
-        for url in urls: ET.SubElement(images,"image").text=url
-        ET.SubElement(root,"logisticSelection",{"shippingTemplateId":str(template)})
+        root=ET.Element("itemSchema")
+        def field(parent,identifier,kind,value=None,name=None,attributes=None):
+            node=ET.SubElement(parent,"field",{"id":str(identifier),"type":kind,**({"name":name} if name else {})}); val=None
+            if value is not None: val=ET.SubElement(node,"value",attributes or {}); val.text=str(value)
+            return node
+        field(root,"productDescType","singleCheck","2"); field(root,"catId","input",product["category_id"]); field(root,"productTitle","input",product["title"])
+        keywords=field(root,"productKeywords","complex"); kv=ET.SubElement(keywords,"complex-value"); field(kv,"productKeywords_0","input"," ".join(product.get("keywords") or []))
+        attrs=field(root,"icbuCatProp","complex"); av=ET.SubElement(attrs,"complex-value")
+        for index,(key,value) in enumerate(product["attributes"].items(),1): field(av,key,"input",value)
+        images=field(root,"scImages","complex"); iv=ET.SubElement(images,"complex-value")
+        for index,item in enumerate(urls[:6]):
+            url=item.get("url") if isinstance(item,dict) else item; file_id=item.get("file_id",hashlib.md5(str(url).encode()).hexdigest()) if isinstance(item,dict) else hashlib.md5(str(url).encode()).hexdigest()
+            field(iv,f"scImages_{index}","input",url,attributes={"fileId":str(file_id)})
+        prices=field(root,"ladderPrice","complex"); pv=ET.SubElement(prices,"complex-value")
+        for index,tier in enumerate(product["price_tiers"][:4]):
+            row=field(pv,f"ladderPrice_{index}","complex"); cv=ET.SubElement(row,"complex-value"); field(cv,"quantity","input",tier["min_quantity"]); field(cv,"price","input",tier["unit_price"])
+        field(root,"marketMinOrderQuantity","input",product["moq"]); field(root,"logisticSelection","singleCheck",template)
+        field(root,"superText","input",product["description"],"Regular Editor")
         return ET.tostring(root,encoding="unicode")
 
     def upload(self, key, confirm=False, draft=False):
@@ -271,10 +364,19 @@ class Listing:
         try:
             urls=[]
             for item in validation["images"]:
-                raw=(folder/"images"/item["file_name"]).read_bytes(); result=self._call("/alibaba/icbu/photobank/upload", multipart=[("file_name",item["file_name"],None,"text/plain"),("image_bytes",raw,item["file_name"],mimetypes.guess_type(item["file_name"])[0] or "application/octet-stream"),("extra_context","{}",None,"application/json")])
-                urls.append(result.get("url") or result.get("photobank_url"))
+                raw=(folder/"images"/item["file_name"]).read_bytes(); md5=hashlib.md5(raw).hexdigest()
+                with self._db() as cx: cached=cx.execute("SELECT photobank_url,file_id FROM image_cache WHERE md5=?",(md5,)).fetchone()
+                if cached: urls.append({"url":cached[0],"file_id":cached[1]}); continue
+                result=self._call("/alibaba/icbu/photobank/upload", multipart=[("file_name",item["file_name"],None,"text/plain"),("image_bytes",raw,item["file_name"],mimetypes.guess_type(item["file_name"])[0] or "application/octet-stream"),("extra_context","{}",None,"application/json")])
+                result=result.get("response_object") or result.get("data") or result; url=result.get("photobank_url") or result.get("photobankUrl") or result.get("url"); file_id=result.get("file_id") or result.get("fileId")
+                if not url or not file_id: raise ListingError("photobank_failed","photobank response omitted URL or file id")
+                with self._db() as cx: cx.execute("INSERT OR REPLACE INTO image_cache(md5,photobank_url,file_id) VALUES(?,?,?)",(md5,url,str(file_id)))
+                urls.append({"url":url,"file_id":str(file_id)})
             xml=self._xml(product,urls,template); add_path="/icbu/product/schema/add/draft" if draft else "/icbu/product/schema/add"
-            result=self._call(add_path,{"itemSchema":xml}); product_id=str(result.get("product_id") or result.get("productId"))
+            request=json.dumps({"cat_id":str(product["category_id"]),"xml":xml,"language":product.get("language","en_US")},separators=(",",":"))
+            param="param_product_top_publish_request" if draft else "publish_request"
+            result=self._call(add_path,{param:request}); product_id=str(result.get("data") or result.get("product_id") or result.get("productId") or "")
+            if not product_id or str(result.get("success",True)).lower()!="true": raise ListingError("publish_failed","schema/add did not satisfy all success conditions")
             check=self._call("/icbu/product/get",{"product_id":product_id})
             returned_title=check.get("title"); returned_images=check.get("images",[])
             if returned_title not in (None,product["title"]) or returned_images and len(returned_images)!=len(urls): raise ListingError("readback_mismatch","uploaded product readback mismatch")
@@ -290,6 +392,286 @@ class Listing:
                 if target.exists(): import shutil; shutil.rmtree(target)
                 folder.replace(target); (target/"error.txt").write_text(str(error),encoding="utf-8")
             raise
+
+    @staticmethod
+    def _norm(value):
+        value=unicodedata.normalize("NFKD", str(value).lower()).encode("ascii","ignore").decode()
+        return " ".join(re.sub(r"[^a-z0-9]+", " ", value.replace('"', "").replace("'", "")).split())
+
+    @staticmethod
+    def _number(value, percent=False):
+        if value is None or str(value).strip().lower() in ("", "-", "nan"): return None
+        try: return float(str(value).replace("%", "").replace(",", "").strip())
+        except ValueError: return None
+
+    @classmethod
+    def _blocked(cls, keyword):
+        padded=" "+cls._norm(keyword)+" "
+        return any(term in padded for term in BLOCKED)
+
+    def keywords_import(self, file, source_date=None, allow_sourcing_claims=False):
+        path=Path(file); suffix=path.suffix.lower(); today=datetime.now(timezone.utc).date().isoformat(); rows=[]
+        if suffix==".json":
+            doc=json.loads(path.read_text(encoding="utf-8")); raw=doc.get("rows") if isinstance(doc,dict) else None
+            if not isinstance(raw,list): raise ListingError("invalid_keyword_json", "JSON requires rows array")
+            for index,row in enumerate(raw,1):
+                meta=row.get("metadata") or {}
+                if not row.get("keyword") or not meta.get("collected_at") or not isinstance(meta.get("synthetic"),bool):
+                    raise ListingError("invalid_keyword_row", f"row {index}: keyword, metadata.collected_at and boolean metadata.synthetic are required")
+                item=dict(row); item["topic"]=item.get("topic") or meta.get("seed") or doc.get("topic")
+                item["source"]=item.get("source") or doc.get("source") or meta.get("seed")
+                item["source_date"]=item.get("source_date") or doc.get("source_date") or source_date or today
+                item["source_file"]=item.get("source_file") or doc.get("source_file") or path.name
+                if not item["topic"] or not item["source"]: raise ListingError("invalid_keyword_row", f"row {index}: topic and source are required")
+                item.update({"synthetic":meta["synthetic"],"collected_at":meta["collected_at"]}); rows.append(item)
+        elif suffix==".csv":
+            with path.open(encoding="utf-8-sig",newline="") as stream:
+                data=list(csv.reader(stream))
+            header=next((i for i,row in enumerate(data[:20]) if any("keyword" in str(x).lower() or "关键词" in str(x) for x in row)),None)
+            if header is None: raise ListingError("header_not_found", "keyword header was not found in first 20 rows")
+            for raw in data[header+1:]:
+                if raw and str(raw[0]).strip(): rows.append(self._positional_keyword(raw,path,source_date or today))
+        elif suffix==".xls":
+            try: import xlrd
+            except ImportError: raise ListingError("xls_reader_missing", "Install the lightweight 'xlrd' package or convert .xls to CSV") from None
+            book=xlrd.open_workbook(str(path)); data=[book.sheet_by_index(0).row_values(i) for i in range(book.sheet_by_index(0).nrows)]
+            header=next((i for i,row in enumerate(data[:20]) if any("keyword" in str(x).lower() or "关键词" in str(x) for x in row)),None)
+            if header is None: raise ListingError("header_not_found", "keyword header was not found in first 20 rows")
+            rows=[self._positional_keyword(x,path,source_date or today) for x in data[header+1:] if x and str(x[0]).strip()]
+        else: raise ListingError("unsupported_keyword_file", "keyword file must be .xls, .csv or .json")
+        accepted=[]; blocked=0
+        for row in rows:
+            if self._blocked(row["keyword"]) and not allow_sourcing_claims: blocked+=1; continue
+            row["keyword_norm"]=self._norm(row["keyword"]); accepted.append(row)
+        # JSON duplicates retain highest SI, then latest collection time.
+        unique={}
+        for row in accepted:
+            key=(row["topic"],row["keyword_norm"],row["source_date"]); old=unique.get(key)
+            if old is None or ((self._number(row.get("search_index")) or -1),row.get("collected_at") or "") > ((self._number(old.get("search_index")) or -1),old.get("collected_at") or ""): unique[key]=row
+        with self._db() as cx:
+            for row in unique.values():
+                values=[row.get(x) for x in ("keyword","keyword_norm","topic","source","source_date","source_file")]
+                metrics=[self._number(row.get(x)) for x in ("search_index","search_index_change_pct","click_rate_pct","click_rate_change_pct","seller_scale_index","seller_scale_change_pct","trend_score")]
+                cx.execute("""INSERT INTO keywords(keyword,keyword_norm,topic,source,source_date,source_file,search_index,search_index_change_pct,click_rate_pct,click_rate_change_pct,seller_scale_index,seller_scale_change_pct,trend_score,synthetic,collected_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(topic,keyword_norm,source_date) DO UPDATE SET keyword=excluded.keyword,source=excluded.source,source_file=excluded.source_file,search_index=excluded.search_index,search_index_change_pct=excluded.search_index_change_pct,click_rate_pct=excluded.click_rate_pct,click_rate_change_pct=excluded.click_rate_change_pct,seller_scale_index=excluded.seller_scale_index,seller_scale_change_pct=excluded.seller_scale_change_pct,trend_score=excluded.trend_score,synthetic=excluded.synthetic,collected_at=excluded.collected_at""",values+metrics+[int(bool(row.get("synthetic"))),row.get("collected_at")])
+            maximum=cx.execute("SELECT max(search_index) FROM keywords").fetchone()[0] or 0
+            for item in cx.execute("SELECT id,search_index,click_rate_pct,seller_scale_index,search_index_change_pct FROM keywords").fetchall():
+                si=item[1] or 0; scale=item[3]
+                volume=(__import__("math").log1p(si)/__import__("math").log1p(maximum)) if maximum>0 else 0
+                blue=1-min(1,(scale or 0)/50) if scale and scale>0 else 1
+                competition=blue if not scale or scale<=0 else (.95-.03*(scale-2) if scale<=8 else .77-.01875*(scale-8) if scale<=24 else max(.2,.47-.0075*(scale-24)))
+                score=.5*competition+.3*min(1,(item[2] or 0)/20)+.2*volume
+                cx.execute("UPDATE keywords SET organic_score=? WHERE id=?",(score,item[0]))
+        return {"imported":len(unique),"blocked":blocked,"file":path.name}
+
+    def _positional_keyword(self,row,path,source_date):
+        match=re.search(r"(\d{4}-\d{2}-\d{2})-([^/]+?)\.(?:xls|csv)$",path.name,re.I)
+        return {"keyword":str(row[0]).strip(),"topic":match.group(2) if match else path.stem,"source":"hot_keyword","source_date":match.group(1) if match else source_date,"source_file":path.name,**{name:(row[i] if len(row)>i else None) for i,name in enumerate(("keyword","search_index","search_index_change_pct","click_rate_pct","click_rate_change_pct","seller_scale_index","seller_scale_change_pct")) if i}}
+
+    def keywords_list(self, limit=100, topic=None):
+        with self._db() as cx:
+            sql="SELECT * FROM keywords"; args=[]
+            if topic: sql+=" WHERE topic=?"; args.append(topic)
+            sql+=" ORDER BY source_date DESC,search_index DESC LIMIT ?"; args.append(min(int(limit),1000))
+            return {"items":[dict(x) for x in cx.execute(sql,args)]}
+
+    _ALIASES={"상품코드":"product_code","상품명":"product_name_ko","영문상품명":"product_name_en","알리바바카테고리id":"category_id","가격":"price","통화":"currency","최소주문수량":"moq","재고":"inventory","무게kg":"weight_kg","이미지":"image_url_or_path"}
+    @classmethod
+    def _header(cls,value):
+        raw=re.sub(r"[\s_*]+","",str(value)).lower()
+        return cls._ALIASES.get(raw, str(value).strip().rstrip("*").lower())
+
+    def import_workbook(self, file, confirm=False):
+        path=Path(file)
+        try: sheets=self._xlsx_rows(path)
+        except (zipfile.BadZipFile,KeyError,ET.ParseError) as error: raise ListingError("invalid_workbook", "file is not a valid xlsx workbook") from error
+        required={"Products":{"product_code","product_name_ko","price","currency","moq","inventory","category_id"},"Logistics":{"product_code","weight_kg"},"Images":{"product_code","image_url_or_path"},"_meta":{"schema_version"}}
+        mapped={}
+        for name,needed in required.items():
+            if name not in sheets or not sheets[name]: raise ListingError("missing_sheet", f"required sheet missing: {name}")
+            headers=[self._header(x) for x in sheets[name][0]]
+            if not needed.issubset(headers): raise ListingError("missing_header", f"{name}: missing {', '.join(sorted(needed-set(headers)))}")
+            mapped[name]=[dict(zip(headers,row+[""]*(len(headers)-len(row)))) for row in sheets[name][1:] if any(str(x).strip() for x in row)]
+        if not mapped["_meta"] or str(mapped["_meta"][0].get("schema_version"))!=WORKBOOK_VERSION: raise ListingError("unknown_schema_version", "unsupported workbook schema_version")
+        logistics={str(x["product_code"]):x for x in mapped["Logistics"]}; images={}; skus={}
+        for x in mapped["Images"]: images.setdefault(str(x["product_code"]),[]).append(x)
+        if sheets.get("SKUs"):
+            headers=[self._header(x) for x in sheets["SKUs"][0]]
+            for row in sheets["SKUs"][1:]:
+                item=dict(zip(headers,row+[""]*(len(headers)-len(row)))); skus.setdefault(str(item.get("product_code")),[]).append(item)
+        results=[]; seen=set(); config=self._read(self.config_file)
+        for index,row in enumerate(mapped["Products"],2):
+            code=str(row.get("product_code","")).strip(); reasons=[]
+            if not code: reasons.append("product-code-required")
+            if code in seen: reasons.append("duplicate-product-code")
+            seen.add(code); log=logistics.get(code,{})
+            try:
+                price=float(row.get("price")); moq=int(float(row.get("moq"))); inventory=int(float(row.get("inventory"))); weight=float(log.get("weight_kg"))
+                if price<=0: reasons.append("price-not-positive")
+                if moq<=0: reasons.append("moq-not-positive")
+                if inventory<0: reasons.append("inventory-negative")
+                if weight<=0: reasons.append("weight-not-positive")
+            except (TypeError,ValueError): reasons.append("invalid-number"); price=moq=inventory=weight=None
+            tiers=[]
+            if row.get("price_tiers"):
+                try:
+                    parsed=json.loads(str(row["price_tiers"])); tiers=parsed.get("tiers",parsed) if isinstance(parsed,dict) else parsed
+                    quantities=[int(x["quantity"]) for x in tiers]
+                    if not tiers or quantities!=sorted(set(quantities)) or any(float(x["price"])<=0 for x in tiers): raise ValueError
+                    if not row.get("moq"): moq=min(quantities)
+                    if moq!=min(quantities): reasons.append("moq-tier-mismatch")
+                except (ValueError,TypeError,KeyError,json.JSONDecodeError): reasons.append("invalid-price-tiers")
+            elif price is not None and moq is not None: tiers=[{"quantity":moq,"price":price}]
+            try: attrs=json.loads(str(row.get("attributes") or "{}"))
+            except json.JSONDecodeError: attrs={}; reasons.append("invalid-attributes-json")
+            image_rows=sorted(images.get(code,[]),key=lambda x:int(float(x.get("sequence") or 0)))
+            image_names=[]
+            for item in image_rows:
+                name=str(item.get("image_url_or_path","")).strip(); image=path.parent/"images"/name
+                if Path(name).suffix.lower() not in IMAGE_EXTENSIONS: reasons.append("image-extension")
+                elif not image.is_file(): reasons.append("image-not-found")
+                elif image.stat().st_size>MAX_IMAGE: reasons.append("image-too-large")
+                image_names.append(name)
+            readiness={"category":bool(row.get("category_id")),"attributes":isinstance(attrs,dict) and bool(attrs),"title_material":len(str(row.get("product_name_en") or ""))>=3,"price":bool(tiers),"images":len(image_names)>=6,"detail":bool(row.get("description_html") or image_names),"logistics":bool(weight and config.get("shipping_template_id")),"inventory":inventory is not None and inventory>=0}
+            product={"code":code,"name":row.get("product_name_ko"),"name_en":row.get("product_name_en"),"brand":row.get("brand"),"category_id":str(row.get("category_id") or ""),"price_tiers":tiers,"moq":moq,"currency":row.get("currency"),"inventory":inventory,"weight_kg":weight,"weight_source":log.get("weight_basis"),"attributes":attrs,"seed_keywords":[x.strip() for x in re.split(r"[,，]",str(row.get("seed_keywords") or "")) if x.strip()],"description_html":row.get("description_html"),"images":image_names,"image_root":str(path.parent/"images"),"skus":skus.get(code,[])}
+            if reasons: outcome="failed"
+            elif not all(readiness.values()): outcome="skipped"; reasons=["not-ready:"+",".join(k for k,v in readiness.items() if not v)]
+            else: outcome="updated"
+            if confirm and outcome in ("updated","skipped"):
+                with self._db() as cx: cx.execute("INSERT INTO listing_products(product_key,data_json,ready,readiness_json,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(product_key) DO UPDATE SET data_json=excluded.data_json,ready=excluded.ready,readiness_json=excluded.readiness_json,updated_at=excluded.updated_at",(code,json.dumps(product,ensure_ascii=False),int(all(readiness.values())),json.dumps(readiness),datetime.now(timezone.utc).isoformat()))
+            results.append({"row":index,"product_key":code,"outcome":outcome,"codes":reasons,"readiness":readiness})
+        return {"dry_run":not confirm,"updated":sum(x["outcome"]=="updated" for x in results),"skipped":sum(x["outcome"]=="skipped" for x in results),"failed":sum(x["outcome"]=="failed" for x in results),"rows":results}
+
+    @staticmethod
+    def _jaccard(a,b):
+        aa=set(Listing._norm(a).split()); bb=set(Listing._norm(b).split())
+        return len(aa&bb)/len(aa|bb) if aa|bb else 1
+
+    @staticmethod
+    def _title_key(value):
+        loose=" ".join(re.sub(r"[^a-z0-9]+"," ",value.lower()).split())
+        return loose,loose.replace(" ","")
+
+    def plan(self, per_product=3, output=None):
+        made=[]
+        with self._db() as cx:
+            pool=[dict(x) for x in cx.execute("SELECT * FROM keywords WHERE search_index>=4 AND seller_scale_index IS NOT NULL AND synthetic=0 AND collected_at IS NOT NULL ORDER BY search_index DESC")]
+            for record in cx.execute("SELECT * FROM listing_products WHERE ready=1 AND locked=0 ORDER BY product_key").fetchall():
+                product=json.loads(record["data_json"]); facts=self._norm(" ".join([product.get("name_en") or "",product.get("brand") or "",*map(str,product.get("attributes",{}).values()),*product.get("seed_keywords",[])])); fact_tokens=set(facts.split())
+                candidates=[]
+                for keyword in pool:
+                    tokens=set(keyword["keyword_norm"].split())
+                    if tokens & fact_tokens or self._norm(keyword["topic"]) in facts: candidates.append(keyword)
+                fronts=[x for x in candidates if str(x["keyword"]).isascii() and len(x["keyword"])<=60 and not self._blocked(x["keyword"])]
+                backs=candidates[:100]
+                for front in fronts:
+                    if len([x for x in made if x["product_key"]==product["code"]])>=int(per_product): break
+                    back=next((x for x in backs if x["keyword_norm"]!=front["keyword_norm"] and front["keyword_norm"] not in x["keyword_norm"] and x["keyword_norm"] not in front["keyword_norm"] and self._jaccard(front["keyword"],x["keyword"])<.5),None)
+                    if not back: continue
+                    middle=str(product.get("name_en") or "").strip(); title=" ".join((front["keyword"],middle,back["keyword"]))
+                    while len(title.encode())>128 and len(middle.split())>=3: middle=" ".join(middle.split()[:-1]); title=" ".join((front["keyword"],middle,back["keyword"]))
+                    words=title.lower().split(); bigrams=list(zip(words,words[1:]))
+                    if not title.isascii() or len(title.encode())>128 or len(bigrams)!=len(set(bigrams)): continue
+                    extras=[]
+                    for item in sorted(candidates,key=lambda x:len(x["keyword"])):
+                        phrase=re.sub(r"[^A-Za-z0-9 ]+"," ",item["keyword"]); phrase=" ".join(phrase.split())
+                        if not phrase or phrase.lower() in {front["keyword"].lower(),back["keyword"].lower()} or len(phrase)>60 or phrase.lower() in [x.lower() for x in extras]: continue
+                        if len(", ".join(extras+[phrase]))>384: continue
+                        extras.append(phrase)
+                    if not extras: continue
+                    loose,compact=self._title_key(title); now=datetime.now(timezone.utc).isoformat()
+                    try:
+                        cursor=cx.execute("INSERT INTO combos(product_key,front_keyword,back_keyword,title,keywords_field,status,title_key,compact_title,created_at) VALUES(?,?,?,?,?,'draft',?,?,?)",(product["code"],front["keyword"],back["keyword"],title,", ".join(extras),loose,compact,now))
+                    except sqlite3.IntegrityError: continue
+                    made.append({"id":cursor.lastrowid,"product_key":product["code"],"front_keyword":front["keyword"],"back_keyword":back["keyword"],"title":title,"productKeywords":", ".join(extras),"status":"draft"})
+        output=Path(output) if output else self.root/"listing-plan.json"; output.write_text(json.dumps(made,ensure_ascii=False,indent=2),encoding="utf-8")
+        csv_path=output.with_suffix(".csv")
+        with csv_path.open("w",encoding="utf-8",newline="") as stream:
+            writer=csv.DictWriter(stream,fieldnames=("id","product_key","front_keyword","back_keyword","title","productKeywords","status")); writer.writeheader(); writer.writerows(made)
+        return {"created":len(made),"items":made,"json":str(output),"csv":str(csv_path)}
+
+    def approve(self, combo, confirm=False):
+        if not confirm: raise ListingError("confirm_true_required","confirm:true is required")
+        with self._db() as cx:
+            changed=cx.execute("UPDATE combos SET status='pending',error=NULL WHERE id=? AND status='draft'",(int(combo),)).rowcount
+            if not changed: raise ListingError("not_draft","combo is missing or is not draft")
+        return {"combo":int(combo),"status":"pending"}
+
+    def claim(self, combo):
+        token=secrets.token_urlsafe(24); now=datetime.now(timezone.utc).isoformat()
+        with self._db() as cx:
+            row=cx.execute("SELECT front_keyword,title_key,compact_title FROM combos WHERE id=? AND status='pending' AND alibaba_product_id IS NULL",(int(combo),)).fetchone()
+            if not row: return None
+            duplicate=cx.execute("SELECT 1 FROM combos WHERE id<>? AND status IN ('publishing','published','timeout_unverified') AND (front_keyword=? OR title_key=? OR compact_title=?)",(int(combo),row[0],row[1],row[2])).fetchone()
+            if duplicate: return None
+            changed=cx.execute("UPDATE combos SET status='publishing',reservation_token=?,reserved_at=? WHERE id=? AND status='pending' AND alibaba_product_id IS NULL",(token,now,int(combo))).rowcount
+        return token if changed else None
+
+    def reconcile(self, combo, candidates=None, confirm=False, now=None):
+        with self._db() as cx: row=cx.execute("SELECT * FROM combos WHERE id=?",(int(combo),)).fetchone()
+        if not row or row["status"] not in ("publishing","timeout_unverified"): raise ListingError("not_reconcilable","combo is not unverified")
+        age=((now or datetime.now(timezone.utc))-datetime.fromisoformat(row["reserved_at"])).total_seconds() if row["reserved_at"] else 0
+        if age<3600: raise ListingError("reconcile_too_early","wait at least 60 minutes")
+        candidates=candidates if candidates is not None else []
+        exact=[x for x in candidates if " ".join(str(x.get("subject","")).lower().split())==" ".join(row["title"].lower().split())]
+        linked=set()
+        with self._db() as cx: linked={str(x[0]) for x in cx.execute("SELECT alibaba_product_id FROM combos WHERE alibaba_product_id IS NOT NULL")}
+        available=[x for x in exact if str(x.get("id")) not in linked]
+        decision="adopt" if len(available)==1 and len(exact)==1 else "release" if not candidates else "ambiguous"
+        if confirm and decision!="ambiguous":
+            with self._db() as cx:
+                if decision=="adopt": cx.execute("UPDATE combos SET status='published',alibaba_product_id=? WHERE id=? AND status IN ('publishing','timeout_unverified')",(str(available[0]["id"]),int(combo)))
+                else: cx.execute("UPDATE combos SET status='pending',reservation_token=NULL WHERE id=? AND status IN ('publishing','timeout_unverified') AND alibaba_product_id IS NULL",(int(combo),))
+        return {"combo":int(combo),"decision":decision,"applied":bool(confirm and decision!="ambiguous")}
+
+    def run(self, confirm=False, workers=3, posts_per_day=20, product_cap=3, call_interval=1.5, publisher=None):
+        """Build a fair queue and optionally execute it with per-product serialization."""
+        from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+        with self._db() as cx:
+            rows=[dict(x) for x in cx.execute("""SELECT c.*,p.ready,(SELECT count(*) FROM combos z WHERE z.product_key=c.product_key AND z.status IN ('published','publishing','timeout_unverified')) live_count FROM combos c JOIN listing_products p ON p.product_key=c.product_key WHERE c.status='pending' AND p.ready=1 ORDER BY live_count,c.product_key,c.id""")]
+            today=datetime.now(timezone.utc).date().isoformat(); posted=cx.execute("SELECT count(*) FROM attempts WHERE ok=1 AND step='live' AND substr(created_at,1,10)=?",(today,)).fetchone()[0]
+        grouped={}
+        for row in rows:
+            if row["live_count"]<int(product_cap): grouped.setdefault(row["product_key"],[]).append(row)
+        queue=[]
+        while grouped:
+            for key in list(grouped):
+                queue.append(grouped[key].pop(0))
+                if not grouped[key]: del grouped[key]
+        queue=queue[:max(0,int(posts_per_day)-posted)]
+        if not confirm: return {"dry_run":True,"network_calls":0,"workers":max(1,min(int(workers),3)),"queue_size":len(queue),"queue":[x["id"] for x in queue]}
+        if os.environ.get("ALIBABA_SELLER_ALLOW_PUBLISH")!="owner-approved": raise ListingError("publish_not_allowed","ALIBABA_SELLER_ALLOW_PUBLISH=owner-approved is required")
+        publisher=publisher or self._publish_combo; run_id=secrets.token_hex(8); results=[]; inflight={}; active=set(); stopped=None; infra_streak=0
+        def work(row):
+            token=self.claim(row["id"])
+            if not token: return {"row":row,"ok":False,"infra":False,"reason":"claim-refused"}
+            try:
+                value=publisher(row,token) or {}; return {"row":row,"ok":bool(value.get("ok")),"infra":bool(value.get("infra")),"reason":value.get("reason"),"product_id":value.get("product_id")}
+            except Exception as error: return {"row":row,"ok":False,"infra":True,"reason":type(error).__name__}
+        pending=list(queue)
+        with ThreadPoolExecutor(max_workers=max(1,min(int(workers),3))) as pool:
+            while (pending or inflight) and not stopped:
+                for row in list(pending):
+                    if len(inflight)>=max(1,min(int(workers),3)): break
+                    if row["product_key"] in active: continue
+                    pending.remove(row); active.add(row["product_key"]); future=pool.submit(work,row); inflight[future]=row
+                if not inflight: break
+                done,_=wait(inflight,return_when=FIRST_COMPLETED)
+                for future in done:
+                    row=inflight.pop(future); active.remove(row["product_key"]); result=future.result(); results.append(result)
+                    infra_streak=infra_streak+1 if result["infra"] else 0
+                    status="published" if result["ok"] else "timeout_unverified" if result["infra"] else "failed"
+                    with self._db() as cx:
+                        cx.execute("UPDATE combos SET status=?,alibaba_product_id=?,error=? WHERE id=? AND status='publishing'",(status,result.get("product_id"),result.get("reason"),row["id"]))
+                        cx.execute("INSERT INTO attempts(run_id,product_key,combo_id,step,ok,infra,reason,alibaba_product_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)",(run_id,row["product_key"],row["id"],"live",int(result["ok"]),int(result["infra"]),result.get("reason"),result.get("product_id"),datetime.now(timezone.utc).isoformat()))
+                    real=len(results); failures=sum(not x["ok"] and not x["infra"] for x in results)
+                    if infra_streak>=3: stopped="infra-x3"
+                    elif real>=10 and failures/real>.2: stopped="error-rate"
+                    if call_interval: time.sleep(float(call_interval))
+        return {"dry_run":False,"run_id":run_id,"queue_size":len(queue),"posted":sum(x["ok"] for x in results),"failed":sum(not x["ok"] and not x["infra"] for x in results),"infra":sum(x["infra"] for x in results),"stopped":stopped,"attempts":results}
+
+    def _publish_combo(self, row, token):
+        """Live boundary. A claimed combo is never generically retried."""
+        raise ListingError("publisher_not_configured","use listing upload after schema preflight")
 
     def list(self):
         if not self.db_file.exists(): return {"items":[]}

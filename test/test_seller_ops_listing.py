@@ -55,7 +55,7 @@ class ListingTests(unittest.TestCase):
 
     def test_listing_mcp_tools_and_write_confirmation(self):
         tools = {item["name"]: item for item in definitions()}
-        self.assertEqual(set(name for name in tools if name.startswith("listing_")), {"listing_connect","listing_status","listing_shipping","listing_init","listing_validate","listing_upload","listing_list","listing_get"})
+        self.assertEqual(set(name for name in tools if name.startswith("listing_")), {"listing_connect","listing_status","listing_shipping","listing_init","listing_validate","listing_upload","listing_list","listing_get","listing_keywords_import","listing_keywords_list","listing_import","listing_plan","listing_approve","listing_run","listing_reconcile"})
         self.assertIn("confirm", tools["listing_upload"]["inputSchema"]["required"])
         self.assertNotIn("confirm", tools["listing_get"]["inputSchema"]["required"])
 

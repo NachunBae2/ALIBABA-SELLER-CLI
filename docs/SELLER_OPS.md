@@ -14,7 +14,7 @@
 | ads | `report`, `campaigns` | `alibaba-data ads`, `alibaba-ads` | read-only |
 | cert | `list` | `alibaba-manage` | read-only, unverified |
 | report | `summary` | `alibaba-data` | read-only |
-| listing | `connect/status`, `shipping`, `init/validate/upload`, `list/get` | — | OpenAPI read/write; publish double-gated |
+| listing | `connect/status`, `shipping`, `init/import`, `keywords import/list`, `plan/approve/run/reconcile`, `validate/upload/list/get` | — | 로컬 우선 OpenAPI 읽기/쓰기; 발행 이중 게이트 |
 
 `setup status`, `setup check`, and `setup pricelist` are reserved for W3a-2.
 
@@ -62,9 +62,18 @@ Python Launcher를 쓰면 `command: "py"`, `args: ["-3", "C:\\\\path\\\\to\\\\mc
 
 `listing connect`는 회사별 AppKey/AppSecret을 받아 OAuth 승인 URL을 만들며 비밀과 토큰은
 `SELLER_OPS_HOME/<company>/listing/.credentials.json`(0600)에만 저장한다. `shipping`은 기존
-EMS 포함 물류 템플릿을 선택할 뿐 새 템플릿을 만들지 않는다. `init --product-key KEY` 뒤
-고객이 `inbox/KEY/product.json`과 `inbox/KEY/images/`를 채우고 `validate`를 실행한다.
-도구는 제목, 가격, MOQ, 납기 또는 상품 내용을 생성하거나 추정하지 않는다.
+EMS 포함 물류 템플릿을 선택할 뿐 새 템플릿을 만들지 않는다. `init`은 Products, Logistics,
+Images, SKUs, _meta 시트가 든 `products.xlsx`와 로컬 DB를 만든다. 고객은 엑셀과 `images/`
+폴더를 채우고 `import`로 행별 검증 결과를 먼저 본 뒤 `confirm:true`로 적용한다. 무게, 재고,
+가격 구간, MOQ, 카테고리 속성, 이미지 확장자/크기/존재 여부를 검사하며 준비 게이트를 통과한
+상품만 다음 단계에 들어간다. 가격, MOQ, 설명은 엑셀 값을 그대로 쓸 뿐 생성하지 않는다.
+
+`keywords import`는 HotKeyword XLS(선택적 `xlrd`; 없으면 CSV 변환 안내), CSV, JSON을
+정규화·블록리스트 적용 후 SQLite에 저장한다. `plan`은 상품 사실과 측정 키워드의 토큰 겹침만
+사용해 draft 조합과 JSON/CSV 검토 파일을 만들고, `approve`가 승인한 조합만 pending이 된다.
+`run`은 미등록 상품 우선 라운드로빈 큐, 상품별 직렬화, 기본 3 작업자, 일일 상한과 오류/인프라
+중지 규칙을 적용한다. 기본 실행은 네트워크 0인 dry-run이다. 불명확한 발행 결과는 재전송하지
+않고 `reconcile`에서 60분 뒤 release/adopt/ambiguous로 판정한다.
 
 `upload`는 기본적으로 XML, 이미지 순서와 SHA256만 보여 주는 네트워크 없는 미리보기다.
 실제 발행은 쓰기 확인 `confirm:true`와 `ALIBABA_SELLER_ALLOW_PUBLISH=owner-approved`가 모두
@@ -77,10 +86,16 @@ listing/
 ├── uploaded/
 ├── failed/
 ├── schema-cache/
+├── products.xlsx
+├── listing-plan.json
+├── listing-plan.csv
 ├── product.schema.json
 ├── product.example.json
 └── listing.db
 ```
+
+경량판에는 LLM/임베딩 관련성 판정, 호스팅·공유 키워드 풀, 영상 결합, VLM 이미지 QA,
+고객별 규칙 DB, 자동 삭제, 인증서·최종검토 영수증, lane quota와 메모리 게이팅을 넣지 않았다.
 
 앱 HTML과 `/api`는 사용자 정의 필드를 포함한 변경 이력을 기본적으로 가린다.
 

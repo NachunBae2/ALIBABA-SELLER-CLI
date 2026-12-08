@@ -724,7 +724,7 @@ def dispatch(req):
             args.pop("confirm", None)
             # Unlike ordinary local writes, publish has a second, explicit
             # confirmation gate inside the listing service as well.
-            if name == "listing_upload":
+            if name in ("listing_upload", "listing_import", "listing_approve", "listing_run", "listing_reconcile"):
                 args["confirm"] = True
             answer = seller_ops_execute(name, args, mcp=True)
             return result(answer, not answer.get("ok", False))

@@ -11,4 +11,11 @@ TOOLS = [
     tool("upload", "listing_upload", "Preview or publish one validated product", ("product_key",)),
     tool("list", "listing_list", "List local listing records", read_only=True),
     tool("get", "listing_get", "Get one local listing record", ("product_key",), True),
+    tool("keywords_import", "listing_keywords_import", "Import measured keyword data", ("file",)),
+    tool("keywords_list", "listing_keywords_list", "List local measured keywords", read_only=True),
+    tool("import", "listing_import", "Validate and apply the seller product workbook", ("file",)),
+    tool("plan", "listing_plan", "Build draft keyword-diversified listing combinations"),
+    tool("approve", "listing_approve", "Approve a draft combination", ("combo",)),
+    tool("run", "listing_run", "Run the fair parallel publish queue"),
+    tool("reconcile", "listing_reconcile", "Resolve an unverified publish by title search", ("combo",)),
 ]

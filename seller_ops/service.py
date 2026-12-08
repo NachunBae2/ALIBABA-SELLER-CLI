@@ -91,6 +91,27 @@ class SellerOps:
     def listing_get(self, product_key, **a):
         return self._listing().get(product_key)
 
+    def listing_keywords_import(self, file, source_date=None, allow_sourcing_claims=False, **a):
+        return self._listing().keywords_import(file, source_date, bool(allow_sourcing_claims))
+
+    def listing_keywords_list(self, limit=100, topic=None, **a):
+        return self._listing().keywords_list(limit, topic)
+
+    def listing_import(self, file, confirm=False, **a):
+        return self._listing().import_workbook(file, bool(confirm))
+
+    def listing_plan(self, per_product=3, output=None, **a):
+        return self._listing().plan(per_product, output)
+
+    def listing_approve(self, combo, confirm=False, **a):
+        return self._listing().approve(combo, bool(confirm))
+
+    def listing_run(self, confirm=False, workers=3, posts_per_day=20, product_cap=3, call_interval=1.5, **a):
+        return self._listing().run(bool(confirm), workers, posts_per_day, product_cap, call_interval)
+
+    def listing_reconcile(self, combo, candidates=None, confirm=False, **a):
+        return self._listing().reconcile(combo, candidates, bool(confirm))
+
     def _input_file(self, value, roots):
         """Resolve an existing regular file below one of this company's roots."""
         candidate = Path(value).expanduser()
