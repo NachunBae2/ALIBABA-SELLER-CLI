@@ -516,11 +516,9 @@ class Listing:
             with self._db() as cx:
                 cx.execute("UPDATE uploads SET status='published_unverified',product_id=? WHERE idempotency_key=?",(product_id,idem))
                 cx.execute("UPDATE products SET status='published_unverified',product_id=? WHERE product_key=?",(product_id,key))
-            check=self._call("/icbu/product/get",{"product_id":product_id})
-            returned_title=check.get("title") if isinstance(check,dict) else None
-            returned_images=check.get("images") if isinstance(check,dict) else None
-            if returned_title!=product["title"] or not isinstance(returned_images,list) or len(returned_images)!=len(urls):
-                raise ListingError("readback_mismatch","uploaded product readback did not confirm title and every image",True,True)
+            check=self._normalize_product_get(self._call("/icbu/product/get",{"product_id":product_id}))
+            if not self._readback_matches(check,product["title"],product["category_id"],urls):
+                raise ListingError("readback_mismatch","uploaded product readback did not confirm title, category, and every image identity",True,True)
             with self._db() as cx:
                 cx.execute("UPDATE uploads SET status='uploaded',product_id=? WHERE idempotency_key=?",(product_id,idem)); cx.execute("UPDATE products SET status='uploaded',product_id=? WHERE product_key=?",(product_id,key))
             target=self.root/"uploaded"/key
@@ -986,10 +984,21 @@ class Listing:
         product_id=(data.get("product_id") or data.get("productId")) if isinstance(data,dict) else None
         product_id=str(product_id or (result.get("product_id") if isinstance(result,dict) else "") or "")
         if not re.fullmatch(r"[A-Za-z0-9_-]+",product_id): raise ListingError("timeout_unverified","publish response omitted product identity",True,True)
-        check=self._call("/icbu/product/get",{"product_id":product_id})
+        check=self._normalize_product_get(self._call("/icbu/product/get",{"product_id":product_id}))
         if not self._readback_matches(check,claimed["title"],source["category_id"],urls):
             raise ListingError("readback_mismatch","remote product did not confirm title, category, and every image identity",True,True)
         return {"ok":True,"product_id":product_id,"detail":json.dumps({"schema_sha256":schema_hash},separators=(",",":"))}
+
+    @staticmethod
+    def _normalize_product_get(response):
+        """Remove the gateway envelopes used by /icbu/product/get."""
+        value=response
+        identity_fields={"title","subject","category_id","categoryId","cat_id","images"}
+        while isinstance(value,dict) and not identity_fields.intersection(value):
+            nested=next((value.get(key) for key in ("response_object","data","result") if isinstance(value.get(key),dict)),None)
+            if nested is None: break
+            value=nested
+        return value
 
     @staticmethod
     def _readback_matches(check, title, category_id, images):
@@ -1005,7 +1014,11 @@ class Listing:
             url=item.get("photobank_url") or item.get("photobankUrl") or item.get("url")
             file_id=item.get("file_id") or item.get("fileId")
             return (str(url),str(file_id)) if url is not None and file_id is not None else None
-        return [identity(item) for item in returned_images]==[identity(item) for item in images] and all(identity(item) is not None for item in returned_images)
+        actual=[identity(item) for item in returned_images]
+        expected=[identity(item) for item in images]
+        # product/get does not promise that image arrays preserve schema/add order;
+        # compare the complete identity multiset so reordering alone is harmless.
+        return all(item is not None for item in actual+expected) and sorted(actual)==sorted(expected)
 
     def list(self):
         if not self.db_file.exists(): return {"items":[]}

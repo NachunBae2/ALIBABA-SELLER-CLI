@@ -67,7 +67,7 @@ class SellerListingReview5(unittest.TestCase):
         def call(path,*args,**kwargs):
             paths.append(path)
             if path.endswith("schema/add/draft") or path.endswith("schema/add"): return {"data":{"product_id":"draft-id" if path.endswith("draft") else "live-id"}}
-            if path.endswith("product/get"): return {"title":product["title"],"images":[]}
+            if path.endswith("product/get"): return {"title":product["title"],"category_id":product["category_id"],"images":[]}
             return {}
         with mock.patch.dict(os.environ,{"ALIBABA_SELLER_ALLOW_PUBLISH":"owner-approved"}), mock.patch.object(self.listing,"validate",return_value={"images":[]}), mock.patch.object(self.listing,"_verify_shipping_template",return_value="7"), mock.patch.object(self.listing,"_call",side_effect=call), mock.patch.object(Path,"replace",return_value=None):
             first=self.listing.upload("item",confirm=True,draft=first_draft)

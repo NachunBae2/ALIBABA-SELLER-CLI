@@ -3,7 +3,7 @@ import hashlib
 import json
 import os
 import tempfile
-import time
+import threading
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -50,12 +50,30 @@ class Review3Tests(unittest.TestCase):
     def test_stop_drains_inflight_success_and_records_identity(self):
         for key in ("a","b","c","d"):
             self._ready(key); self._combo(key)
+        slow_started=threading.Event(); release_slow=threading.Event(); failures_ready=threading.Barrier(3)
         def publisher(row, token):
-            if row["product_key"]=="d": time.sleep(.08); return {"ok":True,"product_id":"ID-D"}
-            time.sleep({"a":.01,"b":.03,"c":.05}[row["product_key"]]); return {"infra":True,"reason":"timeout"}
-        with patch.dict(os.environ,{"ALIBABA_SELLER_ALLOW_PUBLISH":"owner-approved"}):
-            result=self.listing.run(confirm=True,workers=3,posts_per_day=10,product_cap=3,call_interval=0,publisher=publisher)
+            if row["product_key"]=="d":
+                slow_started.set(); self.assertTrue(release_slow.wait(5)); return {"ok":True,"product_id":"ID-D"}
+            if row["product_key"] in ("b","c"):
+                self.assertTrue(slow_started.wait(5)); failures_ready.wait(timeout=5)
+            return {"infra":True,"reason":"timeout"}
+        outcome={}
+        def run():
+            with patch.dict(os.environ,{"ALIBABA_SELLER_ALLOW_PUBLISH":"owner-approved"}):
+                outcome["result"]=self.listing.run(confirm=True,workers=3,posts_per_day=10,product_cap=3,call_interval=0,publisher=publisher)
+        runner=threading.Thread(target=run); runner.start()
+        self.assertTrue(slow_started.wait(5)); failures_ready.wait(timeout=5)
+        # Do not release the slow success until all three infrastructure results
+        # have been durably recorded and therefore the stop decision is fixed.
+        recorded=threading.Event()
+        for _ in range(500):
+            with self.listing._db() as db:
+                if db.execute("SELECT count(*) FROM attempts WHERE infra=1").fetchone()[0]==3: recorded.set(); break
+            recorded.wait(.01)
+        self.assertTrue(recorded.is_set()); release_slow.set(); runner.join(5); self.assertFalse(runner.is_alive())
+        result=outcome["result"]
         self.assertEqual(result["stopped"],"infra-x3")
+        self.assertEqual(result["drained"],4); self.assertEqual(result["not_started"],0)
         with self.listing._db() as db:
             self.assertEqual(tuple(db.execute("SELECT status,alibaba_product_id FROM combos WHERE product_key='d'").fetchone()),("published","ID-D"))
             self.assertEqual(db.execute("SELECT count(*) FROM attempts WHERE product_key='d' AND alibaba_product_id='ID-D'").fetchone()[0],1)
