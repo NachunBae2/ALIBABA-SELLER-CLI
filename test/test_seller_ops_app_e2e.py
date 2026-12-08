@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -203,6 +204,40 @@ class AppEntryE2E(Acceptance):
             process.stdin.close()
             process.stdout.close()
             process.stderr.close()
+
+    def test_views_work_without_iana_timezone_database_at_dst_boundary(self):
+        import zoneinfo
+
+        class BoundaryDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                instant = datetime(2026, 3, 8, 10, 0, tzinfo=timezone.utc)
+                return instant.astimezone(tz)
+
+        with mock.patch.object(zoneinfo, "ZoneInfo", side_effect=zoneinfo.ZoneInfoNotFoundError("no tzdata")), \
+                mock.patch.object(views, "datetime", BoundaryDateTime), \
+                mock.patch.dict(os.environ, {"SELLER_OPS_HOME": self.home.name}, clear=False):
+            os.environ.pop("SELLER_OPS_TODAY", None)
+            self.assertEqual(views.default_report_period(), ("2026-03-01", "2026-03-07"))
+            home = views.companies(["seller-a"])
+            report = views.report("seller-a")
+            self.assertEqual(home["companies"][0]["recent_period"], {"start": "2026-03-01", "end": "2026-03-07"})
+            self.assertEqual((report["start"], report["end"]), ("2026-03-01", "2026-03-07"))
+            self.assertIn("<!doctype html>", views.html_page("home", home))
+            self.assertIn("<!doctype html>", views.html_page("report", report))
+
+    def test_missing_mcp_server_returns_error_instead_of_invalid_config(self):
+        fake_file = Path(tempfile.gettempdir()) / "site-packages" / "seller_ops" / "app" / "views.py"
+        with mock.patch.object(views, "__file__", str(fake_file)):
+            self.assertIsNone(views.mcp_client_config())
+            with mock.patch.dict(os.environ, {"SELLER_OPS_HOME": self.home.name}):
+                payload = views.ai("seller-a")
+        self.assertIsNone(payload["client_config"])
+        self.assertEqual(payload["config_error"]["code"], "mcp_server_not_found")
+        page = views.html_page("ai", payload)
+        self.assertIn("소스 checkout", page)
+        self.assertIn("mcp_server_not_found", page)
+        self.assertNotIn(str(fake_file.parents[2] / "accio" / "gateway-server" / "mcp_server.py"), page)
 
 
 if __name__ == "__main__":

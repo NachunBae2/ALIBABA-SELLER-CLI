@@ -6,8 +6,8 @@ import json
 import os
 from pathlib import Path
 import sys
-from zoneinfo import ZoneInfo
 
+from engine.pacific_tz import pacific
 from seller_ops.service import SellerOps
 
 
@@ -166,6 +166,8 @@ def _case(service, company, case_id):
 
 def mcp_client_config():
     server = Path(__file__).resolve().parents[2] / "accio" / "gateway-server" / "mcp_server.py"
+    if not server.is_file():
+        return None
     return {"mcpServers": {"alibaba-seller-ops": {"command": sys.executable, "args": [str(server)], "env": {"SELLER_OPS_HOME": "<로컬 경로>"}}}}
 
 
@@ -174,12 +176,16 @@ def ai(company):
         rows = service.s.cx.execute("SELECT called_at,tool_name,area,access,success,error_code FROM tool_calls ORDER BY id DESC LIMIT 50").fetchall()
         calls = [dict(row) for row in rows]
         example = mcp_client_config()
-        return {"company_id": company, "client_config": example, "tool_calls": calls}
+        error = None if example is not None else {
+            "code": "mcp_server_not_found",
+            "message": "MCP 서버 파일을 찾을 수 없습니다. 소스 checkout에서 실행하거나 서버 경로를 수동으로 설정하세요.",
+        }
+        return {"company_id": company, "client_config": example, "config_error": error, "tool_calls": calls}
 
 
 def default_report_period():
     fixed_today = os.environ.get("SELLER_OPS_TODAY")
-    today = datetime.fromisoformat(fixed_today).date() if fixed_today else datetime.now(ZoneInfo("America/Los_Angeles")).date()
+    today = datetime.fromisoformat(fixed_today).date() if fixed_today else datetime.now(pacific()).date()
     days_since_saturday = (today.weekday() - 5) % 7 or 7
     end = today - timedelta(days=days_since_saturday)
     return (end - timedelta(days=6)).isoformat(), end.isoformat()
@@ -240,7 +246,9 @@ def html_page(kind, data):
         return _layout(company, "문의 상세 " + data["case_id"], content)
     if kind == "ai":
         rows = "".join(f'<tr><td>{e(x["called_at"])}</td><td>{e(x["tool_name"])}</td><td>{e(x["area"])}</td><td>{e(x["access"])}</td><td>{"성공" if x["success"] else "오류 " + e(x["error_code"])}</td></tr>' for x in data["tool_calls"])
-        return _layout(company, "AI 연결", f'<h2>MCP 클라이언트 설정 예시</h2><pre>{e(json.dumps(data["client_config"], ensure_ascii=False, indent=2))}</pre><h2>최근 도구 호출 50건</h2><table><tr><th>시각</th><th>도구 이름</th><th>영역</th><th>읽기/쓰기</th><th>결과</th></tr>{rows}</table>')
+        error = data.get("config_error")
+        config = f'<p class="bad">{e(error["message"])}</p><p>오류 코드: <code>{e(error["code"])}</code></p>' if error else f'<pre>{e(json.dumps(data["client_config"], ensure_ascii=False, indent=2))}</pre>'
+        return _layout(company, "AI 연결", f'<h2>MCP 클라이언트 설정 예시</h2>{config}<h2>최근 도구 호출 50건</h2><table><tr><th>시각</th><th>도구 이름</th><th>영역</th><th>읽기/쓰기</th><th>결과</th></tr>{rows}</table>')
     summary = data["summary"]
     ratio = lambda r: "—" if not r["denominator"] else f'{r["numerator"]}/{r["denominator"]} ({r["value"]:.0%})'
     cards = "".join(f'<div class="card"><strong>{label}</strong><br>{value}</div>' for label, value in (("신규 문의", str(summary["inquiries"])), ("응대율", ratio(summary["response_rate"])), ("견적 전환율", ratio(summary["quote_conversion_rate"])), ("견적 대비 확정 주문", ratio(summary["quote_to_confirmed_rate"]))))

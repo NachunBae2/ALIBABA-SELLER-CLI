@@ -35,6 +35,9 @@ alibaba-ops --company synthetic report summary --input '{"start":"2026-01-01","e
 AI 연결 화면은 앱을 실행 중인 Python 인터프리터의 절대 경로(`sys.executable`)를
 `command`로 사용한 설정을 생성한다. 서버 경로도 저장소 레이아웃에서 계산한 절대 경로로
 `args`에 별도로 두므로, MCP 클라이언트를 저장소 밖에서 실행해도 서버를 찾을 수 있다.
+이 자동 설정은 `accio/gateway-server/mcp_server.py`가 있는 **소스 checkout 실행**을 기준으로
+한다. 설치 레이아웃 등에서 해당 파일을 찾지 못하면 잘못된 경로를 설정으로 내보내지 않고
+`client_config: null`과 `mcp_server_not_found` 오류 및 수동 설정 안내를 화면과 API에 표시한다.
 
 ```json
 {"mcpServers":{"seller-ops":{"command":"/absolute/path/to/python","args":["/path/to/accio/gateway-server/mcp_server.py"],"env":{"SELLER_OPS_HOME":"/private/seller-ops"}}}}
