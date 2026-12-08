@@ -1,4 +1,4 @@
-"""Regression coverage for SELLER55-REVIEW3 using stdio and synthetic data only."""
+"""Regression coverage for stdio seller operations using synthetic data only."""
 
 import json
 import os

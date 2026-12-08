@@ -679,7 +679,14 @@ class Listing:
             elif price is not None and moq is not None: tiers=[{"quantity":moq,"price":price}]
             try: attrs=json.loads(str(row.get("attributes") or "{}"))
             except json.JSONDecodeError: attrs={}; reasons.append("invalid-attributes-json")
-            image_rows=sorted(images.get(code,[]),key=lambda x:int(float(x.get("sequence") or 0)))
+            def image_sequence(item):
+                try:
+                    return int(float(item.get("sequence") or 0))
+                except (TypeError, ValueError, OverflowError):
+                    if "invalid-image-sequence" not in reasons:
+                        reasons.append("invalid-image-sequence")
+                    return 0
+            image_rows=sorted(images.get(code,[]),key=image_sequence)
             image_names=[]; image_hashes={}
             for item in image_rows:
                 name=str(item.get("image_url_or_path","")).strip(); images_root=path.parent/"images"; image=images_root/name

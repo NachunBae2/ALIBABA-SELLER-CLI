@@ -67,6 +67,18 @@ class SellerOps:
         from .listing import Listing
         return Listing(self.s.directory)
 
+    @staticmethod
+    def _require_confirm(confirm):
+        """Accept an explicit JSON boolean true, never a truthy substitute."""
+        if confirm is not True:
+            raise OpsError("confirm_true_required", "confirm:true is required")
+
+    @staticmethod
+    def _require_boolean(value, name):
+        """Reject strings and numbers where a JSON boolean is required."""
+        if not isinstance(value, bool):
+            raise OpsError(f"{name}_boolean_required", f"{name} must be a boolean")
+
     def listing_connect(self, app_key, app_secret, redirect_uri, code=None, state=None, **a):
         return self._listing().connect(app_key, app_secret, redirect_uri, code, state)
 
@@ -83,7 +95,9 @@ class SellerOps:
         return self._listing().validate(product_key)
 
     def listing_upload(self, product_key, confirm=False, draft=False, **a):
-        return self._listing().upload(product_key, confirm=bool(confirm), draft=bool(draft))
+        self._require_confirm(confirm)
+        self._require_boolean(draft, "draft")
+        return self._listing().upload(product_key, confirm=True, draft=draft)
 
     def listing_list(self, **a):
         return self._listing().list()
@@ -98,19 +112,23 @@ class SellerOps:
         return self._listing().keywords_list(limit, topic)
 
     def listing_import(self, file, confirm=False, **a):
-        return self._listing().import_workbook(self._input_file(file, ("imports", "listing")), bool(confirm))
+        self._require_confirm(confirm)
+        return self._listing().import_workbook(self._input_file(file, ("imports", "listing")), True)
 
     def listing_plan(self, per_product=3, output=None, **a):
         return self._listing().plan(per_product, output)
 
     def listing_approve(self, combo, confirm=False, **a):
-        return self._listing().approve(combo, bool(confirm))
+        self._require_confirm(confirm)
+        return self._listing().approve(combo, True)
 
     def listing_run(self, confirm=False, workers=3, posts_per_day=20, product_cap=3, call_interval=1.5, **a):
-        return self._listing().run(bool(confirm), workers, posts_per_day, product_cap, call_interval)
+        self._require_confirm(confirm)
+        return self._listing().run(True, workers, posts_per_day, product_cap, call_interval)
 
     def listing_reconcile(self, combo, confirm=False, **a):
-        return self._listing().reconcile(combo, bool(confirm))
+        self._require_confirm(confirm)
+        return self._listing().reconcile(combo, True)
 
     def _input_file(self, value, roots):
         """Resolve an existing regular file below one of this company's roots."""

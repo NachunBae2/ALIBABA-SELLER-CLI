@@ -1,4 +1,4 @@
-"""Network-boundary regressions for SELLER60-REVIEW1 (synthetic data only)."""
+"""Network-boundary regressions for listing safety using synthetic data."""
 
 import json
 import os

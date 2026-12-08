@@ -1,4 +1,4 @@
-"""Network-free regressions for SELLER60 review 4."""
+"""Network-free regressions for workbook and reconciliation behavior."""
 import json
 import os
 import stat

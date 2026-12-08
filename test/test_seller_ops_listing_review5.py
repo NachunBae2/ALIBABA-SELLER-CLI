@@ -1,4 +1,4 @@
-"""Network-free regressions for SELLER60 review 5."""
+"""Network-free regressions for draft and live upload isolation."""
 import hashlib
 import json
 import os

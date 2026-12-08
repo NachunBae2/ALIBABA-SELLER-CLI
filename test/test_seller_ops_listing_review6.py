@@ -1,4 +1,4 @@
-"""Network-free regressions for SELLER60 review 6 readback verification."""
+"""Network-free regressions for uploaded product readback verification."""
 import copy
 import hashlib
 import json

@@ -1,4 +1,4 @@
-"""Network-free regressions for SELLER60-REVIEW3."""
+"""Network-free regressions for concurrent listing publication."""
 import hashlib
 import json
 import os
