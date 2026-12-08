@@ -31,6 +31,17 @@ import threading
 import time
 import uuid
 
+# seller_ops is repository-native and dependency-free.  Keep this adapter thin:
+# its registry and execution live beside the shared service used by the CLI.
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+try:
+    from seller_ops.mcp_tools import definitions as seller_ops_definitions, execute as seller_ops_execute
+except ImportError:  # attached standalone gateway copies predate the optional repository package
+    seller_ops_definitions = lambda: []
+    seller_ops_execute = None
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 WAIT = 25  # the gateway gives one tools/call 30 s
 INLINE_LIMIT = 200000  # the gateway cuts a tool result near 400k chars: bigger answers go to runs/<job>.json
@@ -65,7 +76,7 @@ def _auth_reason_next():
 AUTH_REASON_NEXT = _auth_reason_next()
 JOB_ID = re.compile(r"^[0-9a-f]{12}$")
 AUTH_REASON = re.compile(r"^[a-z][a-z0-9_]{2,40}$")
-RUNS = os.path.join(HERE, "runs")
+RUNS = os.environ.get("SELLER_GW_RUNS", os.path.join(HERE, "runs"))
 SKILLS_EXTENSION = "io.modelcontextprotocol/skills"
 SKILL_URIS = {
     f"skill://{name}/SKILL.md": name
@@ -125,6 +136,7 @@ TOOLS.extend({
                     "required": list(fields), "additionalProperties": False},
     "annotations": {"readOnlyHint": True},
 } for name, (description, fields) in TASK_TOOLS.items())
+TOOLS.extend(seller_ops_definitions())
 
 INQUIRY_WRITES = frozenset(("reply", "send-card", "send-file", "send-product", "mark-read", "mark-unread", "template send", "tag add", "tag remove"))
 REFUSED_OPTIONS = frozenset(("send", "confirm-token", "flow-token", "key", "yes", "ye", "no-dry-run", "allow-resend"))
@@ -694,6 +706,24 @@ def dispatch(req):
         params = req.get("params") or {}
         args = params.get("arguments", {})
         name = params.get("name")
+        seller_domains = ("setup_", "flow_", "sales_", "deal_", "notify_", "ads_", "cert_", "report_")
+        if seller_ops_execute and isinstance(name, str) and name.startswith(seller_domains):
+            args = args or {}
+            company = str(args.get("company_id") or "").strip()
+            # Seller-ops tools share the gateway's account gate.  Do this
+            # before confirmation so malformed/blocked tenants never reach the
+            # repository service or create storage.
+            if any(blocked in company for blocked in BLOCKED_ACCOUNTS) or not ACCOUNT.match(company):
+                return result({"ok": False, "error": {"code": "account_refused", "message": "account refused", "retryable": False}}, True)
+            definition = next((item for item in seller_ops_definitions() if item["name"] == name), None)
+            if not definition:
+                return result({"ok": False, "error": {"code": "unknown_operation", "message": name, "retryable": False}}, True)
+            if not definition.get("annotations", {}).get("readOnlyHint") and args.get("confirm") is not True:
+                return result({"ok": False, "error": {"code": "confirm_true_required", "message": "write tools require confirm:true", "retryable": False}}, True)
+            args = dict(args)
+            args.pop("confirm", None)
+            answer = seller_ops_execute(name, args, mcp=True)
+            return result(answer, not answer.get("ok", False))
         if isinstance(name, str) and name in TASK_TOOLS:
             return task_tool(name, args)
         args = args or {}
