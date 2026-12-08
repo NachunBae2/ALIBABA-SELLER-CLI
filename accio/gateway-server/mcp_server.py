@@ -112,6 +112,8 @@ TASK_TOOLS = {
         "지정한 연속 7일의 광고 실적표를 조회합니다. report_timezone은 America/Los_Angeles입니다.", ("account", "start", "end")),
     "seller_weekly_report": (
         "지정한 연속 7일의 광고·상점·문의 리포트 원천표와 조회 상태를 반환합니다. 광고 report_timezone은 America/Los_Angeles입니다.", ("account", "start", "end")),
+    "seller_campaigns": (
+        "지정 기간의 읽기 전용 캠페인 설정과 일별 성과를 반환합니다.", ("account", "start", "end")),
     "seller_inquiry_list": ("문의 목록을 읽습니다.", ("account",)),
     "seller_inquiry_messages": ("문의 대화 이력을 읽습니다.", ("account", "inquiry_id")),
     "seller_inquiry_draft": ("문의 답장 초안을 만들되 발송하지 않습니다.", ("account", "inquiry_id")),

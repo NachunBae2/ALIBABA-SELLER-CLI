@@ -150,7 +150,8 @@ class McpCoverage(unittest.TestCase):
         self.assertEqual(names, {'seller_central_read', 'seller_cli',
                                 'seller_ads_locked', 'seller_central_result', 'seller_onboarding_status',
                                 'seller_onboarding_guidance', 'seller_weekly_ads', 'seller_weekly_report',
-                                'seller_inquiry_list', 'seller_inquiry_messages', 'seller_inquiry_draft'})
+                                'seller_campaigns', 'seller_inquiry_list', 'seller_inquiry_messages',
+                                'seller_inquiry_draft'})
         self.assertEqual(len(tools), len(names))
         for entry in tools:
             if entry['name'] in MCP.TASK_TOOLS:

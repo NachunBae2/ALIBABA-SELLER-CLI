@@ -180,7 +180,7 @@ class TestProcess(unittest.TestCase):
             self.assertEqual([t["name"] for t in tools["result"]["tools"]],
                              ["seller_central_read", "seller_cli", "seller_ads_locked", "seller_central_result",
                               "seller_onboarding_status", "seller_onboarding_guidance",
-                              "seller_weekly_ads", "seller_weekly_report", "seller_inquiry_list",
+                              "seller_weekly_ads", "seller_weekly_report", "seller_campaigns", "seller_inquiry_list",
                               "seller_inquiry_messages", "seller_inquiry_draft"])
             first = _inner(_ask(proc, CALL(3, "seller_central_read", command="ads report", account="thedozers")))
             self.assertEqual(first["state"], "running")
