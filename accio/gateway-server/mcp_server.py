@@ -75,12 +75,8 @@ def _auth_reason_next():
 
 AUTH_REASON_NEXT = _auth_reason_next()
 JOB_ID = re.compile(r"^[0-9a-f]{12}$")
-<<<<<<< HEAD
-RUNS = os.environ.get("SELLER_GW_RUNS", os.path.join(HERE, "runs"))
-=======
 AUTH_REASON = re.compile(r"^[a-z][a-z0-9_]{2,40}$")
-RUNS = os.path.join(HERE, "runs")
->>>>>>> origin/main
+RUNS = os.environ.get("SELLER_GW_RUNS", os.path.join(HERE, "runs"))
 SKILLS_EXTENSION = "io.modelcontextprotocol/skills"
 SKILL_URIS = {
     f"skill://{name}/SKILL.md": name
