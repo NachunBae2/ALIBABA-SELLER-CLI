@@ -20,6 +20,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlencode
+from urllib.error import URLError
 from urllib.request import Request, urlopen
 from xml.etree import ElementTree as ET
 
@@ -54,8 +55,8 @@ class HTTP:
         try:
             with urlopen(request, timeout=timeout) as response:
                 return response.status, response.read()
-        except TimeoutError as error:
-            raise ListingError("ambiguous", "OpenAPI response unknown; verify with product get/list", True, True) from error
+        except (TimeoutError, URLError, ConnectionError, OSError) as error:
+            raise ListingError("timeout_unverified", "OpenAPI response unknown; verify with product get/list", True, True) from error
 
 
 class Listing:
@@ -205,24 +206,38 @@ class Listing:
     def _product_folder(self, key, area="inbox", create=False):
         key = self._safe_key(key); folder = self.root / area / key
         if create: folder.mkdir(parents=True, exist_ok=True)
+        listing_root = self.root.resolve()
+        area_root = (self.root / area).resolve()
+        resolved = folder.resolve()
+        if not area_root.is_relative_to(listing_root) or (self.root/area).is_symlink() or not resolved.is_relative_to(area_root) or (folder.exists() and folder.is_symlink()):
+            raise ListingError("invalid_product_key", "product folder must remain below the company directory")
         return folder
 
-    def connect(self, app_key, app_secret, redirect_uri, code=None):
+    def connect(self, app_key, app_secret, redirect_uri, code=None, state=None):
         if str(app_key).startswith("pending:") or str(app_secret).startswith("pending:"):
             raise ListingError("pending_credentials", "pending credentials are placeholders")
         if not app_key or not app_secret or not redirect_uri:
             raise ListingError("credentials_required", "app_key, app_secret and redirect_uri are required")
         old = self._read(self.secret_file)
         credential = {**old, "app_key": str(app_key), "app_secret": str(app_secret), "redirect_uri": str(redirect_uri)}
-        state = secrets.token_urlsafe(24)
-        credential["oauth_state"] = state
-        self._write(self.secret_file, credential, secret=True)
-        result = {"app_key_suffix": str(app_key)[-4:], "authorization_url": AUTH + "?" + urlencode({"response_type":"code", "client_id":app_key, "redirect_uri":redirect_uri, "state":state}), "connected": False}
         if code:
+            expected = credential.get("oauth_state")
+            expires = int(credential.get("oauth_state_expires_at") or 0)
+            if not state or not expected or expires < int(time.time()) or not secrets.compare_digest(str(state), str(expected)):
+                raise ListingError("oauth_state_invalid", "OAuth state is missing, expired, already used, or does not match")
+            # Consume before the network call: a failed exchange must not make a
+            # CSRF nonce reusable.
+            credential.pop("oauth_state", None)
+            credential.pop("oauth_state_expires_at", None)
+            self._write(self.secret_file, credential, secret=True)
             token = self._token("/auth/token/create", {"code": code, "redirect_uri": redirect_uri}, credential)
             credential.update(self._normalize_token(token)); self._write(self.secret_file, credential, secret=True)
-            result["connected"] = True
-        return result
+            return {"app_key_suffix": str(app_key)[-4:], "connected": True}
+        oauth_state = secrets.token_urlsafe(24)
+        credential["oauth_state"] = oauth_state
+        credential["oauth_state_expires_at"] = int(time.time()) + 600
+        self._write(self.secret_file, credential, secret=True)
+        return {"app_key_suffix": str(app_key)[-4:], "authorization_url": AUTH + "?" + urlencode({"response_type":"code", "client_id":app_key, "redirect_uri":redirect_uri, "state":oauth_state}), "state":oauth_state, "connected": False}
 
     def _normalize_token(self, value):
         access = value.get("access_token") or value.get("accessToken")
@@ -269,12 +284,21 @@ class Listing:
         try:
             status, raw = self.http.request("POST", BASE + path + "?" + urlencode(common), body, headers, timeout=90)
             self._audit(path, status, started, safe_hash)
-            data=json.loads(raw.decode()) if isinstance(raw, bytes) else raw
+            try:
+                data=json.loads(raw.decode()) if isinstance(raw, bytes) else raw
+            except (UnicodeError, json.JSONDecodeError, TypeError) as error:
+                raise ListingError("timeout_unverified", "OpenAPI response was incomplete or malformed", True, True) from error
             if status >= 400 or (isinstance(data, dict) and (data.get("error") or data.get("error_code"))):
                 raise ListingError("api_error", "OpenAPI rejected the request")
             return data.get("result", data) if isinstance(data, dict) else data
-        except ListingError:
-            self._audit(path, "ambiguous", started, safe_hash); raise
+        except ListingError as error:
+            self._audit(path, "ambiguous" if error.ambiguous else "failed", started, safe_hash); raise
+        except Exception as error:
+            # Once the transport boundary is entered, absence of a complete,
+            # parseable response can never prove that a write did not happen.
+            wrapped=ListingError("timeout_unverified", "OpenAPI response unknown; verify before retry", True, True)
+            self._audit(path, "ambiguous", started, safe_hash)
+            raise wrapped from error
 
     def status(self):
         try: credential=self._credentials()
@@ -287,10 +311,19 @@ class Listing:
     def shipping(self, shipping_template_id=None):
         templates=self._call("/alibaba/icbu/product/list/shipping/templates", {})
         if isinstance(templates, dict): templates=templates.get("templates") or templates.get("list") or []
-        def has_ems(item): return "EMS" in json.dumps(item, ensure_ascii=False).upper()
+        def has_ems(item):
+            values=[]
+            for key in ("carrier", "carrier_code", "carrierCode", "service", "service_code", "serviceCode", "carriers", "services"):
+                value=item.get(key) if isinstance(item,dict) else None
+                values.extend(value if isinstance(value,list) else [value])
+            return any(str(value).upper()=="EMS" or (isinstance(value,dict) and str(value.get("code") or value.get("name")).upper()=="EMS") for value in values if value is not None)
         eligible=[x for x in templates if has_ems(x)]
         if not templates or not eligible: raise ListingError("shipping_not_ready", "셀러센터에서 물류 템플릿(EMS 포함)을 먼저 만드세요")
-        chosen=next((x for x in eligible if str(x.get("id") or x.get("template_id")) == str(shipping_template_id)), eligible[0])
+        if shipping_template_id is not None:
+            matches=[x for x in eligible if str(x.get("id") or x.get("template_id") or x.get("shippingTemplateId")) == str(shipping_template_id)]
+            if len(matches)!=1: raise ListingError("shipping_template_not_found", "requested EMS shipping template was not found uniquely")
+            chosen=matches[0]
+        else: chosen=eligible[0]
         identifier=chosen.get("id") or chosen.get("template_id") or chosen.get("shippingTemplateId")
         config=self._read(self.config_file); config["shipping_template_id"]=str(identifier); self._write(self.config_file, config)
         return {"shipping_template_id": str(identifier), "ems": True}
@@ -307,15 +340,32 @@ class Listing:
         if missing: raise ListingError("validation_failed", "missing required customer values: " + ", ".join(missing))
         if any(x.get("unit_price") in (None, "") or x.get("min_quantity") in (None, "") for x in product["price_tiers"]):
             raise ListingError("validation_failed", "price tiers require customer supplied price and quantity")
-        cache=self.root/"schema-cache"/(str(product["category_id"])+"-"+str(product["language"])+".json")
+        category=str(product["category_id"]); language=str(product["language"])
+        if not re.fullmatch(r"[A-Za-z0-9_-]+",category) or not re.fullmatch(r"[A-Za-z0-9_-]+",language):
+            raise ListingError("validation_failed", "category_id and language contain unsafe characters")
+        cache_dir=self.root/"schema-cache"; cache_root=cache_dir.resolve()
+        if cache_dir.is_symlink() or not cache_root.is_relative_to(self.root.resolve()):
+            raise ListingError("validation_failed", "schema cache directory escaped the company directory")
+        cache_key=hashlib.sha256((category+"\0"+language).encode()).hexdigest()
+        cache=cache_root/(cache_key+".json")
+        if not cache.resolve().is_relative_to(cache_root): raise ListingError("validation_failed", "schema cache path escaped its root")
         schema=self._call("/alibaba/icbu/product/schema/get", {"cat_id":product["category_id"], "language":product["language"]}) if schema_call else self._read(cache)
+        if schema_call and (not isinstance(schema,dict) or not schema):
+            raise ListingError("schema_not_verified", "a successful online schema/get is required")
         if schema_call: self._write(cache, schema)
         schema_required=schema.get("required", []) if isinstance(schema, dict) else []
         absent=[str(x) for x in schema_required if str(x) not in product["attributes"]]
         if absent: raise ListingError("validation_failed", "missing schema attributes: " + ", ".join(absent))
         rows=[]
         for position, name in enumerate(product["images"]):
-            image=(folder/"images"/name)
+            if not isinstance(name,str) or name in (".","..") or Path(name).name!=name or "/" in name or "\\" in name or Path(name).is_absolute():
+                raise ListingError("invalid_image", "image name must be one safe basename")
+            images_root=(folder/"images").resolve(strict=True); image=folder/"images"/name
+            if image.is_symlink(): raise ListingError("invalid_image", f"{name}: symbolic links are not allowed")
+            try: resolved=image.resolve(strict=True)
+            except (OSError,RuntimeError): raise ListingError("invalid_image", f"{name}: image does not exist") from None
+            if not resolved.is_relative_to(images_root): raise ListingError("invalid_image", f"{name}: image escaped its directory")
+            image=resolved
             if image.suffix.lower() not in (".jpg",".jpeg",".png") or not image.is_file() or image.stat().st_size > MAX_IMAGE:
                 raise ListingError("invalid_image", f"{name}: image must be jpg/png and at most 5MB")
             rows.append({"position":position,"file_name":name,"sha256":hashlib.sha256(image.read_bytes()).hexdigest()})
@@ -347,7 +397,8 @@ class Listing:
         return ET.tostring(root,encoding="unicode")
 
     def upload(self, key, confirm=False, draft=False):
-        product, folder=self._load_product(key); validation=self.validate(key, schema_call=False)
+        product, folder=self._load_product(key)
+        validation=self.validate(key, schema_call=bool(confirm))
         config=self._read(self.config_file); template=config.get("shipping_template_id")
         if not template: raise ListingError("shipping_not_ready", "셀러센터에서 물류 템플릿(EMS 포함)을 먼저 만드세요")
         preview_xml=self._xml(product,["photobank://"+x["sha256"] for x in validation["images"]],template)
@@ -364,7 +415,16 @@ class Listing:
         try:
             urls=[]
             for item in validation["images"]:
-                raw=(folder/"images"/item["file_name"]).read_bytes(); md5=hashlib.md5(raw).hexdigest()
+                image_path=folder/"images"/item["file_name"]
+                flags=os.O_RDONLY | getattr(os,"O_NOFOLLOW",0)
+                try:
+                    descriptor=os.open(image_path,flags)
+                    with os.fdopen(descriptor,"rb") as stream: raw=stream.read(MAX_IMAGE+1)
+                except OSError as error:
+                    raise ListingError("invalid_image", "image changed or became a symbolic link") from error
+                if len(raw)>MAX_IMAGE or hashlib.sha256(raw).hexdigest()!=item["sha256"]:
+                    raise ListingError("invalid_image", "image changed after validation")
+                md5=hashlib.md5(raw).hexdigest()
                 with self._db() as cx: cached=cx.execute("SELECT photobank_url,file_id FROM image_cache WHERE md5=?",(md5,)).fetchone()
                 if cached: urls.append({"url":cached[0],"file_id":cached[1]}); continue
                 result=self._call("/alibaba/icbu/photobank/upload", multipart=[("file_name",item["file_name"],None,"text/plain"),("image_bytes",raw,item["file_name"],mimetypes.guess_type(item["file_name"])[0] or "application/octet-stream"),("extra_context","{}",None,"application/json")])
@@ -375,11 +435,17 @@ class Listing:
             xml=self._xml(product,urls,template); add_path="/icbu/product/schema/add/draft" if draft else "/icbu/product/schema/add"
             request=json.dumps({"cat_id":str(product["category_id"]),"xml":xml,"language":product.get("language","en_US")},separators=(",",":"))
             param="param_product_top_publish_request" if draft else "publish_request"
-            result=self._call(add_path,{param:request}); product_id=str(result.get("data") or result.get("product_id") or result.get("productId") or "")
-            if not product_id or str(result.get("success",True)).lower()!="true": raise ListingError("publish_failed","schema/add did not satisfy all success conditions")
+            result=self._call(add_path,{param:request})
+            data=result.get("data") if isinstance(result,dict) else None
+            raw_id=(data.get("product_id") or data.get("productId")) if isinstance(data,dict) else data
+            raw_id=raw_id or (result.get("product_id") or result.get("productId") if isinstance(result,dict) else None)
+            product_id=str(raw_id or "")
+            if not re.fullmatch(r"[A-Za-z0-9_-]+",product_id) or str(result.get("success",True)).lower()!="true": raise ListingError("publish_failed","schema/add did not satisfy all success conditions")
             check=self._call("/icbu/product/get",{"product_id":product_id})
-            returned_title=check.get("title"); returned_images=check.get("images",[])
-            if returned_title not in (None,product["title"]) or returned_images and len(returned_images)!=len(urls): raise ListingError("readback_mismatch","uploaded product readback mismatch")
+            returned_title=check.get("title") if isinstance(check,dict) else None
+            returned_images=check.get("images") if isinstance(check,dict) else None
+            if returned_title!=product["title"] or not isinstance(returned_images,list) or len(returned_images)!=len(urls):
+                raise ListingError("readback_mismatch","uploaded product readback did not confirm title and every image")
             with self._db() as cx:
                 cx.execute("UPDATE uploads SET status='uploaded',product_id=? WHERE idempotency_key=?",(product_id,idem)); cx.execute("UPDATE products SET status='uploaded',product_id=? WHERE product_key=?",(product_id,key))
             target=self.root/"uploaded"/key; folder.replace(target)
@@ -502,6 +568,8 @@ class Listing:
         for index,row in enumerate(mapped["Products"],2):
             code=str(row.get("product_code","")).strip(); reasons=[]
             if not code: reasons.append("product-code-required")
+            try: self._safe_key(code)
+            except ListingError: reasons.append("invalid-product-code")
             if code in seen: reasons.append("duplicate-product-code")
             seen.add(code); log=logistics.get(code,{})
             try:
@@ -526,9 +594,13 @@ class Listing:
             image_rows=sorted(images.get(code,[]),key=lambda x:int(float(x.get("sequence") or 0)))
             image_names=[]
             for item in image_rows:
-                name=str(item.get("image_url_or_path","")).strip(); image=path.parent/"images"/name
-                if Path(name).suffix.lower() not in IMAGE_EXTENSIONS: reasons.append("image-extension")
+                name=str(item.get("image_url_or_path","")).strip(); images_root=path.parent/"images"; image=images_root/name
+                safe_name=bool(name and Path(name).name==name and "/" not in name and "\\" not in name and not Path(name).is_absolute() and name not in (".",".."))
+                if not safe_name: reasons.append("image-path-unsafe")
+                elif Path(name).suffix.lower() not in IMAGE_EXTENSIONS: reasons.append("image-extension")
+                elif image.is_symlink(): reasons.append("image-symlink")
                 elif not image.is_file(): reasons.append("image-not-found")
+                elif not image.resolve().is_relative_to(images_root.resolve()): reasons.append("image-path-unsafe")
                 elif image.stat().st_size>MAX_IMAGE: reasons.append("image-too-large")
                 image_names.append(name)
             readiness={"category":bool(row.get("category_id")),"attributes":isinstance(attrs,dict) and bool(attrs),"title_material":len(str(row.get("product_name_en") or ""))>=3,"price":bool(tiers),"images":len(image_names)>=6,"detail":bool(row.get("description_html") or image_names),"logistics":bool(weight and config.get("shipping_template_id")),"inventory":inventory is not None and inventory>=0}

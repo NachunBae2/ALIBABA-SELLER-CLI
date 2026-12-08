@@ -67,8 +67,8 @@ class SellerOps:
         from .listing import Listing
         return Listing(self.s.directory)
 
-    def listing_connect(self, app_key, app_secret, redirect_uri, code=None, **a):
-        return self._listing().connect(app_key, app_secret, redirect_uri, code)
+    def listing_connect(self, app_key, app_secret, redirect_uri, code=None, state=None, **a):
+        return self._listing().connect(app_key, app_secret, redirect_uri, code, state)
 
     def listing_status(self, **a):
         return self._listing().status()
