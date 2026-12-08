@@ -64,7 +64,8 @@ Python Launcher를 쓰면 `command: "py"`, `args: ["-3", "C:\\\\path\\\\to\\\\mc
 `SELLER_OPS_HOME/<company>/listing/.credentials.json`(0600)에만 저장한다. `shipping`은 기존
 EMS 포함 물류 템플릿을 선택할 뿐 새 템플릿을 만들지 않는다. `init`은 Products, Logistics,
 Images, SKUs, _meta 시트가 든 `products.xlsx`와 로컬 DB를 만든다. 고객은 엑셀과 `images/`
-폴더를 채우고 `import`로 행별 검증 결과를 먼저 본 뒤 `confirm:true`로 적용한다. 무게, 재고,
+폴더를 채우고 `import`로 행별 검증 결과를 먼저 본 뒤 `confirm:true`로 적용한다. `confirm`을
+생략하거나 `false`로 지정하면 검증만 수행하고 로컬 상품 데이터도 변경하지 않는다. 무게, 재고,
 가격 구간, MOQ, 카테고리 속성, 이미지 확장자/크기/존재 여부를 검사하며 준비 게이트를 통과한
 상품만 다음 단계에 들어간다. Products 시트의 `language*`는 고객이 반드시 입력해야 하며 시스템은
 언어를 추정하거나 자동으로 채우지 않는다. 워크북 계약 v2에서 이 열이 필수가 되었으므로 v1
@@ -76,7 +77,8 @@ Images, SKUs, _meta 시트가 든 `products.xlsx`와 로컬 DB를 만든다. 고
 사용해 draft 조합과 JSON/CSV 검토 파일을 만들고, `approve`가 승인한 조합만 pending이 된다.
 `run`은 미등록 상품 우선 라운드로빈 큐, 상품별 직렬화, 기본 3 작업자, 일일 상한과 오류/인프라
 중지 규칙을 적용한다. 기본 실행은 네트워크 0인 dry-run이다. 불명확한 발행 결과는 재전송하지
-않고 `reconcile`에서 60분 뒤 release/adopt/ambiguous로 판정한다. 일일 상한 예약에는 예약 당시의
+않고 `reconcile`에서 60분 뒤 release/adopt/ambiguous로 판정한다. `reconcile`도 `confirm` 생략 또는
+`false`에서는 판정만 하며 상태를 적용하지 않는다. 일일 상한 예약에는 예약 당시의
 UTC 날짜가 함께 저장되며 성공/adopt는 그 날짜의 성공 수로 전환하고 확정 실패/release는 그 날짜에
 반환한다. 마이그레이션 전 예약처럼 날짜가 NULL인 행은 어느 날짜의 상한도 변경하지 않는다.
 

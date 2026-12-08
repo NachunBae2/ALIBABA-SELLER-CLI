@@ -76,6 +76,7 @@ class Seller55Review3Stdio(unittest.TestCase):
 
     def test_all_seller_ops_schemas_match_confirmation_runtime_gate(self):
         seller_tools = [tool for tool in self.tools if tool["name"].startswith(SELLER_PREFIXES)]
+        preview_tools = {"listing_upload", "listing_import", "listing_run", "listing_reconcile"}
         self.assertTrue(seller_tools)
         for tool in seller_tools:
             with self.subTest(tool=tool["name"]):
@@ -85,6 +86,12 @@ class Seller55Review3Stdio(unittest.TestCase):
                 if tool.get("annotations", {}).get("readOnlyHint"):
                     self.assertNotIn("confirm", props)
                     self.assertTrue(minimally_validate(schema, sample))
+                elif tool["name"] in preview_tools:
+                    self.assertEqual(props.get("confirm"), {"type": "boolean"})
+                    self.assertNotIn("confirm", schema["required"])
+                    self.assertTrue(minimally_validate(schema, sample))
+                    self.assertTrue(minimally_validate(schema, {**sample, "confirm": False}))
+                    self.assertTrue(minimally_validate(schema, {**sample, "confirm": True}))
                 else:
                     self.assertEqual(props.get("confirm"), {"type": "boolean", "const": True})
                     self.assertIn("confirm", schema["required"])

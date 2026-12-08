@@ -95,9 +95,9 @@ class SellerOps:
         return self._listing().validate(product_key)
 
     def listing_upload(self, product_key, confirm=False, draft=False, **a):
-        self._require_confirm(confirm)
+        self._require_boolean(confirm, "confirm")
         self._require_boolean(draft, "draft")
-        return self._listing().upload(product_key, confirm=True, draft=draft)
+        return self._listing().upload(product_key, confirm=confirm, draft=draft)
 
     def listing_list(self, **a):
         return self._listing().list()
@@ -112,8 +112,8 @@ class SellerOps:
         return self._listing().keywords_list(limit, topic)
 
     def listing_import(self, file, confirm=False, **a):
-        self._require_confirm(confirm)
-        return self._listing().import_workbook(self._input_file(file, ("imports", "listing")), True)
+        self._require_boolean(confirm, "confirm")
+        return self._listing().import_workbook(self._input_file(file, ("imports", "listing")), confirm)
 
     def listing_plan(self, per_product=3, output=None, **a):
         return self._listing().plan(per_product, output)
@@ -123,12 +123,12 @@ class SellerOps:
         return self._listing().approve(combo, True)
 
     def listing_run(self, confirm=False, workers=3, posts_per_day=20, product_cap=3, call_interval=1.5, **a):
-        self._require_confirm(confirm)
-        return self._listing().run(True, workers, posts_per_day, product_cap, call_interval)
+        self._require_boolean(confirm, "confirm")
+        return self._listing().run(confirm, workers, posts_per_day, product_cap, call_interval)
 
     def listing_reconcile(self, combo, confirm=False, **a):
-        self._require_confirm(confirm)
-        return self._listing().reconcile(combo, True)
+        self._require_boolean(confirm, "confirm")
+        return self._listing().reconcile(combo, confirm)
 
     def _input_file(self, value, roots):
         """Resolve an existing regular file below one of this company's roots."""

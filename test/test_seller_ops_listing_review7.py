@@ -26,23 +26,56 @@ class ListingServiceBooleanTests(unittest.TestCase):
         self.service = SellerOps("synthetic")
         self.addCleanup(self.service.close)
 
-    def test_truthy_confirm_values_are_rejected_before_listing_boundary(self):
+    def test_non_boolean_confirm_values_are_rejected_before_listing_boundary(self):
         calls = (
             ("listing_upload", ("item",)),
             ("listing_import", ("unused.xlsx",)),
-            ("listing_approve", (1,)),
             ("listing_run", ()),
             ("listing_reconcile", (1,)),
         )
-        for value in ("false", "0", "yes", "true", 1):
+        for value in ("false", "0", "yes", "true", 1, None):
             for method, arguments in calls:
                 with self.subTest(value=value, method=method), mock.patch.object(
                     self.service, "_listing"
                 ) as listing_boundary:
                     with self.assertRaises(OpsError) as caught:
                         getattr(self.service, method)(*arguments, confirm=value)
-                    self.assertEqual(caught.exception.error["code"], "confirm_true_required")
+                    self.assertEqual(caught.exception.error["code"], "confirm_boolean_required")
                     listing_boundary.assert_not_called()
+
+    def test_approve_still_requires_literal_true(self):
+        for value in (False, "false", "0", "yes", "true", 1, None):
+            with self.subTest(value=value), mock.patch.object(
+                self.service, "_listing"
+            ) as listing_boundary:
+                with self.assertRaises(OpsError) as caught:
+                    self.service.listing_approve(1, confirm=value)
+                self.assertEqual(caught.exception.error["code"], "confirm_true_required")
+                listing_boundary.assert_not_called()
+
+    def test_omitted_and_false_confirm_reach_safe_listing_paths(self):
+        imported = self.service.s.directory / "listing" / "input.xlsx"
+        imported.parent.mkdir(parents=True)
+        imported.write_bytes(b"fixture")
+        for confirm in (False,):
+            for omitted in (True, False):
+                listing = mock.Mock()
+                listing.upload.return_value = "upload"
+                listing.import_workbook.return_value = "import"
+                listing.run.return_value = "run"
+                listing.reconcile.return_value = "reconcile"
+                keyword = {} if omitted else {"confirm": confirm}
+                with self.subTest(omitted=omitted), mock.patch.object(
+                    self.service, "_listing", return_value=listing
+                ):
+                    self.assertEqual(self.service.listing_upload("item", **keyword), "upload")
+                    self.assertEqual(self.service.listing_import(imported, **keyword), "import")
+                    self.assertEqual(self.service.listing_run(**keyword), "run")
+                    self.assertEqual(self.service.listing_reconcile(1, **keyword), "reconcile")
+                listing.upload.assert_called_once_with("item", confirm=False, draft=False)
+                listing.import_workbook.assert_called_once_with(imported.resolve(), False)
+                listing.run.assert_called_once_with(False, 3, 20, 3, 1.5)
+                listing.reconcile.assert_called_once_with(1, False)
 
     def test_boolean_true_reaches_each_listing_operation_unchanged(self):
         listing = mock.Mock()
@@ -73,8 +106,8 @@ class ListingServiceBooleanTests(unittest.TestCase):
         self.assertEqual(caught.exception.error["code"], "draft_boolean_required")
         listing_boundary.assert_not_called()
 
-    def test_cli_rejects_truthy_confirm_strings_and_number(self):
-        for value in ("false", "0", "yes", "true", 1):
+    def test_cli_rejects_non_boolean_confirm_values(self):
+        for value in ("false", "0", "yes", "true", 1, None):
             with self.subTest(value=value):
                 process = subprocess.run(
                     [
@@ -93,7 +126,7 @@ class ListingServiceBooleanTests(unittest.TestCase):
                     check=False,
                 )
                 self.assertEqual(process.returncode, 1)
-                self.assertEqual(json.loads(process.stdout)["error"]["code"], "confirm_true_required")
+                self.assertEqual(json.loads(process.stdout)["error"]["code"], "confirm_boolean_required")
 
 
 class WorkbookImageSequenceTests(unittest.TestCase):
