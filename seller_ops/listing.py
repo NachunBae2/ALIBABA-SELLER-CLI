@@ -32,7 +32,13 @@ MAX_IMAGE = 5 * 1024 * 1024
 MAX_WORKBOOK = 20 * 1024 * 1024
 MAX_ZIP_ENTRIES = 200
 MAX_ZIP_EXPANDED = 50 * 1024 * 1024
-WORKBOOK_VERSION = "1"
+WORKBOOK_VERSION = "2"
+WORKBOOK_REQUIRED_HEADERS = {
+    "Products": {"product_code", "product_name_ko", "language", "price", "currency", "moq", "inventory", "category_id"},
+    "Logistics": {"product_code", "weight_kg"},
+    "Images": {"product_code", "image_url_or_path"},
+    "_meta": {"schema_version"},
+}
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png"}
 BLOCKED = (" oem ", " odm ", " private label ", " white label ", " custom logo ",
            " custom brand ", " custom label ", " custom packaging ", " adult ")
@@ -130,11 +136,13 @@ class Listing:
         CREATE TABLE IF NOT EXISTS combos(id INTEGER PRIMARY KEY AUTOINCREMENT,product_key TEXT NOT NULL,front_keyword TEXT NOT NULL,back_keyword TEXT NOT NULL,title TEXT NOT NULL,keywords_field TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'draft',reservation_token TEXT,title_key TEXT,compact_title TEXT,alibaba_product_id TEXT,error TEXT,reserved_at TEXT,created_at TEXT NOT NULL,UNIQUE(product_key,front_keyword),UNIQUE(product_key,title));
         CREATE TABLE IF NOT EXISTS attempts(id INTEGER PRIMARY KEY AUTOINCREMENT,run_id TEXT,product_key TEXT,combo_id INTEGER,step TEXT,ok INTEGER,infra INTEGER,reason TEXT,alibaba_product_id TEXT,detail TEXT,created_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS image_cache(md5 TEXT PRIMARY KEY,photobank_url TEXT NOT NULL,file_id TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS product_reservations(product_key TEXT PRIMARY KEY,combo_id INTEGER UNIQUE NOT NULL,token TEXT UNIQUE NOT NULL,reserved_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS product_reservations(product_key TEXT PRIMARY KEY,combo_id INTEGER UNIQUE NOT NULL,token TEXT UNIQUE NOT NULL,reserved_at TEXT NOT NULL,quota_day TEXT);
         CREATE TABLE IF NOT EXISTS daily_quotas(day TEXT PRIMARY KEY,reserved INTEGER NOT NULL DEFAULT 0,succeeded INTEGER NOT NULL DEFAULT 0);
         """)
         columns={x[1] for x in cx.execute("PRAGMA table_info(combos)")}
         if "provenance_json" not in columns: cx.execute("ALTER TABLE combos ADD COLUMN provenance_json TEXT")
+        reservation_columns={x[1] for x in cx.execute("PRAGMA table_info(product_reservations)")}
+        if "quota_day" not in reservation_columns: cx.execute("ALTER TABLE product_reservations ADD COLUMN quota_day TEXT")
         try:
             with cx:
                 yield cx
@@ -171,7 +179,7 @@ class Listing:
             "Logistics": ["product_code*", "weight_kg*", "package_w_cm", "package_l_cm", "package_h_cm", "weight_basis"],
             "Images": ["product_code*", "image_url_or_path*", "role_hint", "sequence"],
             "SKUs": ["product_code", "variant_name", "option", "sku_price", "sku_inventory", "sku_image_url"],
-            "_meta": ["schema_version", "generated_at"],
+            "_meta": ["schema_version*", "generated_at"],
         }
         sheets["_meta_values"] = []
         def esc(value):
@@ -522,7 +530,14 @@ class Listing:
             if not ambiguous and folder.exists():
                 target=self.root/"failed"/key
                 if target.exists(): import shutil; shutil.rmtree(target)
-                folder.replace(target); (target/"error.txt").write_text(str(error),encoding="utf-8")
+                folder.replace(target)
+                if isinstance(error, ListingError):
+                    code=error.code
+                    message=" ".join(str(error).split())[:500]
+                else:
+                    code="internal_error"
+                    message="upload failed before a remote result was accepted"
+                self._safe_export(target/"error.txt", f"{code}: {message}\n")
             raise
 
     @staticmethod
@@ -617,14 +632,15 @@ class Listing:
         if path.stat().st_size>MAX_WORKBOOK: raise ListingError("workbook_too_large","workbook exceeds safety limit")
         try: sheets=self._xlsx_rows(path)
         except (zipfile.BadZipFile,KeyError,ET.ParseError) as error: raise ListingError("invalid_workbook", "file is not a valid xlsx workbook") from error
-        required={"Products":{"product_code","product_name_ko","language","price","currency","moq","inventory","category_id"},"Logistics":{"product_code","weight_kg"},"Images":{"product_code","image_url_or_path"},"_meta":{"schema_version"}}
+        required=WORKBOOK_REQUIRED_HEADERS
         mapped={}
         for name,needed in required.items():
             if name not in sheets or not sheets[name]: raise ListingError("missing_sheet", f"required sheet missing: {name}")
             headers=[self._header(x) for x in sheets[name][0]]
             if not needed.issubset(headers): raise ListingError("missing_header", f"{name}: missing {', '.join(sorted(needed-set(headers)))}")
             mapped[name]=[dict(zip(headers,row+[""]*(len(headers)-len(row)))) for row in sheets[name][1:] if any(str(x).strip() for x in row)]
-        if not mapped["_meta"] or str(mapped["_meta"][0].get("schema_version"))!=WORKBOOK_VERSION: raise ListingError("unknown_schema_version", "unsupported workbook schema_version")
+        if not mapped["_meta"] or str(mapped["_meta"][0].get("schema_version"))!=WORKBOOK_VERSION:
+            raise ListingError("workbook_upgrade_required", "workbook schema_version 2 is required; run listing init in a new directory to regenerate the template")
         logistics={str(x["product_code"]):x for x in mapped["Logistics"]}; images={}; skus={}
         for x in mapped["Images"]: images.setdefault(str(x["product_code"]),[]).append(x)
         if sheets.get("SKUs"):
@@ -813,6 +829,7 @@ class Listing:
             if product_cap is not None:
                 live=cx.execute("SELECT count(*) FROM combos WHERE product_key=? AND status IN ('published','publishing','timeout_unverified')",(row[0],)).fetchone()[0]
                 if live>=int(product_cap): return None
+            quota_day=None
             if quota_limit is not None:
                 quota_day=day or datetime.now(timezone.utc).date().isoformat()
                 cx.execute("INSERT OR IGNORE INTO daily_quotas(day) VALUES(?)",(quota_day,))
@@ -820,8 +837,18 @@ class Listing:
                 if quota[0]+quota[1]>=int(quota_limit): return None
                 cx.execute("UPDATE daily_quotas SET reserved=reserved+1 WHERE day=?",(quota_day,))
             changed=cx.execute("UPDATE combos SET status='publishing',reservation_token=?,reserved_at=? WHERE id=? AND status='pending' AND alibaba_product_id IS NULL",(token,now,int(combo))).rowcount
-            if changed: cx.execute("INSERT INTO product_reservations(product_key,combo_id,token,reserved_at) VALUES(?,?,?,?)",(row[0],int(combo),token,now))
+            if changed: cx.execute("INSERT INTO product_reservations(product_key,combo_id,token,reserved_at,quota_day) VALUES(?,?,?,?,?)",(row[0],int(combo),token,now,quota_day))
         return token if changed else None
+
+    @staticmethod
+    def _settle_quota(cx, combo, succeeded=False):
+        """Settle the exact quota row claimed; legacy NULL reservations own no row."""
+        reservation=cx.execute("SELECT quota_day FROM product_reservations WHERE combo_id=?",(int(combo),)).fetchone()
+        if reservation and reservation[0] is not None:
+            if succeeded:
+                cx.execute("UPDATE daily_quotas SET reserved=max(0,reserved-1),succeeded=succeeded+1 WHERE day=?",(reservation[0],))
+            else:
+                cx.execute("UPDATE daily_quotas SET reserved=max(0,reserved-1) WHERE day=?",(reservation[0],))
 
     def reconcile(self, combo, confirm=False, now=None):
         with self._db() as cx: row=cx.execute("SELECT * FROM combos WHERE id=?",(int(combo),)).fetchone()
@@ -843,6 +870,7 @@ class Listing:
             with self._db() as cx:
                 if decision=="adopt": cx.execute("UPDATE combos SET status='published',alibaba_product_id=? WHERE id=? AND status IN ('publishing','timeout_unverified')",(str(available[0]["id"]),int(combo)))
                 else: cx.execute("UPDATE combos SET status='pending',reservation_token=NULL WHERE id=? AND status IN ('publishing','timeout_unverified') AND alibaba_product_id IS NULL",(int(combo),))
+                self._settle_quota(cx,int(combo),succeeded=decision=="adopt")
                 cx.execute("DELETE FROM product_reservations WHERE combo_id=?",(int(combo),))
         return {"combo":int(combo),"decision":decision,"applied":bool(confirm and decision!="ambiguous")}
 
@@ -891,9 +919,8 @@ class Listing:
                     with self._db() as cx:
                         cx.execute("UPDATE combos SET status=?,alibaba_product_id=?,error=? WHERE id=? AND status='publishing'",(status,result.get("product_id"),result.get("reason"),row["id"]))
                         cx.execute("INSERT INTO attempts(run_id,product_key,combo_id,step,ok,infra,reason,alibaba_product_id,detail,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",(run_id,row["product_key"],row["id"],"live",int(result["ok"]),int(result["infra"]),result.get("reason"),result.get("product_id"),result.get("detail"),datetime.now(timezone.utc).isoformat()))
-                        day=datetime.now(timezone.utc).date().isoformat()
-                        if result["ok"]: cx.execute("UPDATE daily_quotas SET reserved=max(0,reserved-1),succeeded=succeeded+1 WHERE day=?",(day,))
-                        elif not result["infra"]: cx.execute("UPDATE daily_quotas SET reserved=max(0,reserved-1) WHERE day=?",(day,))
+                        if result["ok"]: self._settle_quota(cx,row["id"],succeeded=True)
+                        elif not result["infra"]: self._settle_quota(cx,row["id"])
                         if result["ok"] or not result["infra"]: cx.execute("DELETE FROM product_reservations WHERE combo_id=? AND token IS NOT NULL",(row["id"],))
                     real=len(results); failures=sum(not x["ok"] and not x["infra"] for x in results)
                     if infra_streak>=3: stopped="infra-x3"
