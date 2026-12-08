@@ -478,12 +478,14 @@ def weekly_report(node, cli, account, start, end):
         data = output["data"]
         rows = data.get(table) if isinstance(data, dict) else None
         reason = None
+        auth_reason = output.get("auth_reason")
+        trusted_auth = isinstance(auth_reason, str) and auth_reason in AUTH_REASON_NEXT
         if output["rc"] == 3:
             stderr = output.get("stderr", "")
             range_incomplete = ("range tables short of totalRows" in stderr or
                                 bool(re.search(r'"rangeIncomplete"\s*:\s*true|rangeIncomplete\s*=\s*true',
                                                stderr)))
-            reason = ("auth_failed" if output.get("auth_reason") else
+            reason = ("auth_failed" if trusted_auth else
                       "incomplete" if range_incomplete else "incomplete_or_auth")
         elif not output["success"]:
             reason = output.get("reason", "read_failed")
@@ -509,7 +511,8 @@ def weekly_report(node, cli, account, start, end):
                 sections[table].update(success=False, reason="partial_period", incomplete=True)
         if reason:
             sections[table]["reason"] = reason
-            sections[table].update({key: output[key] for key in ("auth_reason", "next") if key in output})
+            if trusted_auth:
+                sections[table].update(auth_reason=auth_reason, next=AUTH_REASON_NEXT[auth_reason])
     success = all(section["success"] for section in sections.values())
     answer = {"success": success, "rc": 0 if success else 1,
               "data": {"requested_period": {"start": start, "end": end}, "sections": sections}}

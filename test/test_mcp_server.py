@@ -98,7 +98,7 @@ class McpCoverage(unittest.TestCase):
         with patch.object(MCP, 'AUTH_REASON_NEXT', {}):
             self.assertEqual(MCP.auth_failure(line, 3), {'auth_reason': 'no_browser_session'})
 
-    def test_weekly_report_missing_registry_forwards_string_reason_without_next(self):
+    def test_weekly_report_missing_registry_rejects_string_reason(self):
         stderr = json.dumps({'auth_reason': 'standalone_reason', 'next': 'untrusted'})
         with patch.object(MCP, 'AUTH_REASON_NEXT', {}):
             auth = MCP.auth_failure(stderr, 3)
@@ -106,11 +106,45 @@ class McpCoverage(unittest.TestCase):
                   'stderr': stderr, **auth}
         ok = {'success': True, 'rc': 0, 'data': {}, 'stderr': ''}
         with patch.object(MCP, 'execute_cli', side_effect=[failed, ok, ok]):
-            section = MCP.weekly_report('node', 'fixture', account='fixture',
-                                        start='2026-01-04', end='2026-01-10')['data']['sections']['account_day']
-        self.assertEqual(section['reason'], 'auth_failed')
-        self.assertEqual(section['auth_reason'], 'standalone_reason')
-        self.assertNotIn('next', section)
+            report = MCP.weekly_report('node', 'fixture', account='fixture',
+                                       start='2026-01-04', end='2026-01-10')
+        section = report['data']['sections']['account_day']
+        self.assertEqual(section['reason'], 'incomplete_or_auth')
+        for value in (section, report):
+            self.assertNotIn('auth_reason', value)
+            self.assertNotIn('next', value)
+
+    def test_stdio_weekly_report_missing_registry_rejects_string_reason(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            server = root / 'gateway' / 'mcp_server.py'
+            server.parent.mkdir()
+            shutil.copy2(PATH, server)
+            (server.parent / 'commands.json').write_text(json.dumps([
+                'ads report', 'store summary', 'inquiries stats']), encoding='utf-8')
+            cli = root / 'bin' / 'alibaba-data.py'
+            cli.parent.mkdir()
+            cli.write_text(
+                "import json, sys\n"
+                "print(json.dumps({'auth_reason': 'anything_unregistered'}), file=sys.stderr)\n"
+                "print('{}')\n"
+                "raise SystemExit(3)\n", encoding='utf-8')
+            config = root / 'gateway-config.json'
+            config.write_text(json.dumps({'SELLER_CLI': str(cli), 'NODE': sys.executable}),
+                              encoding='utf-8')
+            request = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {
+                'name': 'seller_weekly_report', 'arguments': {
+                    'account': 'fixture', 'start': '2026-01-04', 'end': '2026-01-10'}}}) + '\n'
+            proc = subprocess.run(
+                [sys.executable, str(server)], input=request, text=True, capture_output=True,
+                cwd=root, env={'SELLER_GW_CONFIG': str(config)}, check=False, timeout=10)
+        self.assertEqual(proc.returncode, 0)
+        report = json.loads(json.loads(proc.stdout)['result']['content'][0]['text'])
+        section = report['data']['sections']['account_day']
+        self.assertEqual(section['reason'], 'incomplete_or_auth')
+        for value in (section, report):
+            self.assertNotIn('auth_reason', value)
+            self.assertNotIn('next', value)
 
     def test_read_tools_preserve_auth_contract_and_redact_secrets(self):
         failure = {"success": False, "rc": 3, "auth_reason": "no_browser_session",
