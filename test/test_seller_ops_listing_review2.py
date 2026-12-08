@@ -1,4 +1,5 @@
 """Network-free regressions for the nine SELLER listing review findings."""
+import hashlib
 import json
 import os
 import stat
@@ -6,6 +7,7 @@ import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 from seller_ops.listing import Listing, ListingError
 
@@ -66,6 +68,33 @@ class SellerListingReview2(unittest.TestCase):
                 db.execute("INSERT INTO keywords(keyword,keyword_norm,topic,source,source_date,search_index,seller_scale_index,synthetic,collected_at) VALUES(?,?,?,?,?,10,2,0,?)",(keyword,self.listing._norm(keyword),"phrase","fixture","2026-01-01",now))
         result=self.listing.plan()
         self.assertEqual(result["created"],0)
+
+    def test_windows_atomic_write_does_not_open_directory(self):
+        with mock.patch("seller_ops.listing.os.name","nt"), mock.patch("seller_ops.listing.os.open") as opened:
+            self.listing._sync_directory(self.listing.root)
+            self.assertFalse(self.listing._secure_dir_fd_available())
+        opened.assert_not_called()
+
+    def test_windows_image_fallback_rechecks_approved_hash(self):
+        images=self.listing.root/"inbox"/"windows-images"
+        images.mkdir(); image=images/"01.jpg"; image.write_bytes(b"approved")
+        digest=hashlib.sha256(b"approved").hexdigest()
+        with mock.patch("seller_ops.listing.Listing._secure_dir_fd_available",return_value=False):
+            self.assertEqual(self.listing._read_approved_image(images,"01.jpg",digest),b"approved")
+            image.write_bytes(b"changed")
+            with self.assertRaises(ListingError) as caught:
+                self.listing._read_approved_image(images,"01.jpg",digest)
+        self.assertEqual(caught.exception.code,"invalid_image")
+
+    def test_windows_image_fallback_rejects_symbolic_link(self):
+        images=self.listing.root/"inbox"/"windows-links"; images.mkdir()
+        outside=Path(self.tmp.name)/"outside.jpg"; outside.write_bytes(b"approved")
+        (images/"01.jpg").symlink_to(outside)
+        digest=hashlib.sha256(b"approved").hexdigest()
+        with mock.patch("seller_ops.listing.Listing._secure_dir_fd_available",return_value=False):
+            with self.assertRaises(ListingError) as caught:
+                self.listing._read_approved_image(images,"01.jpg",digest)
+        self.assertEqual(caught.exception.code,"invalid_image")
 
 
 if __name__ == "__main__": unittest.main()

@@ -89,6 +89,19 @@ class Listing:
         try: return json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError: return {} if default is None else default
 
+    @staticmethod
+    def _sync_directory(path):
+        """Persist a rename where directory file descriptors are supported."""
+        if os.name == "nt":
+            return
+        directory=os.open(path,os.O_RDONLY|getattr(os,"O_DIRECTORY",0))
+        try: os.fsync(directory)
+        finally: os.close(directory)
+
+    @staticmethod
+    def _secure_dir_fd_available():
+        return os.name != "nt" and os.open in os.supports_dir_fd
+
     def _write(self, path, value, secret=False):
         self._mkdir()
         descriptor, name=tempfile.mkstemp(prefix="."+path.name+".",dir=path.parent)
@@ -97,9 +110,7 @@ class Listing:
             with os.fdopen(descriptor,"w",encoding="utf-8") as stream:
                 json.dump(value,stream,ensure_ascii=False,indent=2); stream.flush(); os.fsync(stream.fileno())
             os.chmod(temporary,0o600); os.replace(temporary,path); os.chmod(path,0o600)
-            directory=os.open(path.parent,os.O_RDONLY|getattr(os,"O_DIRECTORY",0))
-            try: os.fsync(directory)
-            finally: os.close(directory)
+            self._sync_directory(path.parent)
         finally:
             if temporary.exists(): temporary.unlink()
 
@@ -469,15 +480,7 @@ class Listing:
         try:
             urls=[]
             for item in validation["images"]:
-                image_path=folder/"images"/item["file_name"]
-                flags=os.O_RDONLY | getattr(os,"O_NOFOLLOW",0)
-                try:
-                    descriptor=os.open(image_path,flags)
-                    with os.fdopen(descriptor,"rb") as stream: raw=stream.read(MAX_IMAGE+1)
-                except OSError as error:
-                    raise ListingError("invalid_image", "image changed or became a symbolic link") from error
-                if len(raw)>MAX_IMAGE or hashlib.sha256(raw).hexdigest()!=item["sha256"]:
-                    raise ListingError("invalid_image", "image changed after validation")
+                raw=self._read_approved_image(folder/"images",item["file_name"],item["sha256"])
                 md5=hashlib.md5(raw).hexdigest()
                 with self._db() as cx: cached=cx.execute("SELECT photobank_url,file_id FROM image_cache WHERE md5=?",(md5,)).fetchone()
                 if cached: urls.append({"url":cached[0],"file_id":cached[1]}); continue
@@ -755,6 +758,38 @@ class Listing:
         finally:
             if temporary.exists(): temporary.unlink()
 
+    @staticmethod
+    def _read_approved_image(root, name, expected):
+        """Read an approved image through a secure platform-specific path."""
+        if Path(name).name != name or name in (".", ".."):
+            raise ListingError("invalid_image", "image name is unsafe")
+        root=Path(root)
+        secure_dir_fd=Listing._secure_dir_fd_available()
+        root_fd=None
+        try:
+            if secure_dir_fd:
+                root_fd=os.open(root,os.O_RDONLY|getattr(os,"O_DIRECTORY",0)|getattr(os,"O_NOFOLLOW",0))
+                descriptor=os.open(name,os.O_RDONLY|getattr(os,"O_NOFOLLOW",0),dir_fd=root_fd)
+            else:
+                child=root/name
+                if root.is_symlink() or child.is_symlink():
+                    raise ListingError("invalid_image", "image changed or became a symbolic link")
+                resolved_root=root.resolve(strict=True)
+                resolved_child=child.resolve(strict=True)
+                if not resolved_child.is_relative_to(resolved_root) or resolved_child.parent != resolved_root:
+                    raise ListingError("invalid_image", "image escaped the approved directory")
+                descriptor=os.open(resolved_child,os.O_RDONLY)
+            with os.fdopen(descriptor,"rb") as stream: raw=stream.read(MAX_IMAGE+1)
+        except ListingError:
+            raise
+        except OSError as error:
+            raise ListingError("invalid_image", "image changed or became a symbolic link") from error
+        finally:
+            if root_fd is not None: os.close(root_fd)
+        if not expected or len(raw)>MAX_IMAGE or hashlib.sha256(raw).hexdigest()!=expected:
+            raise ListingError("invalid_image", "image changed after workbook approval")
+        return raw
+
     def approve(self, combo, confirm=False):
         if not confirm: raise ListingError("confirm_true_required","confirm:true is required")
         with self._db() as cx:
@@ -886,24 +921,15 @@ class Listing:
         try: resolved_root=original_root.resolve(strict=True)
         except (OSError,RuntimeError): raise ListingError("invalid_image","approved image root is unavailable") from None
         if not resolved_root.is_dir() or not resolved_root.is_relative_to(company): raise ListingError("invalid_image","approved image root escaped the company directory")
-        try: root_fd=os.open(original_root,os.O_RDONLY|getattr(os,"O_DIRECTORY",0)|getattr(os,"O_NOFOLLOW",0))
-        except OSError as error: raise ListingError("invalid_image","approved image root changed") from error
         urls=[]
-        try:
-          for name in source["images"]:
-            if Path(name).name!=name or name in (".",".."): raise ListingError("invalid_image","image name is unsafe")
-            try:
-                descriptor=os.open(name,os.O_RDONLY|getattr(os,"O_NOFOLLOW",0),dir_fd=root_fd)
-                with os.fdopen(descriptor,"rb") as stream: raw=stream.read(MAX_IMAGE+1)
-            except OSError as error: raise ListingError("invalid_image","image changed or became a symbolic link") from error
+        for name in source["images"]:
             expected=source.get("image_hashes",{}).get(name)
-            if not expected or len(raw)>MAX_IMAGE or hashlib.sha256(raw).hexdigest()!=expected: raise ListingError("invalid_image","image changed after workbook approval")
+            raw=self._read_approved_image(resolved_root,name,expected)
             result=self._call("/alibaba/icbu/photobank/upload",multipart=[("file_name",name,None,"text/plain"),("image_bytes",raw,name,mimetypes.guess_type(name)[0] or "application/octet-stream")])
             result=result.get("response_object") or result.get("data") or result
             url=result.get("photobank_url") or result.get("url"); file_id=result.get("file_id") or result.get("fileId")
             if not url or not file_id: raise ListingError("timeout_unverified","photobank result omitted identity",True,True)
             urls.append({"url":url,"file_id":str(file_id)})
-        finally: os.close(root_fd)
         product={"category_id":source["category_id"],"title":claimed["title"],"keywords":[x.strip() for x in claimed["keywords_field"].split(",")],"attributes":source["attributes"],"price_tiers":[{"min_quantity":x["quantity"],"unit_price":x["price"]} for x in source["price_tiers"]],"moq":source["moq"],"description":source.get("description_html") or "","language":source["language"]}
         xml=self._xml(product,urls,template); request=json.dumps({"cat_id":product["category_id"],"xml":xml,"language":source["language"]},separators=(",",":"))
         result=self._call("/icbu/product/schema/add",{"publish_request":request}); data=result.get("data") if isinstance(result,dict) else None
