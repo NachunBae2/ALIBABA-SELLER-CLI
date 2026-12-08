@@ -168,6 +168,28 @@ test("--weeks N covers the last N complete PST weeks (Sunday..Saturday)", async 
   assert.equal(latestCompleteWeek(sat).end.toISOString().slice(0, 10), "2026-11-07");
 });
 
+test("ads report accepts and preserves a Monday-to-Sunday seven-day range", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "ads-seven-days-"));
+  const cfg = path.join(dir, "accounts.json");
+  writeFileSync(cfg, JSON.stringify({ fixture: { loginId: "fixture-login", outDir: dir } }));
+  const calls = [];
+  const code = main(["ads", "report", "--account", "fixture", "--config", cfg,
+    "--start", "2026-11-30", "--end", "2026-12-06"],
+  { run: (c, a) => { calls.push(a); return 0; }, log() {}, err() {}, gatewayRead() { throw new Error("off"); } });
+  assert.equal(code, 0);
+  assert.ok(calls.length > 0);
+  assert.ok(calls.every(args => args.includes("2026-11-30") && args.includes("2026-12-06")));
+});
+
+test("complete Pacific week honors daylight saving time near UTC midnight", async () => {
+  const { latestCompleteWeek } = await import("../lib/dates.mjs");
+  // 07:30 UTC is Sunday in PDT (UTC-7), but Saturday under a fixed UTC-8 offset.
+  const dstBoundary = new Date("2026-07-12T07:30:00Z");
+  const w = latestCompleteWeek(dstBoundary);
+  assert.deepEqual([w.start.toISOString().slice(0, 10), w.end.toISOString().slice(0, 10)],
+                   ["2026-07-05", "2026-07-11"]);
+});
+
 test("analytics products dumps with week granularity and passes it to the report", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "asc-cfg-"));
   const cfg = path.join(dir, "accounts.json");
@@ -313,6 +335,10 @@ test("--days ends on yesterday in US Pacific time, like the seller center 'Last 
   assert.equal(day.toISOString().slice(0, 10), "2026-11-15");
   assert.deepEqual(resolveRange({ days: "7" }, day), { start: "2026-11-09", end: "2026-11-15", warnings: [] });
   assert.equal(resolveRange({ days: "30" }, day).start, "2026-10-17");
+});
+test("latest report day honors Pacific daylight saving boundary", () => {
+  // 07:30 UTC is already July 12 in PDT (but July 11 at a fixed UTC-8 offset).
+  assert.equal(latestReportDay(new Date("2026-07-12T07:30:00Z")).toISOString().slice(0, 10), "2026-07-11");
 });
 test('--max uses a freshly fetched server lower bound even when available data ends before today', () => {
   const d = fakeDumpDir();

@@ -531,6 +531,7 @@ manifest와 stdout 요약에 `미시도(not_attempted)`로 기록합니다.
 | `--max`, `--all` | 서버 날짜 필터의 최초일~최신 집계일. 최초일 미확인 표는 명시 기간이 필요합니다. |
 
 기간 옵션은 한 종류만 씁니다. N은 1 이상의 정수입니다.
+주간 도구의 명시 기간은 요일과 관계없이 **연속 7일**이면 됩니다. 기본 `--weeks N` 프리셋은 기존과 같이 **PST 일~토**입니다.
 
 ### 이번 달 문의 보기
 
@@ -609,6 +610,7 @@ L1+ 클릭 비율은 전체 클릭 중 L1+ 바이어 클릭 비율입니다. 문
 ### 광고비 실제값 보기
 
 광고비는 셀러센터 광고 보고서의 일별 원값(`cost`)을 더한 값입니다. 추정이나 배분은 하지 않습니다.
+광고 API의 관례에 따라 `$` 기호는 USD로, 통화 표시 없는 맨 숫자도 USD로 해석합니다. 서로 다른 통화가 섞인 합계나 통화를 알 수 없는 값이 포함된 합계는 `spend`를 비우고, 통화별 합계는 `spend_by_currency`로 표시합니다.
 
 ```sh
 alibaba-data ads quality --account mystore --start 2026-07-01 --end 2026-07-31
@@ -969,6 +971,8 @@ alibaba-data ads product-inquiries --from <덤프> --json
 - `ads tables`는 요청 필터가 다른 동일 날짜 행을 별도로 보존하며 `_query_filters`·`_query_tag`로 출처를 표시한다. 일자 집계는 명시적으로 수집한 `rangeTables`를 우선 사용해 기본 화면의 다른 캠페인 유형과 섞지 않는다.
 - `ads daily`는 `ads tables`의 공통 표 파서를 재사용한다. `daily_coverage`에 전체·비용·문의·L1+·운영 상태가 채워진 행 수를 출력한다. 기본 수준은 campaign. 날짜·캠페인·상품·키워드 식별자는 응답에 있는 값만 출력한다.
 - 계정·캠페인·상품·키워드·월·기간 합은 일자 raw 합이다. 날짜 없는 기간 합계나 관리 화면 누적 비용을 합산하지 않는다.
+- 하위 호환 변경: 광고 리포트의 기간 노출·클릭·문의 합계는 서로 겹칠 수 있는 계정표 대신 `campaign_day` 합을 사용하며, 캠페인 날짜가 요청 기간보다 짧으면 `period_total_basis=covered_dates_only`로 표시한다.
+- 전체 사이트와 수동 캠페인 표에 같은 `campaignId`·날짜가 겹치면 `campaign_day` 출력 행 자체를 한 행으로 줄인다. 같은 원천 표라도 요청 필터가 다른 행과 `campaignId`가 빈 행은 보존한다.
 - `spend` / `spend_actual_usd`는 같은 수준 일별 `cost` 또는 `costStr`의 합. 일부 날짜라도 비용이 누락되면 기간 비용은 빈칸이고 `cost_filled_rows`로 수집 범위를 표시한다.
 - 상품 raw에 비용이 없으면 빈칸과 사유를 출력한다. 상품에 캠페인 비용을 나누거나 CPC로 비용을 만들지 않는다.
 - `ads campaigns`는 조회 시점 설정과 원본 응답. `budget_usd`와 `budget_cycle_days`는 캠페인 예산과 주기이며 `dailyBudget` 원본이 없으면 일 예산은 빈칸이다. 과거 기간 상태로 해석하지 않는다.
