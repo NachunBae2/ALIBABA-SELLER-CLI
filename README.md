@@ -14,6 +14,7 @@
 | ads | `report`, `campaigns` | `alibaba-data ads`, `alibaba-ads` | read-only |
 | cert | `list` | `alibaba-manage` | read-only, unverified |
 | report | `summary` | `alibaba-data` | read-only |
+| listing | `connect/status`, `shipping`, `init/validate/upload`, `list/get` | — | read/write; publish double-gated |
 
 내 알리바바 스토어 데이터를 뽑습니다. 문의·광고·키워드·상품을 분석합니다.
 OneTalk에서 답장·명함·파일·상품 카드를 보내고, 대화 목록·대화 내용·읽음 상태를 다룹니다. 기본은 실제 대화를 조회하는 미리보기입니다. 실발송은 `--send --confirm-token <미리보기 토큰>`과 `ALIBABA_SELLER_ALLOW_SEND=owner-approved`가 모두 필요합니다.

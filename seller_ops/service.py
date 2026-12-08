@@ -63,6 +63,34 @@ class SellerOps:
             raise OpsError("not_found", f"{k} not found")
         return x
 
+    def _listing(self):
+        from .listing import Listing
+        return Listing(self.s.directory)
+
+    def listing_connect(self, app_key, app_secret, redirect_uri, code=None, **a):
+        return self._listing().connect(app_key, app_secret, redirect_uri, code)
+
+    def listing_status(self, **a):
+        return self._listing().status()
+
+    def listing_shipping(self, shipping_template_id=None, **a):
+        return self._listing().shipping(shipping_template_id)
+
+    def listing_init(self, product_key=None, **a):
+        return self._listing().init(product_key)
+
+    def listing_validate(self, product_key, **a):
+        return self._listing().validate(product_key)
+
+    def listing_upload(self, product_key, confirm=False, draft=False, **a):
+        return self._listing().upload(product_key, confirm=bool(confirm), draft=bool(draft))
+
+    def listing_list(self, **a):
+        return self._listing().list()
+
+    def listing_get(self, product_key, **a):
+        return self._listing().get(product_key)
+
     def _input_file(self, value, roots):
         """Resolve an existing regular file below one of this company's roots."""
         candidate = Path(value).expanduser()

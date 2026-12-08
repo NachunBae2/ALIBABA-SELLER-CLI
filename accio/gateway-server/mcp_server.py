@@ -706,7 +706,7 @@ def dispatch(req):
         params = req.get("params") or {}
         args = params.get("arguments", {})
         name = params.get("name")
-        seller_domains = ("setup_", "flow_", "sales_", "deal_", "notify_", "ads_", "cert_", "report_")
+        seller_domains = ("setup_", "flow_", "sales_", "deal_", "notify_", "ads_", "cert_", "report_", "listing_")
         if seller_ops_execute and isinstance(name, str) and name.startswith(seller_domains):
             args = args or {}
             company = str(args.get("company_id") or "").strip()
@@ -722,6 +722,10 @@ def dispatch(req):
                 return result({"ok": False, "error": {"code": "confirm_true_required", "message": "write tools require confirm:true", "retryable": False}}, True)
             args = dict(args)
             args.pop("confirm", None)
+            # Unlike ordinary local writes, publish has a second, explicit
+            # confirmation gate inside the listing service as well.
+            if name == "listing_upload":
+                args["confirm"] = True
             answer = seller_ops_execute(name, args, mcp=True)
             return result(answer, not answer.get("ok", False))
         if isinstance(name, str) and name in TASK_TOOLS:

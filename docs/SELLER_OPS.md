@@ -14,6 +14,7 @@
 | ads | `report`, `campaigns` | `alibaba-data ads`, `alibaba-ads` | read-only |
 | cert | `list` | `alibaba-manage` | read-only, unverified |
 | report | `summary` | `alibaba-data` | read-only |
+| listing | `connect/status`, `shipping`, `init/validate/upload`, `list/get` | — | OpenAPI read/write; publish double-gated |
 
 `setup status`, `setup check`, and `setup pricelist` are reserved for W3a-2.
 
@@ -56,6 +57,30 @@ Python Launcher를 쓰면 `command: "py"`, `args: ["-3", "C:\\\\path\\\\to\\\\mc
 각 input schema는 `company_id`와 주요 필수 입력을 명시한다.
 
 공식 주문 API는 아직 `unverified`이며 요청 필드와 네트워크 구현은 의도적으로 비워 두었다.
+
+## 경량 상품 업로드
+
+`listing connect`는 회사별 AppKey/AppSecret을 받아 OAuth 승인 URL을 만들며 비밀과 토큰은
+`SELLER_OPS_HOME/<company>/listing/.credentials.json`(0600)에만 저장한다. `shipping`은 기존
+EMS 포함 물류 템플릿을 선택할 뿐 새 템플릿을 만들지 않는다. `init --product-key KEY` 뒤
+고객이 `inbox/KEY/product.json`과 `inbox/KEY/images/`를 채우고 `validate`를 실행한다.
+도구는 제목, 가격, MOQ, 납기 또는 상품 내용을 생성하거나 추정하지 않는다.
+
+`upload`는 기본적으로 XML, 이미지 순서와 SHA256만 보여 주는 네트워크 없는 미리보기다.
+실제 발행은 쓰기 확인 `confirm:true`와 `ALIBABA_SELLER_ALLOW_PUBLISH=owner-approved`가 모두
+필요하다. 실제 계정 시험은 포함하지 않으며 HTTP 모의 시험만 허용한다.
+
+```text
+listing/
+├── inbox/<product-key>/product.json
+├── inbox/<product-key>/images/01.jpg
+├── uploaded/
+├── failed/
+├── schema-cache/
+├── product.schema.json
+├── product.example.json
+└── listing.db
+```
 
 앱 HTML과 `/api`는 사용자 정의 필드를 포함한 변경 이력을 기본적으로 가린다.
 
