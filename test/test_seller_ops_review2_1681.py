@@ -1,4 +1,4 @@
-"""Regression coverage for SELLER55-REVIEW2 using synthetic fixtures only."""
+"""Regression coverage for seller operations using synthetic fixtures only."""
 
 import json
 import os

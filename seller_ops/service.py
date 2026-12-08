@@ -63,6 +63,73 @@ class SellerOps:
             raise OpsError("not_found", f"{k} not found")
         return x
 
+    def _listing(self):
+        from .listing import Listing
+        return Listing(self.s.directory)
+
+    @staticmethod
+    def _require_confirm(confirm):
+        """Accept an explicit JSON boolean true, never a truthy substitute."""
+        if confirm is not True:
+            raise OpsError("confirm_true_required", "confirm:true is required")
+
+    @staticmethod
+    def _require_boolean(value, name):
+        """Reject strings and numbers where a JSON boolean is required."""
+        if not isinstance(value, bool):
+            raise OpsError(f"{name}_boolean_required", f"{name} must be a boolean")
+
+    def listing_connect(self, app_key, app_secret, redirect_uri, code=None, state=None, **a):
+        return self._listing().connect(app_key, app_secret, redirect_uri, code, state)
+
+    def listing_status(self, **a):
+        return self._listing().status()
+
+    def listing_shipping(self, shipping_template_id=None, **a):
+        return self._listing().shipping(shipping_template_id)
+
+    def listing_init(self, product_key=None, **a):
+        return self._listing().init(product_key)
+
+    def listing_validate(self, product_key, **a):
+        return self._listing().validate(product_key)
+
+    def listing_upload(self, product_key, confirm=False, draft=False, **a):
+        self._require_boolean(confirm, "confirm")
+        self._require_boolean(draft, "draft")
+        return self._listing().upload(product_key, confirm=confirm, draft=draft)
+
+    def listing_list(self, **a):
+        return self._listing().list()
+
+    def listing_get(self, product_key, **a):
+        return self._listing().get(product_key)
+
+    def listing_keywords_import(self, file, source_date=None, allow_sourcing_claims=False, **a):
+        return self._listing().keywords_import(self._input_file(file, ("imports", "listing")), source_date, bool(allow_sourcing_claims))
+
+    def listing_keywords_list(self, limit=100, topic=None, **a):
+        return self._listing().keywords_list(limit, topic)
+
+    def listing_import(self, file, confirm=False, **a):
+        self._require_boolean(confirm, "confirm")
+        return self._listing().import_workbook(self._input_file(file, ("imports", "listing")), confirm)
+
+    def listing_plan(self, per_product=3, output=None, **a):
+        return self._listing().plan(per_product, output)
+
+    def listing_approve(self, combo, confirm=False, **a):
+        self._require_confirm(confirm)
+        return self._listing().approve(combo, True)
+
+    def listing_run(self, confirm=False, workers=3, posts_per_day=20, product_cap=3, call_interval=1.5, **a):
+        self._require_boolean(confirm, "confirm")
+        return self._listing().run(confirm, workers, posts_per_day, product_cap, call_interval)
+
+    def listing_reconcile(self, combo, confirm=False, **a):
+        self._require_boolean(confirm, "confirm")
+        return self._listing().reconcile(combo, confirm)
+
     def _input_file(self, value, roots):
         """Resolve an existing regular file below one of this company's roots."""
         candidate = Path(value).expanduser()
