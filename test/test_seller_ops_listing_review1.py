@@ -49,7 +49,9 @@ class Review1Tests(unittest.TestCase):
         queries=[parse_qs(urlparse(call[1]).query) for call in self.http.calls]
         self.assertNotEqual(queries[0]["sign"],queries[1]["sign"])
         self.assertEqual(queries[2]["sign"],queries[3]["sign"])
-        expected=sign("/form",{"app_key":"key","timestamp":"1000","sign_method":"sha256","simplify":"true","access_token":"token","code":"one"},"secret")
+        # Independently precomputed with Python's hmac module over Alibaba's
+        # path + sorted key/value material; never derive this oracle via sign().
+        expected="E9A8E3634DDA281E9C9BB15361752A1BA675A8E5E05012110DCE01D4D9AFF86D"
         self.assertEqual(queries[0]["sign"],[expected])
 
     def test_oauth_state_expiry_mismatch_and_single_use_make_no_token_call(self):
@@ -91,13 +93,13 @@ class Review1Tests(unittest.TestCase):
 
     def test_malformed_response_and_missing_id_are_unverified(self):
         folder=self._product()
-        self.http.replies=[(200,b'{"result":{"required":[]}}'),(200,b'{"result":{"photobank_url":"u","file_id":"f"}}'),(200,b'{')]
+        self.http.replies=[(200,b'{"result":{"required":[]}}'),(200,b'{"result":{"templates":[{"id":"7","carrier":"EMS"}]}}'),(200,b'{"result":{"photobank_url":"u","file_id":"f"}}'),(200,b'{')]
         with patch.dict(os.environ,{"ALIBABA_SELLER_ALLOW_PUBLISH":"owner-approved"}):
             with self.assertRaises(ListingError) as caught: self.listing.upload("p1",confirm=True)
         self.assertTrue(caught.exception.ambiguous); self.assertTrue(folder.exists())
         with self.listing._db() as db: self.assertEqual(db.execute("SELECT status FROM uploads").fetchone()[0],"ambiguous")
 
-        other=Listing(Path(self.tmp.name)/"other",ScriptedHTTP([(200,b'{"result":{"required":[]}}'),(200,b'{"result":{"photobank_url":"u","file_id":"f"}}'),(200,b'{"result":{"success":true}}')]))
+        other=Listing(Path(self.tmp.name)/"other",ScriptedHTTP([(200,b'{"result":{"required":[]}}'),(200,b'{"result":{"templates":[{"id":"7","carrier":"EMS"}]}}'),(200,b'{"result":{"photobank_url":"u","file_id":"f"}}'),(200,b'{"result":{"success":true}}')]))
         self.listing=other; folder=self._product()
         with patch.dict(os.environ,{"ALIBABA_SELLER_ALLOW_PUBLISH":"owner-approved"}):
             with self.assertRaises(ListingError) as missing: self.listing.upload("p1",confirm=True)
@@ -114,12 +116,12 @@ class Review1Tests(unittest.TestCase):
 
     def test_xml_and_publish_require_all_three_success_conditions(self):
         folder=self._product()
-        replies=[(200,b'{"result":{"required":[]}}'),(200,b'{"result":{"photobank_url":"u","file_id":"f"}}'),(200,b'{"result":{"success":true,"product_id":"99"}}'),(200,b'{"result":{"title":"Synthetic item","images":[]}}')]
+        replies=[(200,b'{"result":{"required":[]}}'),(200,b'{"result":{"templates":[{"id":"7","carrier":"EMS"}]}}'),(200,b'{"result":{"photobank_url":"u","file_id":"f"}}'),(200,b'{"result":{"success":true,"product_id":"99"}}'),(200,b'{"result":{"title":"Synthetic item","images":[]}}')]
         self.http.replies=replies
         with patch.dict(os.environ,{"ALIBABA_SELLER_ALLOW_PUBLISH":"owner-approved"}):
             with self.assertRaises(ListingError) as caught: self.listing.upload("p1",confirm=True)
         self.assertEqual(caught.exception.code,"readback_mismatch")
-        publish_body=parse_qs(self.http.calls[2][2].decode())["publish_request"][0]
+        publish_body=parse_qs(self.http.calls[3][2].decode())["publish_request"][0]
         request=json.loads(publish_body); self.assertEqual(set(request),{"cat_id","xml","language"})
         root=__import__("xml.etree.ElementTree",fromlist=["ElementTree"]).fromstring(request["xml"])
         self.assertTrue(root.findall(".//field")); self.assertTrue(all(node.get("type") for node in root.findall(".//field")))

@@ -156,7 +156,7 @@ class Listing:
     def _write_workbook(path):
         """Write a tiny standards-compliant xlsx template without a hard dependency."""
         sheets = {
-            "Products": ["product_code*", "product_name_ko*", "product_name_en", "brand", "category_id*", "category_hint", "price*", "currency*", "moq*", "unit", "inventory*", "price_tiers", "attributes", "seed_keywords", "description_html", "notes"],
+            "Products": ["product_code*", "product_name_ko*", "product_name_en", "language*", "brand", "category_id*", "category_hint", "price*", "currency*", "moq*", "unit", "inventory*", "price_tiers", "attributes", "seed_keywords", "description_html", "notes"],
             "Logistics": ["product_code*", "weight_kg*", "package_w_cm", "package_l_cm", "package_h_cm", "weight_basis"],
             "Images": ["product_code*", "image_url_or_path*", "role_hint", "sequence"],
             "SKUs": ["product_code", "variant_name", "option", "sku_price", "sku_inventory", "sku_image_url"],
@@ -367,6 +367,20 @@ class Listing:
         config=self._read(self.config_file); config["shipping_template_id"]=str(identifier); self._write(self.config_file, config)
         return {"shipping_template_id": str(identifier), "ems": True}
 
+    def _verify_shipping_template(self, identifier):
+        """Re-read remote templates at the live boundary; cached choice is not authority."""
+        templates=self._call("/alibaba/icbu/product/list/shipping/templates", {})
+        if isinstance(templates,dict): templates=templates.get("templates") or templates.get("list") or []
+        def has_ems(item):
+            values=[]
+            for key in ("carrier","carrier_code","carrierCode","service","service_code","serviceCode","carriers","services"):
+                value=item.get(key) if isinstance(item,dict) else None
+                values.extend(value if isinstance(value,list) else [value])
+            return any(str(value).upper()=="EMS" or (isinstance(value,dict) and str(value.get("code") or value.get("name")).upper()=="EMS") for value in values if value is not None)
+        matches=[item for item in templates if str(item.get("id") or item.get("template_id") or item.get("shippingTemplateId"))==str(identifier) and has_ems(item)]
+        if len(matches)!=1: raise ListingError("shipping_template_not_found","configured EMS shipping template was not found uniquely")
+        return str(identifier)
+
     def _load_product(self, key):
         path=self._product_folder(key)/"product.json"
         try: return json.loads(path.read_text(encoding="utf-8")), path.parent
@@ -444,6 +458,7 @@ class Listing:
         preview={"dry_run":True,"product_key":key,"xml":preview_xml,"images":validation["images"]}
         if not confirm: return preview
         if os.environ.get("ALIBABA_SELLER_ALLOW_PUBLISH") != "owner-approved": raise ListingError("publish_not_allowed", "ALIBABA_SELLER_ALLOW_PUBLISH=owner-approved is required")
+        template=self._verify_shipping_template(template)
         idem=hashlib.sha256((key+json.dumps(product,sort_keys=True,ensure_ascii=False)).encode()).hexdigest()
         with self._db() as cx:
             prior=cx.execute("SELECT status,product_id FROM uploads WHERE idempotency_key=?",(idem,)).fetchone()
@@ -599,7 +614,7 @@ class Listing:
         if path.stat().st_size>MAX_WORKBOOK: raise ListingError("workbook_too_large","workbook exceeds safety limit")
         try: sheets=self._xlsx_rows(path)
         except (zipfile.BadZipFile,KeyError,ET.ParseError) as error: raise ListingError("invalid_workbook", "file is not a valid xlsx workbook") from error
-        required={"Products":{"product_code","product_name_ko","price","currency","moq","inventory","category_id"},"Logistics":{"product_code","weight_kg"},"Images":{"product_code","image_url_or_path"},"_meta":{"schema_version"}}
+        required={"Products":{"product_code","product_name_ko","language","price","currency","moq","inventory","category_id"},"Logistics":{"product_code","weight_kg"},"Images":{"product_code","image_url_or_path"},"_meta":{"schema_version"}}
         mapped={}
         for name,needed in required.items():
             if name not in sheets or not sheets[name]: raise ListingError("missing_sheet", f"required sheet missing: {name}")
@@ -641,7 +656,7 @@ class Listing:
             try: attrs=json.loads(str(row.get("attributes") or "{}"))
             except json.JSONDecodeError: attrs={}; reasons.append("invalid-attributes-json")
             image_rows=sorted(images.get(code,[]),key=lambda x:int(float(x.get("sequence") or 0)))
-            image_names=[]
+            image_names=[]; image_hashes={}
             for item in image_rows:
                 name=str(item.get("image_url_or_path","")).strip(); images_root=path.parent/"images"; image=images_root/name
                 safe_name=bool(name and Path(name).name==name and "/" not in name and "\\" not in name and not Path(name).is_absolute() and name not in (".",".."))
@@ -651,9 +666,13 @@ class Listing:
                 elif not image.is_file(): reasons.append("image-not-found")
                 elif not image.resolve().is_relative_to(images_root.resolve()): reasons.append("image-path-unsafe")
                 elif image.stat().st_size>MAX_IMAGE: reasons.append("image-too-large")
+                else: image_hashes[name]=hashlib.sha256(image.read_bytes()).hexdigest()
                 image_names.append(name)
-            readiness={"category":bool(row.get("category_id")),"attributes":isinstance(attrs,dict) and bool(attrs),"title_material":len(str(row.get("product_name_en") or ""))>=3,"price":bool(tiers),"images":len(image_names)>=6,"detail":bool(row.get("description_html") or image_names),"logistics":bool(weight and config.get("shipping_template_id")),"inventory":inventory is not None and inventory>=0}
-            product={"code":code,"name":row.get("product_name_ko"),"name_en":row.get("product_name_en"),"brand":row.get("brand"),"category_id":str(row.get("category_id") or ""),"price_tiers":tiers,"moq":moq,"currency":row.get("currency"),"inventory":inventory,"weight_kg":weight,"weight_source":log.get("weight_basis"),"attributes":attrs,"seed_keywords":[x.strip() for x in re.split(r"[,，]",str(row.get("seed_keywords") or "")) if x.strip()],"description_html":row.get("description_html"),"images":image_names,"image_root":str(path.parent/"images"),"skus":skus.get(code,[])}
+            language=str(row.get("language") or "").strip()
+            if not language: reasons.append("language-required")
+            elif not re.fullmatch(r"[A-Za-z0-9_-]+",language): reasons.append("language-invalid")
+            readiness={"category":bool(row.get("category_id")),"language":bool(language),"attributes":isinstance(attrs,dict) and bool(attrs),"title_material":len(str(row.get("product_name_en") or ""))>=3,"price":bool(tiers),"images":len(image_names)>=6,"detail":bool(row.get("description_html") or image_names),"logistics":bool(weight and config.get("shipping_template_id")),"inventory":inventory is not None and inventory>=0}
+            product={"code":code,"name":row.get("product_name_ko"),"name_en":row.get("product_name_en"),"language":language,"brand":row.get("brand"),"category_id":str(row.get("category_id") or ""),"price_tiers":tiers,"moq":moq,"currency":row.get("currency"),"inventory":inventory,"weight_kg":weight,"weight_source":log.get("weight_basis"),"attributes":attrs,"seed_keywords":[x.strip() for x in re.split(r"[,，]",str(row.get("seed_keywords") or "")) if x.strip()],"description_html":row.get("description_html"),"images":image_names,"image_hashes":image_hashes,"image_root":str(path.parent/"images"),"skus":skus.get(code,[])}
             if reasons: outcome="failed"
             elif not all(readiness.values()): outcome="skipped"; reasons=["not-ready:"+",".join(k for k,v in readiness.items() if not v)]
             else: outcome="updated"
@@ -710,12 +729,31 @@ class Listing:
                         cursor=cx.execute("INSERT INTO combos(product_key,front_keyword,back_keyword,title,keywords_field,status,title_key,compact_title,created_at,provenance_json) VALUES(?,?,?,?,?,'draft',?,?,?,?)",(product["code"],front["keyword"],back["keyword"],title,", ".join(extras),loose,compact,now,json.dumps(provenance)))
                     except sqlite3.IntegrityError: continue
                     made.append({"id":cursor.lastrowid,"product_key":product["code"],"front_keyword":front["keyword"],"back_keyword":back["keyword"],"title":title,"productKeywords":", ".join(extras),"status":"draft"})
-        output=Path(output) if output else self.root/"listing-plan.json"; output.write_text(json.dumps(made,ensure_ascii=False,indent=2),encoding="utf-8"); os.chmod(output,0o600)
+        output=Path(output) if output else self.root/"listing-plan.json"
+        self._safe_export(output, json.dumps(made,ensure_ascii=False,indent=2))
         csv_path=output.with_suffix(".csv")
-        with csv_path.open("w",encoding="utf-8",newline="") as stream:
-            writer=csv.DictWriter(stream,fieldnames=("id","product_key","front_keyword","back_keyword","title","productKeywords","status")); writer.writeheader(); writer.writerows(made)
-        os.chmod(csv_path,0o600)
+        import io
+        stream=io.StringIO(newline=""); writer=csv.DictWriter(stream,fieldnames=("id","product_key","front_keyword","back_keyword","title","productKeywords","status")); writer.writeheader(); writer.writerows(made)
+        self._safe_export(csv_path,stream.getvalue())
         return {"created":len(made),"items":made,"json":str(output),"csv":str(csv_path)}
+
+    def _safe_export(self, path, content):
+        """Atomically write an owner-only plan file below the listing directory."""
+        self._mkdir(); path=Path(path); parent=path.parent
+        try: root=self.root.resolve(strict=True); resolved_parent=parent.resolve(strict=True)
+        except (OSError,RuntimeError): raise ListingError("invalid_path","output parent must be an existing listing directory") from None
+        ancestor=parent
+        parent_link=False
+        while ancestor != self.root and ancestor != ancestor.parent:
+            parent_link=parent_link or ancestor.is_symlink(); ancestor=ancestor.parent
+        if parent_link or parent.is_symlink() or not resolved_parent.is_relative_to(root) or (path.exists() and path.is_symlink()):
+            raise ListingError("invalid_path","output must remain below the listing directory and may not be a symbolic link")
+        descriptor,name=tempfile.mkstemp(prefix="."+path.name+".",dir=resolved_parent); temporary=Path(name)
+        try:
+            with os.fdopen(descriptor,"w",encoding="utf-8",newline="") as stream: stream.write(content); stream.flush(); os.fsync(stream.fileno())
+            os.chmod(temporary,0o600); os.replace(temporary,path); os.chmod(path,0o600)
+        finally:
+            if temporary.exists(): temporary.unlink()
 
     def approve(self, combo, confirm=False):
         if not confirm: raise ListingError("confirm_true_required","confirm:true is required")
@@ -729,7 +767,7 @@ class Listing:
             if not changed: raise ListingError("not_draft","combo is missing or is not draft")
         return {"combo":int(combo),"status":"pending"}
 
-    def claim(self, combo, quota_limit=None, day=None):
+    def claim(self, combo, quota_limit=None, day=None, product_cap=None):
         token=secrets.token_urlsafe(24); now=datetime.now(timezone.utc).isoformat()
         with self._db() as cx:
             cx.execute("BEGIN IMMEDIATE")
@@ -737,6 +775,9 @@ class Listing:
             if not row: return None
             duplicate=cx.execute("SELECT 1 FROM combos WHERE id<>? AND ((status IN ('publishing','timeout_unverified') AND product_key=?) OR (status IN ('publishing','published','timeout_unverified') AND (front_keyword=? OR title_key=? OR compact_title=?)))",(int(combo),row[0],row[1],row[2],row[3])).fetchone()
             if duplicate: return None
+            if product_cap is not None:
+                live=cx.execute("SELECT count(*) FROM combos WHERE product_key=? AND status IN ('published','publishing','timeout_unverified')",(row[0],)).fetchone()[0]
+                if live>=int(product_cap): return None
             if quota_limit is not None:
                 quota_day=day or datetime.now(timezone.utc).date().isoformat()
                 cx.execute("INSERT OR IGNORE INTO daily_quotas(day) VALUES(?)",(quota_day,))
@@ -778,7 +819,9 @@ class Listing:
             today=datetime.now(timezone.utc).date().isoformat(); posted=cx.execute("SELECT count(*) FROM attempts WHERE ok=1 AND step='live' AND substr(created_at,1,10)=?",(today,)).fetchone()[0]
         grouped={}
         for row in rows:
-            if row["live_count"]<int(product_cap): grouped.setdefault(row["product_key"],[]).append(row)
+            remaining=max(0,int(product_cap)-row["live_count"])
+            if remaining: grouped.setdefault(row["product_key"],[]).append(row)
+        for key in grouped: grouped[key]=grouped[key][:max(0,int(product_cap)-grouped[key][0]["live_count"])]
         queue=[]
         while grouped:
             for key in list(grouped):
@@ -789,19 +832,21 @@ class Listing:
         if os.environ.get("ALIBABA_SELLER_ALLOW_PUBLISH")!="owner-approved": raise ListingError("publish_not_allowed","ALIBABA_SELLER_ALLOW_PUBLISH=owner-approved is required")
         publisher=publisher or self._publish_combo; run_id=secrets.token_hex(8); results=[]; inflight={}; active=set(); stopped=None; infra_streak=0
         def work(row):
-            token=self.claim(row["id"],posts_per_day)
+            token=self.claim(row["id"],posts_per_day,product_cap=product_cap)
             if not token: return {"row":row,"ok":False,"infra":False,"reason":"claim-refused"}
             try:
-                value=publisher(row,token) or {}; return {"row":row,"ok":bool(value.get("ok")),"infra":bool(value.get("infra")),"reason":value.get("reason"),"product_id":value.get("product_id")}
+                value=publisher(row,token) or {}; return {"row":row,"ok":bool(value.get("ok")),"infra":bool(value.get("infra")),"reason":value.get("reason"),"product_id":value.get("product_id"),"detail":value.get("detail")}
             except ListingError as error: return {"row":row,"ok":False,"infra":bool(error.ambiguous),"reason":error.code}
             except Exception as error: return {"row":row,"ok":False,"infra":False,"reason":type(error).__name__}
         pending=list(queue)
         with ThreadPoolExecutor(max_workers=max(1,min(int(workers),3))) as pool:
-            while (pending or inflight) and not stopped:
-                for row in list(pending):
-                    if len(inflight)>=max(1,min(int(workers),3)): break
-                    if row["product_key"] in active: continue
-                    pending.remove(row); active.add(row["product_key"]); future=pool.submit(work,row); inflight[future]=row
+            while pending or inflight:
+                if not stopped:
+                    for row in list(pending):
+                        if len(inflight)>=max(1,min(int(workers),3)): break
+                        if row["product_key"] in active: continue
+                        pending.remove(row); active.add(row["product_key"]); future=pool.submit(work,row); inflight[future]=row
+                if stopped and not inflight: break
                 if not inflight: break
                 done,_=wait(inflight,return_when=FIRST_COMPLETED)
                 for future in done:
@@ -810,7 +855,7 @@ class Listing:
                     status="published" if result["ok"] else "timeout_unverified" if result["infra"] else "failed"
                     with self._db() as cx:
                         cx.execute("UPDATE combos SET status=?,alibaba_product_id=?,error=? WHERE id=? AND status='publishing'",(status,result.get("product_id"),result.get("reason"),row["id"]))
-                        cx.execute("INSERT INTO attempts(run_id,product_key,combo_id,step,ok,infra,reason,alibaba_product_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)",(run_id,row["product_key"],row["id"],"live",int(result["ok"]),int(result["infra"]),result.get("reason"),result.get("product_id"),datetime.now(timezone.utc).isoformat()))
+                        cx.execute("INSERT INTO attempts(run_id,product_key,combo_id,step,ok,infra,reason,alibaba_product_id,detail,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",(run_id,row["product_key"],row["id"],"live",int(result["ok"]),int(result["infra"]),result.get("reason"),result.get("product_id"),result.get("detail"),datetime.now(timezone.utc).isoformat()))
                         day=datetime.now(timezone.utc).date().isoformat()
                         if result["ok"]: cx.execute("UPDATE daily_quotas SET reserved=max(0,reserved-1),succeeded=succeeded+1 WHERE day=?",(day,))
                         elif not result["infra"]: cx.execute("UPDATE daily_quotas SET reserved=max(0,reserved-1) WHERE day=?",(day,))
@@ -819,7 +864,7 @@ class Listing:
                     if infra_streak>=3: stopped="infra-x3"
                     elif real>=10 and failures/real>.2: stopped="error-rate"
                     if call_interval: time.sleep(float(call_interval))
-        return {"dry_run":False,"run_id":run_id,"queue_size":len(queue),"posted":sum(x["ok"] for x in results),"failed":sum(not x["ok"] and not x["infra"] for x in results),"infra":sum(x["infra"] for x in results),"stopped":stopped,"attempts":results}
+        return {"dry_run":False,"run_id":run_id,"queue_size":len(queue),"posted":sum(x["ok"] for x in results),"failed":sum(not x["ok"] and not x["infra"] for x in results),"infra":sum(x["infra"] for x in results),"stopped":stopped,"drained":len(results) if stopped else 0,"not_started":len(pending),"attempts":results}
 
     def _publish_combo(self, row, token):
         """Live boundary. A claimed combo is never generically retried."""
@@ -829,26 +874,45 @@ class Listing:
         source=json.loads(claimed["data_json"]); config=self._read(self.config_file)
         template=config.get("shipping_template_id")
         if not template: raise ListingError("shipping_not_ready","shipping template is required")
-        root=Path(source["image_root"]).resolve(strict=True); urls=[]
-        for name in source["images"]:
-            path=(root/name).resolve(strict=True)
-            if path.is_symlink() or not path.is_relative_to(root): raise ListingError("invalid_image","image escaped its approved root")
-            raw=path.read_bytes()
-            if len(raw)>MAX_IMAGE: raise ListingError("invalid_image","image exceeds size limit")
+        if not source.get("language"): raise ListingError("language_required","workbook language is required")
+        template=self._verify_shipping_template(template)
+        schema=self._call("/alibaba/icbu/product/schema/get",{"cat_id":source["category_id"],"language":source["language"]})
+        if not isinstance(schema,dict) or not schema: raise ListingError("schema_not_verified","a successful online schema/get is required")
+        missing=[str(key) for key in schema.get("required",[]) if str(key) not in source.get("attributes",{})]
+        if missing: raise ListingError("validation_failed","missing schema attributes: "+", ".join(missing))
+        schema_hash=hashlib.sha256(json.dumps(schema,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()).hexdigest()
+        original_root=Path(source["image_root"]); company=self.root.parent.resolve(strict=True)
+        if original_root.is_symlink(): raise ListingError("invalid_image","approved image root became a symbolic link")
+        try: resolved_root=original_root.resolve(strict=True)
+        except (OSError,RuntimeError): raise ListingError("invalid_image","approved image root is unavailable") from None
+        if not resolved_root.is_dir() or not resolved_root.is_relative_to(company): raise ListingError("invalid_image","approved image root escaped the company directory")
+        try: root_fd=os.open(original_root,os.O_RDONLY|getattr(os,"O_DIRECTORY",0)|getattr(os,"O_NOFOLLOW",0))
+        except OSError as error: raise ListingError("invalid_image","approved image root changed") from error
+        urls=[]
+        try:
+          for name in source["images"]:
+            if Path(name).name!=name or name in (".",".."): raise ListingError("invalid_image","image name is unsafe")
+            try:
+                descriptor=os.open(name,os.O_RDONLY|getattr(os,"O_NOFOLLOW",0),dir_fd=root_fd)
+                with os.fdopen(descriptor,"rb") as stream: raw=stream.read(MAX_IMAGE+1)
+            except OSError as error: raise ListingError("invalid_image","image changed or became a symbolic link") from error
+            expected=source.get("image_hashes",{}).get(name)
+            if not expected or len(raw)>MAX_IMAGE or hashlib.sha256(raw).hexdigest()!=expected: raise ListingError("invalid_image","image changed after workbook approval")
             result=self._call("/alibaba/icbu/photobank/upload",multipart=[("file_name",name,None,"text/plain"),("image_bytes",raw,name,mimetypes.guess_type(name)[0] or "application/octet-stream")])
             result=result.get("response_object") or result.get("data") or result
             url=result.get("photobank_url") or result.get("url"); file_id=result.get("file_id") or result.get("fileId")
             if not url or not file_id: raise ListingError("timeout_unverified","photobank result omitted identity",True,True)
             urls.append({"url":url,"file_id":str(file_id)})
-        product={"category_id":source["category_id"],"title":claimed["title"],"keywords":[x.strip() for x in claimed["keywords_field"].split(",")],"attributes":source["attributes"],"price_tiers":[{"min_quantity":x["quantity"],"unit_price":x["price"]} for x in source["price_tiers"]],"moq":source["moq"],"description":source.get("description_html") or "","language":"en_US"}
-        xml=self._xml(product,urls,template); request=json.dumps({"cat_id":product["category_id"],"xml":xml,"language":"en_US"},separators=(",",":"))
+        finally: os.close(root_fd)
+        product={"category_id":source["category_id"],"title":claimed["title"],"keywords":[x.strip() for x in claimed["keywords_field"].split(",")],"attributes":source["attributes"],"price_tiers":[{"min_quantity":x["quantity"],"unit_price":x["price"]} for x in source["price_tiers"]],"moq":source["moq"],"description":source.get("description_html") or "","language":source["language"]}
+        xml=self._xml(product,urls,template); request=json.dumps({"cat_id":product["category_id"],"xml":xml,"language":source["language"]},separators=(",",":"))
         result=self._call("/icbu/product/schema/add",{"publish_request":request}); data=result.get("data") if isinstance(result,dict) else None
         product_id=(data.get("product_id") or data.get("productId")) if isinstance(data,dict) else None
         product_id=str(product_id or (result.get("product_id") if isinstance(result,dict) else "") or "")
         if not re.fullmatch(r"[A-Za-z0-9_-]+",product_id): raise ListingError("timeout_unverified","publish response omitted product identity",True,True)
         check=self._call("/icbu/product/get",{"product_id":product_id})
         if not isinstance(check,dict) or check.get("title")!=claimed["title"]: raise ListingError("readback_mismatch","remote product could not be verified",True,True)
-        return {"ok":True,"product_id":product_id}
+        return {"ok":True,"product_id":product_id,"detail":json.dumps({"schema_sha256":schema_hash},separators=(",",":"))}
 
     def list(self):
         if not self.db_file.exists(): return {"items":[]}
