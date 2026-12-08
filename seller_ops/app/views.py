@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from html import escape
 import json
 import os
+from pathlib import Path
 import sys
 from zoneinfo import ZoneInfo
 
@@ -26,44 +27,48 @@ def _active(service):
 def companies(stores):
     items = []
     for company in stores:
-        service = SellerOps(company)
-        setup = service.setup_status()["stages"]
-        flow = _active(service)
-        board = service.ops_board()["items"]
-        start, end = default_report_period()
-        recent = service.analytics_summary(start, end)
-        items.append({
-            "company_id": company,
-            "setup_done": sum(row["state"] == "done" for row in setup),
-            "setup_total": 6,
-            "active_flow": None if not flow else {"name": flow["name"], "version": flow["version"]},
-            "waiting_count": sum(row.get("waiting_reason") is not None for row in board),
-            "review_count": sum(run.get("state") == "needs_review" for run in service.s.list("run")),
-            "channel_kinds": sorted({row["kind"] for row in service.s.list("channel")}),
-            "notification_failures": sum(row.get("status") == "failed" for row in service.s.list("notification")),
-            "recent_period": {"start": start, "end": end},
-            "response_rate": recent["response_rate"],
-            "quote_conversion_rate": recent["quote_conversion_rate"],
-        })
+        with SellerOps(company) as service:
+            setup = service.setup_status()["stages"]
+            flow = _active(service)
+            board = service.ops_board()["items"]
+            start, end = default_report_period()
+            recent = service.analytics_summary(start, end)
+            items.append({
+                "company_id": company,
+                "setup_done": sum(row["state"] == "done" for row in setup),
+                "setup_total": 6,
+                "active_flow": None if not flow else {"name": flow["name"], "version": flow["version"]},
+                "waiting_count": sum(row.get("waiting_reason") is not None for row in board),
+                "review_count": sum(run.get("state") == "needs_review" for run in service.s.list("run")),
+                "channel_kinds": sorted({row["kind"] for row in service.s.list("channel")}),
+                "notification_failures": sum(row.get("status") == "failed" for row in service.s.list("notification")),
+                "recent_period": {"start": start, "end": end},
+                "response_rate": recent["response_rate"],
+                "quote_conversion_rate": recent["quote_conversion_rate"],
+            })
     return {"companies": items}
 
 
 def setup(company):
-    service = SellerOps(company)
-    return {"company_id": company, **service.setup_status()}
+    with SellerOps(company) as service:
+        return {"company_id": company, **service.setup_status()}
 
 
 def channels(company):
-    service = SellerOps(company)
-    channels_by_id = {item["id"]: item for item in service.channel_list()["items"]}
-    records = []
-    for item in service.notify_log()["items"][-50:]:
-        records.append({**item, "channel": (channels_by_id.get(item["channel_id"]) or {}).get("name"), "case_link": None if not item.get("case_id") else f'/c/{company}/case/{item["case_id"]}'})
-    return {"company_id": company, "channels": list(channels_by_id.values()), "records": records}
+    with SellerOps(company) as service:
+        channels_by_id = {item["id"]: item for item in service.channel_list()["items"]}
+        records = []
+        for item in service.notify_log()["items"][-50:]:
+            records.append({**item, "channel": (channels_by_id.get(item["channel_id"]) or {}).get("name"), "case_link": None if not item.get("case_id") else f'/c/{company}/case/{item["case_id"]}'})
+        return {"company_id": company, "channels": list(channels_by_id.values()), "records": records}
 
 
 def flow(company):
-    service = SellerOps(company)
+    with SellerOps(company) as service:
+        return _flow(service, company)
+
+
+def _flow(service, company):
     versions = [{"id": item["id"], "name": item["name"], "version": item["version"], "active": item["active"]} for item in service.s.list("flow")]
     active = _active(service)
     described = service.flow_describe(active["id"]) if active else None
@@ -79,7 +84,11 @@ def flow(company):
 
 
 def board(company, status=None, overdue=False):
-    service = SellerOps(company)
+    with SellerOps(company) as service:
+        return _board(service, company, status, overdue)
+
+
+def _board(service, company, status, overdue):
     runs = {run["case_id"]: run for run in service.s.list("run")}
     now_value = datetime.now(timezone.utc)
     items = []
@@ -102,7 +111,11 @@ def board(company, status=None, overdue=False):
 
 
 def case(company, case_id):
-    service = SellerOps(company)
+    with SellerOps(company) as service:
+        return _case(service, company, case_id)
+
+
+def _case(service, company, case_id):
     raw = service.s.get("case", case_id)
     if not raw:
         return None
@@ -152,15 +165,16 @@ def case(company, case_id):
 
 
 def mcp_client_config():
-    return {"mcpServers": {"alibaba-seller-ops": {"command": sys.executable, "args": ["accio/gateway-server/mcp_server.py"], "env": {"SELLER_OPS_HOME": "<로컬 경로>"}}}}
+    server = Path(__file__).resolve().parents[2] / "accio" / "gateway-server" / "mcp_server.py"
+    return {"mcpServers": {"alibaba-seller-ops": {"command": sys.executable, "args": [str(server)], "env": {"SELLER_OPS_HOME": "<로컬 경로>"}}}}
 
 
 def ai(company):
-    service = SellerOps(company)
-    rows = service.s.cx.execute("SELECT called_at,tool_name,area,access,success,error_code FROM tool_calls ORDER BY id DESC LIMIT 50").fetchall()
-    calls = [dict(row) for row in rows]
-    example = mcp_client_config()
-    return {"company_id": company, "client_config": example, "tool_calls": calls}
+    with SellerOps(company) as service:
+        rows = service.s.cx.execute("SELECT called_at,tool_name,area,access,success,error_code FROM tool_calls ORDER BY id DESC LIMIT 50").fetchall()
+        calls = [dict(row) for row in rows]
+        example = mcp_client_config()
+        return {"company_id": company, "client_config": example, "tool_calls": calls}
 
 
 def default_report_period():
@@ -172,11 +186,11 @@ def default_report_period():
 
 
 def report(company, start=None, end=None):
-    service = SellerOps(company)
-    default_start, default_end = default_report_period()
-    start, end = start or default_start, end or default_end
-    result = service.report_dashboard(start, end)
-    return {"company_id": company, "start": start, "end": end, "summary": result}
+    with SellerOps(company) as service:
+        default_start, default_end = default_report_period()
+        start, end = start or default_start, end or default_end
+        result = service.report_dashboard(start, end)
+        return {"company_id": company, "start": start, "end": end, "summary": result}
 
 
 def _layout(company, title, content):
