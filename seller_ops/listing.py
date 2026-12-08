@@ -886,7 +886,7 @@ class Listing:
         product=self._call("/icbu/product/list",{"subject":row["title"],"created_after":row["reserved_at"],"page_size":"100"})
         candidates=product.get("items") if isinstance(product,dict) else None
         complete=bool(isinstance(product,dict) and product.get("complete") is True and isinstance(candidates,list))
-        if not complete: return {"combo":int(combo),"decision":"ambiguous","applied":False}
+        if not complete: return {"combo":int(combo),"decision":"ambiguous","applied":False,"dry_run":not confirm}
         with self._db() as cx: source=cx.execute("SELECT data_json FROM listing_products WHERE product_key=?",(row["product_key"],)).fetchone()
         expected=json.loads(source[0]) if source else {}
         exact=[x for x in candidates if " ".join(str(x.get("subject","")).lower().split())==" ".join(row["title"].lower().split()) and str(x.get("category_id"))==str(expected.get("category_id")) and x.get("seller_verified") is True]
@@ -900,7 +900,7 @@ class Listing:
                 else: cx.execute("UPDATE combos SET status='pending',reservation_token=NULL WHERE id=? AND status IN ('publishing','timeout_unverified') AND alibaba_product_id IS NULL",(int(combo),))
                 self._settle_quota(cx,int(combo),succeeded=decision=="adopt")
                 cx.execute("DELETE FROM product_reservations WHERE combo_id=?",(int(combo),))
-        return {"combo":int(combo),"decision":decision,"applied":bool(confirm and decision!="ambiguous")}
+        return {"combo":int(combo),"decision":decision,"applied":bool(confirm and decision!="ambiguous"),"dry_run":not confirm}
 
     def run(self, confirm=False, workers=3, posts_per_day=20, product_cap=3, call_interval=1.5, publisher=None):
         """Build a fair queue and optionally execute it with per-product serialization."""

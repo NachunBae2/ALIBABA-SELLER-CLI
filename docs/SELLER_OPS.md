@@ -76,9 +76,12 @@ Images, SKUs, _meta 시트가 든 `products.xlsx`와 로컬 DB를 만든다. 고
 정규화·블록리스트 적용 후 SQLite에 저장한다. `plan`은 상품 사실과 측정 키워드의 토큰 겹침만
 사용해 draft 조합과 JSON/CSV 검토 파일을 만들고, `approve`가 승인한 조합만 pending이 된다.
 `run`은 미등록 상품 우선 라운드로빈 큐, 상품별 직렬화, 기본 3 작업자, 일일 상한과 오류/인프라
-중지 규칙을 적용한다. 기본 실행은 네트워크 0인 dry-run이다. 불명확한 발행 결과는 재전송하지
-않고 `reconcile`에서 60분 뒤 release/adopt/ambiguous로 판정한다. `reconcile`도 `confirm` 생략 또는
-`false`에서는 판정만 하며 상태를 적용하지 않는다. 일일 상한 예약에는 예약 당시의
+중지 규칙을 적용한다. `upload`, `import`, `run`의 `confirm` 생략 또는 `false`는 로컬 상태를
+바꾸지 않고 네트워크도 0회인 dry-run이다. 불명확한 발행 결과는 재전송하지 않고 `reconcile`에서
+60분 뒤 release/adopt/ambiguous로 판정한다. 판정에 원격 목록이 필요하므로 `reconcile`의
+`confirm` 생략 또는 `false`는 `/icbu/product/list` 읽기 전용 조회를 정확히 1회 수행하지만 원격
+쓰기와 로컬 상태 변경은 하지 않으며 `applied:false`, `dry_run:true`를 반환한다. 자격 증명이
+없으면 네트워크 요청 전에 명확한 오류로 중단한다. 일일 상한 예약에는 예약 당시의
 UTC 날짜가 함께 저장되며 성공/adopt는 그 날짜의 성공 수로 전환하고 확정 실패/release는 그 날짜에
 반환한다. 마이그레이션 전 예약처럼 날짜가 NULL인 행은 어느 날짜의 상한도 변경하지 않는다.
 

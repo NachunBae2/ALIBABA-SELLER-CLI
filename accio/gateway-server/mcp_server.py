@@ -718,14 +718,22 @@ def dispatch(req):
             definition = next((item for item in seller_ops_definitions() if item["name"] == name), None)
             if not definition:
                 return result({"ok": False, "error": {"code": "unknown_operation", "message": name, "retryable": False}}, True)
-            if not definition.get("annotations", {}).get("readOnlyHint") and args.get("confirm") is not True:
-                return result({"ok": False, "error": {"code": "confirm_true_required", "message": "write tools require confirm:true", "retryable": False}}, True)
+            preview_tools = {"listing_upload", "listing_import", "listing_run", "listing_reconcile"}
+            if name in preview_tools:
+                confirm = args.get("confirm", False)
+                if not isinstance(confirm, bool):
+                    return result({"ok": False, "error": {"code": "confirm_boolean_required", "message": "confirm must be a boolean", "retryable": False}}, True)
+            elif not definition.get("annotations", {}).get("readOnlyHint"):
+                if args.get("confirm") is not True:
+                    return result({"ok": False, "error": {"code": "confirm_true_required", "message": "write tools require confirm:true", "retryable": False}}, True)
+                confirm = True
             args = dict(args)
+            # Listing operations have a second gate in the service. Preserve
+            # the boolean that was validated here instead of turning previews
+            # into writes.
             args.pop("confirm", None)
-            # Unlike ordinary local writes, publish has a second, explicit
-            # confirmation gate inside the listing service as well.
-            if name in ("listing_upload", "listing_import", "listing_approve", "listing_run", "listing_reconcile"):
-                args["confirm"] = True
+            if name in preview_tools or name == "listing_approve":
+                args["confirm"] = confirm
             answer = seller_ops_execute(name, args, mcp=True)
             return result(answer, not answer.get("ok", False))
         if isinstance(name, str) and name in TASK_TOOLS:
