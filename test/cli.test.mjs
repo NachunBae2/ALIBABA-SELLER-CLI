@@ -8,10 +8,33 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { resolveRange, splitRange, parseDate } from "../lib/dates.mjs";
-import { main, parseArgs, cachedPages, incompletePages, freshBoundsTimestamp } from "../lib/cli.mjs";
+import { main, parseArgs, cachedPages, incompletePages, freshBoundsTimestamp, authReasons } from "../lib/cli.mjs";
 import { latestReportDay } from "../lib/dates.mjs";
 
 const today = new Date(Date.UTC(2026, 10, 17));
+
+test("Node reads the shared thirteen-code auth reason registry", () => {
+  const reasons = authReasons();
+  assert.equal(Object.keys(reasons).length, 13);
+  assert.equal(reasons.login_selector_unsupported.exit, 3);
+  assert.match(reasons.session_expired.next, /캡차/);
+});
+
+test("alibaba-data auth check entry point accepts --all and --account", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "seller-auth-check-"));
+  const config = path.join(dir, "accounts.json");
+  writeFileSync(config, JSON.stringify({ fixture: { credentialSource: "browser_session" } }));
+  const entry = fileURLToPath(new URL("../bin/alibaba-data.mjs", import.meta.url));
+  const env = { ...process.env, ALIBABA_SELLER_COOKIE_DIR: dir };
+  for (const args of [["--all"], ["--account", "fixture"]]) {
+    const result = spawnSync(process.execPath, [entry, "auth", "check", ...args, "--json", "--config", config], { encoding: "utf8", env });
+    assert.equal(result.status, 3, result.stderr);
+    const value = JSON.parse(result.stdout);
+    const row = Array.isArray(value) ? value[0] : value;
+    assert.equal(row.account, "fixture");
+    assert.equal(row.auth_reason, "no_browser_session");
+  }
+});
 
 test("start/end pass through unchanged", () => {
   assert.deepEqual(resolveRange({ start: "2026-06-01", end: "2026-11-15" }, today), { start: "2026-06-01", end: "2026-11-15", warnings: [] });
@@ -143,6 +166,28 @@ test("--weeks N covers the last N complete PST weeks (Sunday..Saturday)", async 
   assert.deepEqual(resolveRange({ weeks: "2" }, today, tue).end, "2026-11-14");
   const sat = new Date("2026-11-14T12:00:00-08:00");
   assert.equal(latestCompleteWeek(sat).end.toISOString().slice(0, 10), "2026-11-07");
+});
+
+test("ads report accepts and preserves a Monday-to-Sunday seven-day range", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "ads-seven-days-"));
+  const cfg = path.join(dir, "accounts.json");
+  writeFileSync(cfg, JSON.stringify({ fixture: { loginId: "fixture-login", outDir: dir } }));
+  const calls = [];
+  const code = main(["ads", "report", "--account", "fixture", "--config", cfg,
+    "--start", "2026-11-30", "--end", "2026-12-06"],
+  { run: (c, a) => { calls.push(a); return 0; }, log() {}, err() {}, gatewayRead() { throw new Error("off"); } });
+  assert.equal(code, 0);
+  assert.ok(calls.length > 0);
+  assert.ok(calls.every(args => args.includes("2026-11-30") && args.includes("2026-12-06")));
+});
+
+test("complete Pacific week honors daylight saving time near UTC midnight", async () => {
+  const { latestCompleteWeek } = await import("../lib/dates.mjs");
+  // 07:30 UTC is Sunday in PDT (UTC-7), but Saturday under a fixed UTC-8 offset.
+  const dstBoundary = new Date("2026-07-12T07:30:00Z");
+  const w = latestCompleteWeek(dstBoundary);
+  assert.deepEqual([w.start.toISOString().slice(0, 10), w.end.toISOString().slice(0, 10)],
+                   ["2026-07-05", "2026-07-11"]);
 });
 
 test("analytics products dumps with week granularity and passes it to the report", () => {
@@ -290,6 +335,10 @@ test("--days ends on yesterday in US Pacific time, like the seller center 'Last 
   assert.equal(day.toISOString().slice(0, 10), "2026-11-15");
   assert.deepEqual(resolveRange({ days: "7" }, day), { start: "2026-11-09", end: "2026-11-15", warnings: [] });
   assert.equal(resolveRange({ days: "30" }, day).start, "2026-10-17");
+});
+test("latest report day honors Pacific daylight saving boundary", () => {
+  // 07:30 UTC is already July 12 in PDT (but July 11 at a fixed UTC-8 offset).
+  assert.equal(latestReportDay(new Date("2026-07-12T07:30:00Z")).toISOString().slice(0, 10), "2026-07-11");
 });
 test('--max uses a freshly fetched server lower bound even when available data ends before today', () => {
   const d = fakeDumpDir();

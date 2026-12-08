@@ -10,6 +10,92 @@ import report
 
 
 class DailyFacts(unittest.TestCase):
+    def test_metrics_mixed_usd_and_cny_keeps_currency_totals(self):
+        got = ar.metrics([
+            {"spend": 10, "spend_currency": "USD"},
+            {"spend": 20, "spend_currency": "CNY"},
+        ])
+        self.assertIsNone(got["spend"])
+        self.assertEqual(got["spend_currency"], "")
+        self.assertEqual(got["usd_reason"], "mixed_currency")
+        self.assertEqual(got["spend_by_currency"], {"CNY": 20, "USD": 10})
+
+    def test_metrics_usd_and_unknown_currency_is_unknown(self):
+        got = ar.metrics([
+            {"spend": 10, "spend_currency": "USD"},
+            {"spend": 20, "spend_currency": ""},
+        ])
+        self.assertIsNone(got["spend"])
+        self.assertEqual(got["usd_reason"], "unknown_currency")
+        self.assertEqual(got["spend_by_currency"], {"": 20, "USD": 10})
+
+    def test_metrics_single_usd_preserves_existing_output(self):
+        got = ar.metrics([{"spend": 12.5, "spend_currency": "USD"}])
+        self.assertEqual((got["spend"], got["spend_currency"], got["usd_reason"]),
+                         (12.5, "USD", ""))
+        self.assertEqual(got["spend_by_currency"], {"USD": 12.5})
+
+    def test_metrics_empty_rows_has_no_currency_total(self):
+        got = ar.metrics([])
+        self.assertIsNone(got["spend"])
+        self.assertEqual(got["usd_reason"], "no_spend_rows")
+        self.assertEqual(got["spend_by_currency"], {})
+
+    def test_money_accepts_symbols_and_suffix_and_reports_unparsed_currency(self):
+        self.assertEqual(ar.money("¥88"), (None, ""))
+        self.assertEqual(ar.money("￥88"), (None, ""))
+        self.assertEqual(ar.money("HK$88"), (88.0, "HKD"))
+        self.assertEqual(ar.money("88 USD"), (88.0, "USD"))
+        self.assertEqual(ar.money("88 pcs"), (None, ""))
+        d = write_dump({"ads-report": [range_record("component_ggs_whole_site_offline_campaign", [
+            {"campaignId": m("1"), "timeUs": m("2026-07-01"), "cost": m("EUR ?")}
+        ])]})
+        row = run("ads-report", [d])["campaign_day"][0]
+        self.assertIsNone(row["spend"])
+        self.assertIn("currency_unparsed", row["cost_reason"])
+
+    def test_unparsed_spend_makes_total_partial_but_keeps_currency_subtotal(self):
+        got = ar.metrics([
+            {"spend": 10, "spend_currency": "USD", "cost_reason": ""},
+            {"spend": None, "spend_currency": "", "cost_reason": "currency_unparsed: cost/costStr"},
+        ])
+        self.assertIsNone(got["spend"])
+        self.assertIsNone(report.period_metrics([
+            {"spend": 10, "spend_currency": "USD", "cost_reason": ""},
+            {"spend": None, "spend_currency": "", "cost_reason": "currency_unparsed: cost/costStr"},
+        ])["spend_usd"])
+        self.assertEqual(got["spend_by_currency"], {"USD": 10})
+        self.assertEqual(got["spend_unknown_currency_rows"], 1)
+        self.assertEqual(got["usd_reason"], "currency_unparsed")
+
+    def test_cost_str_wins_when_cost_is_not_parseable(self):
+        row = campaign_row(1, "2026-07-01", "not money", 1, 0)
+        row["costStr"] = m("US$10")
+        d = write_dump({"ads-report": [range_record("component_ggs_whole_site_offline_campaign", [row])]})
+        fact = run("ads-report", [d])["campaign_day"][0]
+        self.assertEqual((fact["cost_field"], fact["spend"]), ("costStr", 10))
+
+    def test_campaign_dedup_skips_empty_ids_and_only_collapses_cross_table_overlap(self):
+        whole = "component_ggs_whole_site_offline_campaign"
+        manual = "component_manual_offline_campaign"
+        empty_dump = write_dump({"ads-report": [range_record(whole, [
+            campaign_row("", "2026-07-01", 1, 1, 0),
+            campaign_row("", "2026-07-01", 2, 1, 0)])]})
+        empty_facts = run("ads-report", [empty_dump])["campaign_day"]
+        self.assertEqual(len([row for row in empty_facts if not row["campaign_id"]]), 2)
+        rows = [campaign_row("7", "2026-07-01", 3, 1, 0)]
+        first_filter = range_record(whole, rows)
+        first_filter["replay"]["tag"] = "ai.campaign"
+        same_table_other_filter = range_record(whole, [campaign_row("7", "2026-07-01", 4, 1, 0)])
+        same_table_other_filter["replay"]["tag"] = "ai.campaign.other_filter"
+        same_table_other_filter["body"] = urlencode({"data": json.dumps({"tableName": whole,
+            "filters": [{"field": "campaignType", "value": "other"}]})})
+        dump = write_dump({"ads-report": [first_filter, same_table_other_filter,
+                                           range_record(manual, [campaign_row("7", "2026-07-01", 5, 1, 0)])]})
+        facts = run("ads-report", [dump])["campaign_day"]
+        self.assertEqual(len([row for row in facts if row["campaign_id"] == "7"]), 2)
+        self.assertEqual({row["source_table"] for row in facts if row["campaign_id"] == "7"}, {whole})
+
     def test_campaign_targets_keep_empty_raw_and_failure_distinct(self):
         record = {"replay": {"kind": "campaign-targets", "campaignId": "9001", "path": "/api/campaign/{campaignId}/adgroup/batch"},
                   "json": {"ok": True, "data": []}}

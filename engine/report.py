@@ -27,6 +27,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import inquiry_attribution as ia  # noqa: E402
 import ads_facts as ar
+from ads_constants import CAMPAIGN_STATUS_LABEL
 from ad_capture_status import response_error
 from store_metrics import report_store
 
@@ -275,6 +276,9 @@ class Dump:
                         out[str(c["id"])] = {
                             "campaign_id": str(c["id"]), "campaign_type": ctype, "title": c.get("title"),
                             "sub_type": c.get("subType"), "online_status": c.get("onlineStatus"),
+                            "online_status_label": CAMPAIGN_STATUS_LABEL.get(fnum(c.get("onlineStatus")), "unknown"),
+                            "settle_status": c.get("settleStatus"),
+                            "week_budget_status": c.get("weekBudgetStatus"),
                             "bid_type": p.get("bidType"), "optimize_target": target,
                             "bid_usd": p.get("maxPrice") if p.get("maxPrice") is not None else c.get("bidRate"),
                             "bid_field": "properties.maxPrice" if p.get("maxPrice") is not None else "bidRate",
@@ -602,7 +606,8 @@ def buyer_quality(dump):
                 out.append({"query_start": dump.start, "query_end": dump.end, "level": level,
                     "scope": scope, "key": key.get("campaign_id") or key.get("month") or "",
                     "campaign_kind": key["campaign_kind"], **m,
-                    "spend_usd": m["spend"], "inquiries_cvr3": m["conversions"],
+                    "spend_usd": m["spend"] if m["spend_currency"] == "USD" else None,
+                    "spend_usd_reason": m["usd_reason"], "inquiries_cvr3": m["conversions"],
                     "table": key.get("source_table", ""), "daily_rows": len(rows)})
     return out
 
@@ -620,7 +625,8 @@ def product_performance(dump):
         cv = conv_by[pid]
         out.append({"query_start": dump.start, "query_end": dump.end, **key,
             "product_title": dump.titles.get(pid, ""), **m,
-            "spend_actual_usd": m["spend"],
+            "spend_actual_usd": m["spend"] if m["spend_currency"] == "USD" else None,
+            "spend_actual_usd_reason": m["usd_reason"],
             "spend_actual_source": "일별 상품 raw cost/costStr 합" if m["spend"] is not None else "일별 상품 raw에 cost/costStr 누락",
             "ad_inquiries_mcCnt": m["inquiries"], "ad_tm_chats_atmSessionCnt": m["tm_chats"],
             "inquiries_cvr3": m["conversions"],
@@ -701,7 +707,13 @@ def cmd_inquiry_by_product(dump, a):
 def daily_output(dump, level):
     result = []
     for row in ar.daily(dump, level):
+        if level == "campaign":
+            campaign = dump.campaigns.get(row["campaign_id"])
+            row["campaign_title"] = campaign.get("title") if campaign else ""
+            row["campaign_title_reason"] = "" if campaign else "campaign_not_found"
         calculated = ar.metrics([row])
+        calculated["spend_usd"] = calculated["spend"] if calculated["spend_currency"] == "USD" else None
+        calculated["spend_usd_reason"] = calculated["usd_reason"]
         result.append({**{k: v for k, v in row.items() if k not in calculated}, **calculated})
     return q_rows(dump, result)
 
@@ -746,8 +758,118 @@ def cmd_ads_product_inquiries(dump, a):
 
 
 def cmd_ads_report(dump, a):
-    return {level + "_day": daily_output(dump, level)
-            for level in ("account", "campaign", "product", "keyword")}
+    tables = {level + "_day": daily_output(dump, level)
+              for level in ("account", "campaign", "product", "keyword")}
+    coverage = ads_period_coverage(dump, tables)
+    # Account tables overlap (whole-site and manual scopes). Campaign rows are
+    # the established, non-overlapping authority. Old captures without that
+    # table fall back to exactly one account source (whole-site preferred).
+    total_rows = tables["campaign_day"]
+    basis = "campaign_day sum (account tables overlap by source_table)"
+    using_campaign = bool(total_rows)
+    if not total_rows:
+        sources = sorted({row.get("source_table") for row in tables["account_day"]},
+                         key=lambda name: ("whole_site" not in (name or ""), name or ""))
+        chosen = sources[0] if sources else None
+        total_rows = [row for row in tables["account_day"] if row.get("source_table") == chosen]
+        basis = "single account_day source_table: " + chosen if chosen else "no_rows"
+    account_totals = period_metrics(total_rows)
+    authority = "campaign_day" if using_campaign else "account_day"
+    requested = coverage["requested_dates"]
+    actual = sorted({row.get("date") for row in total_rows if row.get("date")})
+    missing = [day for day in requested if day not in actual]
+    total_coverage = {**coverage["table_coverage"].get(authority, {}),
+                      "rows": len(total_rows), "covered_dates": actual, "missing_dates": missing,
+                      "first_date": actual[0] if actual else None,
+                      "last_date": actual[-1] if actual else None,
+                      "missing_date_reasons": [{"date": day, "reason":
+                          ("after_server_range" if coverage.get("server_available_until") and
+                           day > coverage["server_available_until"] else
+                           "no_raw_rows" if coverage.get("server_available_until") else "unknown")}
+                          for day in missing]}
+    coverage["table_coverage"][authority] = total_coverage
+    coverage.update(covered_dates=actual, missing_dates=missing,
+                    missing_date_reasons=total_coverage["missing_date_reasons"])
+    if missing:
+        coverage.update(incomplete=True, reason="partial_period")
+    else:
+        coverage.pop("incomplete", None)
+        coverage.pop("reason", None)
+    return {**tables, **coverage,
+            "account_spend_basis": basis,
+            "period_totals": account_totals,
+            "period_total_basis": ("no_rows" if not total_rows else
+                                   "covered_dates_only" if total_coverage["missing_dates"] else "requested_period"),
+            # A seven-day value is deliberately unknown when even one requested date has no raw row.
+            "seven_day_totals": None if total_coverage["missing_dates"] else account_totals}
+
+
+def _iso_dates(start, end):
+    if not start or not end:
+        return []
+    first, last = dt.date.fromisoformat(start), dt.date.fromisoformat(end)
+    return [(first + dt.timedelta(days=n)).isoformat() for n in range((last - first).days + 1)]
+
+
+def _server_available_until(dump):
+    """Latest endDateTime advertised by ads filter metadata (not the request body)."""
+    found = []
+
+    def visit(value, in_query=False):
+        if isinstance(value, dict):
+            query = in_query or "queryResult" in value
+            for key, child in value.items():
+                if query and key == "endDateTime" and isinstance(child, str) and re.match(r"^\d{4}-\d{2}-\d{2}", child):
+                    found.append(child[:10])
+                visit(child, query or key == "queryResult")
+        elif isinstance(value, list):
+            for child in value:
+                visit(child, in_query)
+
+    for record in dump.records("ads-report"):
+        # Filter metadata is a response. Request payload times must not be mistaken for availability.
+        visit((record.get("json") or {}).get("data"))
+    return max(found) if found else None
+
+
+def period_metrics(rows):
+    """Account-period metrics with currency-safe spend aggregation."""
+    if not rows:
+        result = ar.metrics([])
+        result["spend_usd"] = None
+        return result
+    result = ar.metrics(rows)
+    # Keep the historical aliases consumed by report clients.
+    result["spend_usd"] = result["spend"] if result.get("spend_currency") == "USD" else None
+    return result
+
+
+def ads_period_coverage(dump, tables):
+    requested = _iso_dates(dump.start, dump.end)
+    available_until = _server_available_until(dump)
+    by_table = {}
+    for name, rows in tables.items():
+        actual = sorted({str(row.get("date") or "")[:10] for row in rows if row.get("date")})
+        missing = [day for day in requested if day not in actual]
+        missing_reasons = [{"date": day, "reason": ("after_server_range" if available_until and day > available_until
+                                                       else "no_raw_rows" if available_until else "unknown")}
+                           for day in missing]
+        by_table[name] = {"rows": len(rows), "first_date": actual[0] if actual else None,
+                          "last_date": actual[-1] if actual else None, "covered_dates": actual,
+                          "missing_dates": missing, "missing_date_reasons": missing_reasons,
+                          **({"reason": "no_raw_rows"} if not rows else {})}
+    # Account rows are the only account-total authority; campaign/product/keyword tables may be sparse by nature.
+    covered = by_table["account_day"]["covered_dates"]
+    missing = by_table["account_day"]["missing_dates"]
+    reasons = [{"date": day, "reason": ("after_server_range" if available_until and day > available_until
+                                                   else "no_raw_rows" if available_until else "unknown")}
+               for day in missing]
+    return {"report_timezone": "America/Los_Angeles",
+            "server_timezone_note": "서버 메타에 시간대 없음",
+            "requested_dates": requested, "covered_dates": covered, "missing_dates": missing,
+            "missing_date_reasons": reasons, "table_coverage": by_table,
+            "server_available_until": available_until,
+            **({"incomplete": True, "reason": "partial_period"} if missing else {})}
 
 
 def range_completeness(dump):
@@ -851,7 +973,8 @@ def cmd_ads_products(dump, a):
 
 def conversion_summary(dump, rows):
     camp = [r for r in ar.daily(dump, "campaign") if str(r["raw"].get("campaignType") or "") == "51"]
-    camp_cost = ar.total(camp, "spend")
+    camp_metrics = ar.metrics(camp)
+    camp_cost = camp_metrics["spend"] if camp_metrics["spend_currency"] == "USD" else None
     camp_conv = ar.total(camp, "conversions")
     kept = [c for c in rows if not is_true(c["is_repeat"]) and not is_true(c["is_punish"])]
     has_channel = any("channelDisplay" in r for r in dump.ad_tables.get(CONV_TABLE, []))
@@ -859,6 +982,8 @@ def conversion_summary(dump, rows):
             "campaign_table_conversions": camp_conv, "campaign_table_l3plus": ar.total(camp, "l3plus_inquiries"),
             "campaign_table_source": "실측: %s cvr3·l3PlusCvr3 일별 합 (화면 Conversions·L3+ 와 같은 표)" % CAMPAIGN_TABLES[0],
             "campaign_spend_usd": r2(camp_cost),
+            "campaign_spend_by_currency": camp_metrics["spend_by_currency"],
+            "campaign_spend_usd_reason": camp_metrics["usd_reason"],
             **ar.ratio("spend_per_conversion_usd", "conversion_cost_sum", "conversion_count", camp_cost, camp_conv),
             "detail_rows": len(rows),
             "detail_l3plus_buyer_level": sum(1 for c in rows if l3plus(c["buyer_level"])),
@@ -1525,7 +1650,13 @@ def zero_notices(dump, command):
         if not rows:
             out.append("안내: 이 기간(%s) 광고 일별표 0행 — 광고 기록 없음" % period)
         elif all(v == 0 for v in cost) and all(v == 0 for v in clicks):
-            out.append("안내: 이 기간(%s) 광고비·클릭 0(운영 상태는 별도 raw 필요) — 계정·캠페인·상품 일별표 %d행이 전부 0" % (period, len(rows)))
+            account = daily_output(dump, "account")
+            requested = _iso_dates(dump.start, dump.end)
+            covered = sorted({r["date"] for r in account})
+            missing = [day for day in requested if day not in covered]
+            suffix = ("covered %d일 0, %s 미집계" % (len(covered), ",".join(missing))) if missing else "%d일 전부 0" % len(covered)
+            out.append("안내: 이 기간(%s) 광고비·클릭 %s(운영 상태는 별도 raw 필요) — 계정·캠페인·상품 일별표 %d행" %
+                       (period, suffix, len(rows)))
     if command in INQUIRY_COMMANDS and not dump.inquiries:
         times = [fnum(it.get("createTime")) for it in dump.inquiries_all if it.get("createTime")]
         if times:
@@ -1602,13 +1733,20 @@ def ratio_evidence(row):
 
 
 def emit(tables, a, *, raw=False):
+    metadata = {"missing_dates", "missing_date_reasons", "covered_dates", "requested_dates",
+                "period_totals", "table_coverage", "report_timezone", "server_timezone_note",
+                "server_available_until", "incomplete", "reason", "period_total_basis",
+                "seven_day_totals", "account_spend_basis"}
     if not raw and getattr(a, "command", None) not in ADS_EXTRA_COMMANDS:
-        tables = {k: [ratio_evidence(r) for r in v] if isinstance(v, list) else v for k, v in tables.items()}
+        tables = {k: [ratio_evidence(r) for r in v] if isinstance(v, list) and all(isinstance(r, dict) for r in v) else v
+                  for k, v in tables.items()}
     if a.out:
         os.makedirs(a.out, exist_ok=True)
         for name, rows in tables.items():
-            if name in ("_head", "_exit"):
+            if name in ("_head", "_exit") or name in metadata:
                 continue
+            if not (isinstance(rows, list) and all(isinstance(row, dict) for row in rows)) and not (name.startswith("_") and isinstance(rows, str)):
+                continue  # JSON metadata is not a CSV table.
             path = os.path.join(a.out, name[1:] if name.startswith("_") else name + ".csv")
             with open(path, "w", newline="", encoding="utf-8") as fh:
                 fh.write(rows if isinstance(rows, str) else to_csv(rows) if rows else "")
@@ -1619,11 +1757,19 @@ def emit(tables, a, *, raw=False):
         print(json.dumps(data, ensure_ascii=False, indent=1, default=str))
     elif a.format == "csv":
         for name, rows in data.items():
+            if name in metadata:
+                continue
+            if not (isinstance(rows, list) and all(isinstance(row, dict) for row in rows)):
+                continue
             if len(data) > 1:
                 print("# " + name)
             sys.stdout.write(to_csv(rows) if rows else "")
     else:
         for name, rows in data.items():
+            if name in metadata:
+                continue
+            if not (isinstance(rows, list) and all(isinstance(row, dict) for row in rows)):
+                continue
             sys.stdout.write(to_table(name, rows, a.limit or 30))
         for name, text in tables.items():
             if name.startswith("_") and name not in ("_head", "_exit"):

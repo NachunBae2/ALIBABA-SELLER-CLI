@@ -19,6 +19,7 @@ Read-only task tools and their bundled skills cover onboarding, weekly ads and w
 The CLI runs with --transport api, so a gateway call never loops back into the gateway.
 """
 from datetime import date
+import ast
 from hashlib import sha256
 import json
 import os
@@ -48,8 +49,38 @@ DEFAULT_ACCOUNT = "thedozers"
 BLOCKED_ACCOUNTS = ("wonnischoice", "linea")
 ACCOUNT = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+def _auth_reason_next():
+    """Read the Python-owned registry without maintaining an MCP-side copy."""
+    roots = [Path(HERE)]
+    config_path = Path(os.environ.get("SELLER_GW_CONFIG") or Path(HERE) / "config.json")
+    try:
+        roots.append(Path(json.loads(config_path.read_text(encoding="utf-8"))["SELLER_CLI"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    try:
+        candidates = (ancestor / "engine" / "auth_reasons.py"
+                      for root in roots for ancestor in (root, *root.parents))
+        registry = next(path for path in candidates if path.is_file())
+        tree = ast.parse(registry.read_text(encoding="utf-8"), filename=str(registry))
+        assignment = next(node for node in tree.body if isinstance(node, ast.Assign)
+                          and any(isinstance(target, ast.Name) and target.id == "AUTH_REASONS"
+                                  for target in node.targets))
+        value = ast.literal_eval(assignment.value)
+        return {reason: fields["next"] for reason, fields in value.items()}
+    except (OSError, SyntaxError, ValueError, TypeError, KeyError, AttributeError, StopIteration) as exc:
+        print("warning: auth reason registry unavailable; forwarding reason codes without next (%s)" %
+              type(exc).__name__, file=sys.stderr)
+        return {}
+
+
+AUTH_REASON_NEXT = _auth_reason_next()
 JOB_ID = re.compile(r"^[0-9a-f]{12}$")
+<<<<<<< HEAD
 RUNS = os.environ.get("SELLER_GW_RUNS", os.path.join(HERE, "runs"))
+=======
+AUTH_REASON = re.compile(r"^[a-z][a-z0-9_]{2,40}$")
+RUNS = os.path.join(HERE, "runs")
+>>>>>>> origin/main
 SKILLS_EXTENSION = "io.modelcontextprotocol/skills"
 SKILL_URIS = {
     f"skill://{name}/SKILL.md": name
@@ -93,9 +124,11 @@ TASK_TOOLS = {
     "seller_onboarding_guidance": (
         "운영자에게 안내할 인증·인허가 서류 등록 및 심사 확인 절차를 반환합니다.", ()),
     "seller_weekly_ads": (
-        "지정한 연속 7일의 광고 실적표를 조회합니다. 기간은 미국 태평양 날짜입니다.", ("account", "start", "end")),
+        "지정한 연속 7일의 광고 실적표를 조회합니다. report_timezone은 America/Los_Angeles입니다.", ("account", "start", "end")),
     "seller_weekly_report": (
-        "지정한 연속 7일의 광고·상점·문의 리포트 원천표와 조회 상태를 반환합니다.", ("account", "start", "end")),
+        "지정한 연속 7일의 광고·상점·문의 리포트 원천표와 조회 상태를 반환합니다. 광고 report_timezone은 America/Los_Angeles입니다.", ("account", "start", "end")),
+    "seller_campaigns": (
+        "지정 기간의 읽기 전용 캠페인 설정과 일별 성과를 반환합니다.", ("account", "start", "end")),
     "seller_inquiry_list": ("문의 목록을 읽습니다.", ("account",)),
     "seller_inquiry_messages": ("문의 대화 이력을 읽습니다.", ("account", "inquiry_id")),
     "seller_inquiry_draft": ("문의 답장 초안을 만들되 발송하지 않습니다.", ("account", "inquiry_id")),
@@ -320,6 +353,25 @@ def _pattern(text):
     return "\\n".join(x.strip() for x in text.splitlines() if x.strip())[-1500:]
 
 
+def auth_failure(stderr, rc=None):
+    """Last valid auth contract line wins; unrelated JSON diagnostics are ignored."""
+    if not rc:
+        return {}
+    for line in reversed((stderr or "").splitlines()):
+        try:
+            value = json.loads(line)
+        except ValueError:
+            continue
+        reason = value.get("auth_reason") if isinstance(value, dict) else None
+        if not isinstance(reason, str):
+            continue
+        if not AUTH_REASON_NEXT:
+            return {"auth_reason": reason}
+        if reason in AUTH_REASON_NEXT:
+            return {"auth_reason": reason, "next": AUTH_REASON_NEXT[reason]}
+    return {}
+
+
 def _count(data):
     """(mode, n) of the rows in one CLI JSON answer, so the caller can compare two runs.
     'list' = len of the first row list found, 'flat' = items of a flat row object."""
@@ -351,9 +403,16 @@ def execute_cli(argv, require_full_week=False):
         passed = {"mode": _count(data)[0], "rows": _count(data)[1], "stderr": _pattern(proc.stderr)}
         out = {"success": proc.returncode == 0, "rc": proc.returncode, "data": data,
                "stdout": proc.stdout, "stderr": proc.stderr[-20000:], "passed": passed}
-        if require_full_week and out["success"] and "아직 집계 전" in proc.stderr:
-            out.update(success=False, reason="period_clipped")
+        out.update(auth_failure(proc.stderr, proc.returncode))
+        if require_full_week and out["success"]:
+            missing = data.get("missing_dates") if isinstance(data, dict) else None
+            if missing:
+                out.update(success=False, reason="partial_period", incomplete=True)
+            elif "아직 집계 전" in proc.stderr:  # compatibility fallback for older CLI output
+                out.update(success=False, reason="period_clipped", incomplete=True)
     except subprocess.TimeoutExpired:
+        # A timeout has no child return code and may leave a partial stderr line; do not
+        # promote an unconfirmed auth reason from a process that did not finish.
         out = {"success": False, "rc": None, "reason": "timeout_1800s", "data": None}
     except OSError as e:
         out = {"success": False, "rc": None, "reason": type(e).__name__, "data": None}
@@ -435,19 +494,47 @@ def weekly_report(node, cli, account, start, end):
         data = output["data"]
         rows = data.get(table) if isinstance(data, dict) else None
         reason = None
-        if not output["success"]:
+        auth_reason = output.get("auth_reason")
+        trusted_auth = isinstance(auth_reason, str) and auth_reason in AUTH_REASON_NEXT
+        if output["rc"] == 3:
+            stderr = output.get("stderr", "")
+            range_incomplete = ("range tables short of totalRows" in stderr or
+                                bool(re.search(r'"rangeIncomplete"\s*:\s*true|rangeIncomplete\s*=\s*true',
+                                               stderr)))
+            reason = ("auth_failed" if trusted_auth else
+                      "incomplete" if range_incomplete else "incomplete_or_auth")
+        elif not output["success"]:
             reason = output.get("reason", "read_failed")
         elif not isinstance(rows, list):
             reason = "missing_table"
         elif "아직 집계 전" in output["stderr"]:
             reason = "period_clipped"
+        notices = [line.strip() for line in output.get("stderr", "").splitlines() if "안내:" in line]
         sections[table] = {"source": command, "success": reason is None, "rc": output["rc"],
                            "rows": rows if reason is None else None}
+        if notices:
+            sections[table]["notices"] = notices
+        if command == "ads report" and isinstance(data, dict):
+            campaign_rows = data.get("campaign_day")
+            sections[table]["account_spend_basis"] = "campaign_day sum (account tables overlap by source_table)"
+            sections[table]["campaign_day"] = campaign_rows if isinstance(campaign_rows, list) else None
+            for key in ("report_timezone", "server_timezone_note", "server_available_until",
+                        "covered_dates", "missing_dates", "missing_date_reasons", "table_coverage",
+                        "incomplete", "period_total_basis", "period_totals", "seven_day_totals"):
+                if key in data:
+                    sections[table][key] = data[key]
+            if data.get("missing_dates"):
+                sections[table].update(success=False, reason="partial_period", incomplete=True)
         if reason:
             sections[table]["reason"] = reason
+            if trusted_auth:
+                sections[table].update(auth_reason=auth_reason, next=AUTH_REASON_NEXT[auth_reason])
     success = all(section["success"] for section in sections.values())
-    return {"success": success, "rc": 0 if success else 1,
-            "data": {"requested_period": {"start": start, "end": end}, "sections": sections}}
+    answer = {"success": success, "rc": 0 if success else 1,
+              "data": {"requested_period": {"start": start, "end": end}, "sections": sections}}
+    auth = next((section for section in sections.values() if section.get("auth_reason")), {})
+    answer.update({key: auth[key] for key in ("auth_reason", "next") if key in auth})
+    return answer
 
 
 def task_tool(name, args):
@@ -468,8 +555,24 @@ def task_tool(name, args):
         extra = [] if name == "seller_inquiry_list" else ["--inquiry-id", args["inquiry_id"]]
         return grouped_cli({"program": "inquiry", "command": command, "args": extra, "account": account})
     start, end = args["start"], args["end"]
+    if name == "seller_campaigns":
+        try:
+            valid_range = bool(DATE.fullmatch(start) and DATE.fullmatch(end) and
+                               date.fromisoformat(start) <= date.fromisoformat(end))
+        except ValueError:
+            valid_range = False
+        if not valid_range:
+            return result({"success": False, "reason": "valid_date_range_required"}, True)
+        if any(command not in read_commands() for command in ("ads campaigns", "ads report")):
+            return result({"success": False, "reason": "not_a_read_command"}, True)
+        node, cli = cli_argv()
+        if not cli or not os.path.isfile(cli):
+            return result({"success": False, "reason": "cli_missing", "detail": "alibaba-accio attach"}, True)
+        return start_job(uuid.uuid4().hex[:12], name, campaign_report, node, cli, account, start, end)[1]
     try:
-        is_week = DATE.fullmatch(start) and DATE.fullmatch(end) and (date.fromisoformat(end) - date.fromisoformat(start)).days == 6
+        start_date = date.fromisoformat(start)
+        is_week = (DATE.fullmatch(start) and DATE.fullmatch(end) and
+                   (date.fromisoformat(end) - start_date).days == 6)
     except ValueError:
         is_week = False
     if not is_week:
@@ -482,6 +585,72 @@ def task_tool(name, args):
     if not cli or not os.path.isfile(cli):
         return result({"success": False, "reason": "cli_missing", "detail": "alibaba-accio attach"}, True)
     return start_job(uuid.uuid4().hex[:12], name, weekly_report, node, cli, account, start, end)[1]
+
+
+def campaign_report(node, cli, account, start, end):
+    """Combine only allowlisted read commands; never invoke an ads writer."""
+    outputs = {}
+    for command in ("ads campaigns", "ads report"):
+        argv = read_argv(node, cli, command, account) + ["--json", "--start", start, "--end", end]
+        outputs[command] = execute_cli(argv)
+    campaigns = (outputs["ads campaigns"].get("data") or {}).get("campaigns")
+    days = (outputs["ads report"].get("data") or {}).get("campaign_day")
+    success = all(out.get("success") for out in outputs.values()) and isinstance(campaigns, list) and isinstance(days, list)
+    performance = {}
+    for row in days or []:
+        performance.setdefault(str(row.get("campaign_id") or ""), []).append(row)
+    def attach(campaign, rows):
+        currency_rows = {}
+        unknown = missing_cost = 0
+        for row in rows:
+            if row.get("spend") is None:
+                cost_reason = str(row.get("cost_reason") or "")
+                if cost_reason in ("missing_cost", "no_cost_field"):
+                    missing_cost += 1
+                else:
+                    # A present currency does not make an unparseable amount usable.
+                    unknown += 1
+                continue
+            code = row.get("spend_currency") or ""
+            unknown += not bool(code)
+            currency_rows.setdefault(code, []).append(row["spend"])
+        by_currency = {code: sum(values) for code, values in sorted(currency_rows.items())}
+        known = [code for code in by_currency if code]
+        currency = known[0] if len(known) == 1 and not unknown else ""
+        spend = by_currency.get(currency) if currency and not missing_cost else None
+        return {**campaign, "campaign_day": rows,
+                "period_spend": spend, "period_spend_currency": currency,
+                "period_spend_by_currency": by_currency,
+                "period_spend_unknown_currency_rows": unknown,
+                "period_spend_missing_cost_rows": missing_cost,
+                "period_spend_partial": bool(unknown or missing_cost),
+                **({"period_spend_reason": "no_raw_rows"} if not rows else {})}
+
+    joined = [attach(campaign, performance.get(str(campaign.get("campaign_id") or ""), []))
+              for campaign in campaigns or []]
+    known = {str(c.get("campaign_id") or "") for c in campaigns or []}
+    joined.extend(attach({"campaign_id": cid, "campaign_title": "", "campaign_title_reason": "campaign_not_found"}, rows)
+                  for cid, rows in performance.items() if cid not in known)
+    ads = outputs["ads report"].get("data") or {}
+    partial = bool(ads.get("missing_dates"))
+    def safe_stderr(value):
+        value = re.sub(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", "[email]", str(value or ""))
+        value = re.sub(r"(?:/Users/|/home/|/root/|[A-Za-z]:\\Users\\)[^\s:'\"]+", "[home]", value)
+        value = re.sub(r"(?i)\b(token|cookie|secret)\s*=\s*[^\s,;]+", r"\1=[redacted]", value)
+        return value[-500:]
+    failures = {command: {**{key: out.get(key) for key in ("success", "rc", "reason") if key in out},
+                          **({"stderr": safe_stderr(out.get("stderr"))} if "stderr" in out else {})}
+                for command, out in outputs.items() if not out.get("success")}
+    return {"success": success and not partial, "rc": 0 if success and not partial else 1,
+            **({"reason": "source_failed"} if failures else
+               {"reason": "partial_period", "incomplete": True} if partial else {}),
+            **({"incomplete": True} if partial else {}), "data": {
+        "requested_period": {"start": start, "end": end}, "campaigns": joined,
+        "join_key": "campaign_id", "sources": ["ads campaigns", "ads report"],
+        **({"source_failures": failures} if failures else {}),
+        **{key: ads[key] for key in ("report_timezone", "server_timezone_note", "server_available_until",
+                                     "covered_dates", "missing_dates", "missing_date_reasons", "table_coverage",
+                                     "period_total_basis") if key in ads}}}
 
 
 class InvalidParams(ValueError):

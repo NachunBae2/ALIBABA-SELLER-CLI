@@ -52,7 +52,9 @@ def write_dump(pages, start="2026-07-01", end="2026-07-31"):
 
 CAMPAIGNS = {"url": "https://www2.alibaba.com/api/campaign/type/allList", "json": {"data": {"51": [
     {"id": 9001, "title": "fixture campaign", "subType": "ggs_ai_whole_site",
-     "properties": {"maxPrice": 19.84, "bidType": 4, "optimizeTarget": "whole_site_fb", "budget": 600}}]}}}
+     "onlineStatus": 1, "settleStatus": "fixture-settled", "weekBudgetStatus": "fixture-week",
+     "properties": {"maxPrice": 19.84, "bidType": 4, "optimizeTarget": "whole_site_fb", "budget": 600}},
+    {"id": 9002, "title": "unknown status fixture", "onlineStatus": 77, "properties": {}}]}}}
 
 
 def run(command, dirs, **kw):
@@ -114,7 +116,38 @@ class AdsProducts(unittest.TestCase):
         self.assertEqual({r["product_id"]: r["clicks"] for r in rows}, {"100": 10, "200": 30})
 
 
+class AdsCurrencyAndCampaignIdentity(unittest.TestCase):
+    def test_currency_is_preserved_and_usd_derivatives_are_currency_safe(self):
+        table = "component_ggs_whole_site_offline_campaign"
+        rows = [campaign_row("9001", "2026-07-01", "US$ 1,234.56", 2, 1),
+                campaign_row("9002", "2026-07-02", "CN¥ 88.00", 2, 1),
+                campaign_row("9003", "2026-07-03", "KRW 12,000", 0, 0),
+                campaign_row("9004", "2026-07-04", 0, 0, 0),
+                {**campaign_row("9005", "2026-07-05", 1, 1, 0), "cost": m(None)}]
+        d = write_dump({"ads-report": [range_record(table, rows)], "ads-campaigns": [CAMPAIGNS]})
+        got = {r["campaign_id"]: r for r in run("ads-daily", [d], level="campaign")["ad_daily"]}
+        self.assertEqual((got["9001"]["spend"], got["9001"]["spend_currency"], got["9001"]["spend_usd"]),
+                         (1234.56, "USD", 1234.56))
+        self.assertEqual((got["9002"]["spend"], got["9002"]["spend_currency"], got["9002"]["spend_usd"]),
+                         (88.0, "CNY", None))
+        self.assertEqual(got["9002"]["cost_reason"], "non_usd_currency")
+        self.assertEqual((got["9003"]["spend"], got["9003"]["spend_currency"]), (12000.0, "KRW"))
+        self.assertEqual((got["9004"]["spend"], got["9004"]["spend_currency"]), (0.0, "USD"))
+        self.assertIsNone(got["9005"]["spend"])
+        self.assertIn("cost/costStr", got["9005"]["cost_reason"])
 
+    def test_campaign_name_status_and_raw_status_fields_are_exposed(self):
+        d = write_dump({"ads-report": [range_record("component_ggs_whole_site_offline_campaign", [
+            campaign_row("9001", "2026-07-01", 1, 1, 0), campaign_row("9999", "2026-07-01", 1, 1, 0)])],
+            "ads-campaigns": [CAMPAIGNS]})
+        daily = {r["campaign_id"]: r for r in run("ads-report", [d])["campaign_day"]}
+        self.assertEqual(daily["9001"]["campaign_title"], "fixture campaign")
+        self.assertEqual(daily["9999"]["campaign_title_reason"], "campaign_not_found")
+        campaigns = {r["campaign_id"]: r for r in run("ads-campaigns", [d])["campaigns"]}
+        self.assertEqual(campaigns["9001"]["online_status_label"], "켜짐")
+        self.assertEqual(campaigns["9001"]["settle_status"], "fixture-settled")
+        self.assertEqual(campaigns["9001"]["week_budget_status"], "fixture-week")
+        self.assertEqual(campaigns["9002"]["online_status_label"], "unknown")
 
 
 class Inquiries(unittest.TestCase):
@@ -294,6 +327,117 @@ class ZeroNotices(unittest.TestCase):
         d = write_dump({"inquiries": [inq]}, start="2026-08-01", end="2026-08-31")
         line = report.zero_notices(report.Dump([d], "2026-08-01", "2026-08-31"), "inquiry-list")[0]
         self.assertIn("기간 안 문의 0건(마지막 문의 2026-07-01", line)
+
+
+class AdsPeriodCoverage(unittest.TestCase):
+    def account_record(self, days, available_until=None):
+        record = range_record("component_ggs_whole_site_offline_account", [
+            {"timeUs": m(day), "cost": m(0), "clickCnt": m(0), "impsCnt": m(0), "cvr3": m(0)}
+            for day in days])
+        if available_until:
+            record["json"]["data"]["dynamic"] = {"filter": {"data": {"calendar": {
+                "queryResult": {"beginDateTime": "2026-06-08 00:00:00",
+                                "endDateTime": available_until + " 00:00:00"}}}}}
+        return record
+
+    def test_six_of_seven_days_marks_server_range_partial_and_keeps_only_covered_total(self):
+        days = ["2026-11-%02d" % day for day in (30,)] + ["2026-12-%02d" % day for day in range(1, 6)]
+        dump = write_dump({"ads-report": [self.account_record(days, "2026-12-05")]},
+                          start="2026-11-30", end="2026-12-06")
+        out = run("ads-report", [dump], start="2026-11-30", end="2026-12-06")
+        self.assertEqual(out["covered_dates"], days)
+        self.assertEqual(out["missing_dates"], ["2026-12-06"])
+        self.assertEqual(out["missing_date_reasons"], [{"date": "2026-12-06", "reason": "after_server_range"}])
+        self.assertTrue(out["incomplete"])
+        self.assertEqual(out["reason"], "partial_period")
+        self.assertEqual(out["server_available_until"], "2026-12-05")
+        self.assertEqual(out["period_total_basis"], "covered_dates_only")
+        self.assertEqual(out["period_totals"]["spend"], 0)
+        self.assertIsNone(out["seven_day_totals"])
+        self.assertEqual(out["report_timezone"], "America/Los_Angeles")
+        self.assertEqual(out["server_timezone_note"], "서버 메타에 시간대 없음")
+
+    def test_all_seven_days_keeps_complete_total(self):
+        days = ["2026-11-30"] + ["2026-12-%02d" % day for day in range(1, 7)]
+        dump = write_dump({"ads-report": [self.account_record(days, "2026-12-06")]},
+                          start="2026-11-30", end="2026-12-06")
+        out = run("ads-report", [dump], start="2026-11-30", end="2026-12-06")
+        self.assertNotIn("incomplete", out)
+        self.assertEqual(out["missing_dates"], [])
+        self.assertEqual(out["seven_day_totals"]["spend"], 0)
+
+    def test_campaign_five_days_marks_totals_partial_even_when_account_has_seven(self):
+        days = ["2026-11-30"] + ["2026-12-%02d" % day for day in range(1, 7)]
+        campaigns = [campaign_row(1, day, 1, 1, 0) for day in days[:5]]
+        dump = write_dump({"ads-report": [self.account_record(days), range_record(
+            "component_ggs_whole_site_offline_campaign", campaigns)]},
+            start="2026-11-30", end="2026-12-06")
+        out = run("ads-report", [dump], start="2026-11-30", end="2026-12-06")
+        self.assertEqual(out["missing_dates"], days[5:])
+        self.assertEqual(out["period_total_basis"], "covered_dates_only")
+        self.assertEqual(out["table_coverage"]["campaign_day"]["missing_dates"], days[5:])
+
+    def test_fallback_account_source_coverage_uses_only_the_selected_rows(self):
+        days = ["2026-11-30"] + ["2026-12-%02d" % day for day in range(1, 7)]
+        selected = self.account_record(days[:5])
+        other = range_record("component_manual_offline_account", [
+            {"timeUs": m(day), "cost": m(9), "clickCnt": m(1)} for day in days[5:]])
+        dump = write_dump({"ads-report": [selected, other]}, start=days[0], end=days[-1])
+        out = run("ads-report", [dump], start=days[0], end=days[-1])
+        self.assertEqual(out["covered_dates"], days[:5])
+        self.assertEqual(out["missing_dates"], days[5:])
+        self.assertEqual(out["period_total_basis"], "covered_dates_only")
+        self.assertIsNone(out["seven_day_totals"])
+
+    def test_report_out_does_not_write_metadata_csv_files(self):
+        dump = write_dump({}, start="2026-11-30", end="2026-12-06")
+        with tempfile.TemporaryDirectory() as destination:
+            with redirect_stdout(io.StringIO()):
+                report.main(["ads-report", "--from", dump, "--format", "table", "--out", destination])
+            self.assertFalse(os.path.exists(os.path.join(destination, "missing_dates.csv")))
+            self.assertFalse(os.path.exists(os.path.join(destination, "covered_dates.csv")))
+            self.assertTrue(os.path.exists(os.path.join(destination, "campaign_day.csv")))
+
+    def test_empty_campaign_table_does_not_assert_zero_spend(self):
+        days = ["2026-11-30"] + ["2026-12-%02d" % day for day in range(1, 7)]
+        dump = write_dump({"ads-report": [self.account_record(days),
+                                          range_record("component_ggs_whole_site_offline_campaign", [])]},
+                          start="2026-11-30", end="2026-12-06")
+        out = run("ads-report", [dump], start="2026-11-30", end="2026-12-06")
+        self.assertEqual(out["table_coverage"]["campaign_day"]["reason"], "no_raw_rows")
+        self.assertEqual(out["campaign_day"], [])
+
+    def test_totals_are_currency_safe_and_prefer_campaign_over_overlapping_accounts(self):
+        account = lambda table, cost: range_record(table, [
+            {"timeUs": m("2026-07-01"), "cost": m(cost), "clickCnt": m(1)}])
+        campaigns = range_record("component_ggs_whole_site_offline_campaign", [
+            {**campaign_row("1", "2026-07-01", "US$10", 1, 0)},
+            {**campaign_row("2", "2026-07-01", "CNY20", 1, 0)},
+            {**campaign_row("3", "2026-07-01", "EUR ?", 1, 0)},
+        ])
+        dump = write_dump({"ads-report": [
+            account("component_ggs_whole_site_offline_account", 100),
+            account("component_manual_offline_account", 200), campaigns]},
+            start="2026-07-01", end="2026-07-01")
+        out = run("ads-report", [dump], start="2026-07-01", end="2026-07-01")
+        totals = out["period_totals"]
+        self.assertIsNone(totals["spend"])
+        self.assertEqual(totals["spend_by_currency"], {"CNY": 20.0, "USD": 10.0})
+        self.assertEqual(totals["spend_unknown_currency_rows"], 1)
+        self.assertTrue(totals["spend_partial"])
+        self.assertEqual(out["account_spend_basis"], "campaign_day sum (account tables overlap by source_table)")
+
+    def test_ads_report_out_writes_only_tables_not_json_metadata(self):
+        dump = write_dump({"ads-report": [self.account_record(["2026-07-01"])]},
+                          start="2026-07-01", end="2026-07-01")
+        with tempfile.TemporaryDirectory() as out:
+            with redirect_stdout(io.StringIO()):
+                rc = report.main(["ads-report", "--from", dump, "--start", "2026-07-01",
+                                  "--end", "2026-07-01", "--out", out, "--format", "json"])
+            self.assertEqual(rc, 0)
+            self.assertTrue(os.path.exists(os.path.join(out, "account_day.csv")))
+            self.assertFalse(os.path.exists(os.path.join(out, "period_totals.csv")))
+            self.assertFalse(os.path.exists(os.path.join(out, "report_timezone.csv")))
 
 
 def pa_month(month, products):
