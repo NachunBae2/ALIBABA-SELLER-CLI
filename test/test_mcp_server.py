@@ -98,6 +98,20 @@ class McpCoverage(unittest.TestCase):
         with patch.object(MCP, 'AUTH_REASON_NEXT', {}):
             self.assertEqual(MCP.auth_failure(line, 3), {'auth_reason': 'no_browser_session'})
 
+    def test_weekly_report_missing_registry_forwards_string_reason_without_next(self):
+        stderr = json.dumps({'auth_reason': 'standalone_reason', 'next': 'untrusted'})
+        with patch.object(MCP, 'AUTH_REASON_NEXT', {}):
+            auth = MCP.auth_failure(stderr, 3)
+        failed = {'success': False, 'rc': 3, 'data': {'account_day': []},
+                  'stderr': stderr, **auth}
+        ok = {'success': True, 'rc': 0, 'data': {}, 'stderr': ''}
+        with patch.object(MCP, 'execute_cli', side_effect=[failed, ok, ok]):
+            section = MCP.weekly_report('node', 'fixture', account='fixture',
+                                        start='2026-01-04', end='2026-01-10')['data']['sections']['account_day']
+        self.assertEqual(section['reason'], 'auth_failed')
+        self.assertEqual(section['auth_reason'], 'standalone_reason')
+        self.assertNotIn('next', section)
+
     def test_read_tools_preserve_auth_contract_and_redact_secrets(self):
         failure = {"success": False, "rc": 3, "auth_reason": "no_browser_session",
                    "next": "synthetic operator action", "data": None, "stderr": ""}
@@ -136,11 +150,7 @@ class McpCoverage(unittest.TestCase):
         self.assertEqual(names, {'seller_central_read', 'seller_cli',
                                 'seller_ads_locked', 'seller_central_result', 'seller_onboarding_status',
                                 'seller_onboarding_guidance', 'seller_weekly_ads', 'seller_weekly_report',
-<<<<<<< HEAD
-                                'seller_campaigns'})
-=======
                                 'seller_inquiry_list', 'seller_inquiry_messages', 'seller_inquiry_draft'})
->>>>>>> origin/main
         self.assertEqual(len(tools), len(names))
         for entry in tools:
             if entry['name'] in MCP.TASK_TOOLS:
@@ -516,6 +526,8 @@ class SellerTasks(unittest.TestCase):
                                  ('--login 없이 재실행', 'incomplete_or_auth'),
                                  ('date range is fixture', 'incomplete_or_auth')]:
             failed = {'success': False, 'rc': 3, 'data': {'account_day': []}, 'stderr': stderr}
+            if expected == 'auth_failed':
+                failed.update(MCP.auth_failure(stderr, 3))
             ok = {'success': True, 'rc': 0, 'data': {}, 'stderr': ''}
             with patch.object(MCP, 'execute_cli', side_effect=[failed, ok, ok]):
                 section = MCP.weekly_report('node', 'fixture', **self.week)['data']['sections']['account_day']
@@ -524,7 +536,8 @@ class SellerTasks(unittest.TestCase):
                 self.assertEqual(section['auth_reason'], 'session_expired')
 
     def test_rc3_rejects_unstructured_auth_reasons_without_forwarding_them(self):
-        for value in (['session_expired'], {'reason': 'session_expired'}, 3, 'Bad Reason!'):
+        for value in (['session_expired'], {'reason': 'session_expired'}, 3, None,
+                      'cookie_expired', 'Bad Reason!'):
             failed = {'success': False, 'rc': 3, 'data': {'account_day': []},
                       'stderr': json.dumps({'auth_reason': value})}
             ok = {'success': True, 'rc': 0, 'data': {}, 'stderr': ''}

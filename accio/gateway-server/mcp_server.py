@@ -111,16 +111,10 @@ TASK_TOOLS = {
     "seller_weekly_ads": (
         "지정한 연속 7일의 광고 실적표를 조회합니다. report_timezone은 America/Los_Angeles입니다.", ("account", "start", "end")),
     "seller_weekly_report": (
-<<<<<<< HEAD
         "지정한 연속 7일의 광고·상점·문의 리포트 원천표와 조회 상태를 반환합니다. 광고 report_timezone은 America/Los_Angeles입니다.", ("account", "start", "end")),
-    "seller_campaigns": (
-        "지정 기간의 읽기 전용 캠페인 설정과 일별 성과를 반환합니다.", ("account", "start", "end")),
-=======
-        "지정한 연속 7일의 광고·상점·문의 리포트 원천표와 조회 상태를 반환합니다.", ("account", "start", "end")),
     "seller_inquiry_list": ("문의 목록을 읽습니다.", ("account",)),
     "seller_inquiry_messages": ("문의 대화 이력을 읽습니다.", ("account", "inquiry_id")),
     "seller_inquiry_draft": ("문의 답장 초안을 만들되 발송하지 않습니다.", ("account", "inquiry_id")),
->>>>>>> origin/main
 }
 TOOLS.extend({
     "name": name,
@@ -391,18 +385,13 @@ def execute_cli(argv, require_full_week=False):
         passed = {"mode": _count(data)[0], "rows": _count(data)[1], "stderr": _pattern(proc.stderr)}
         out = {"success": proc.returncode == 0, "rc": proc.returncode, "data": data,
                "stdout": proc.stdout, "stderr": proc.stderr[-20000:], "passed": passed}
-<<<<<<< HEAD
+        out.update(auth_failure(proc.stderr, proc.returncode))
         if require_full_week and out["success"]:
             missing = data.get("missing_dates") if isinstance(data, dict) else None
             if missing:
                 out.update(success=False, reason="partial_period", incomplete=True)
             elif "아직 집계 전" in proc.stderr:  # compatibility fallback for older CLI output
                 out.update(success=False, reason="period_clipped", incomplete=True)
-=======
-        out.update(auth_failure(proc.stderr, proc.returncode))
-        if require_full_week and out["success"] and "아직 집계 전" in proc.stderr:
-            out.update(success=False, reason="period_clipped")
->>>>>>> origin/main
     except subprocess.TimeoutExpired:
         # A timeout has no child return code and may leave a partial stderr line; do not
         # promote an unconfirmed auth reason from a process that did not finish.
@@ -487,22 +476,13 @@ def weekly_report(node, cli, account, start, end):
         data = output["data"]
         rows = data.get(table) if isinstance(data, dict) else None
         reason = None
-        auth_reason = None
         if output["rc"] == 3:
             stderr = output.get("stderr", "")
-            for line in stderr.splitlines():
-                try:
-                    notice = json.loads(line)
-                except (TypeError, ValueError):
-                    continue
-                candidate = notice.get("auth_reason") if isinstance(notice, dict) else None
-                # TODO(#56): #56 병합 후 execute_cli output['auth_reason']의 등록표 검증으로 교체.
-                if isinstance(candidate, str) and AUTH_REASON.fullmatch(candidate):
-                    auth_reason = candidate
             range_incomplete = ("range tables short of totalRows" in stderr or
                                 bool(re.search(r'"rangeIncomplete"\s*:\s*true|rangeIncomplete\s*=\s*true',
                                                stderr)))
-            reason = "auth_failed" if auth_reason else "incomplete" if range_incomplete else "incomplete_or_auth"
+            reason = ("auth_failed" if output.get("auth_reason") else
+                      "incomplete" if range_incomplete else "incomplete_or_auth")
         elif not output["success"]:
             reason = output.get("reason", "read_failed")
         elif not isinstance(rows, list):
@@ -527,12 +507,7 @@ def weekly_report(node, cli, account, start, end):
                 sections[table].update(success=False, reason="partial_period", incomplete=True)
         if reason:
             sections[table]["reason"] = reason
-<<<<<<< HEAD
-            if auth_reason:
-                sections[table]["auth_reason"] = auth_reason
-=======
             sections[table].update({key: output[key] for key in ("auth_reason", "next") if key in output})
->>>>>>> origin/main
     success = all(section["success"] for section in sections.values())
     answer = {"success": success, "rc": 0 if success else 1,
               "data": {"requested_period": {"start": start, "end": end}, "sections": sections}}
