@@ -69,7 +69,7 @@ class SellerListingReview4(unittest.TestCase):
             quotas={row[0]:(row[1],row[2]) for row in db.execute("SELECT day,reserved,succeeded FROM daily_quotas")}
         self.assertEqual(quotas,{day:(1,0),"2026-12-08":(0,1),"2026-12-09":(1,0),"2026-12-10":(0,1),"2026-12-11":(0,0)})
 
-    def test_failure_diagnostic_is_sanitized_and_owner_only(self):
+    def _failure_diagnostic(self):
         self.listing.init("bad")
         folder=self.listing.root/"inbox"/"bad"
         product=json.loads((folder/"product.json").read_text())
@@ -81,9 +81,17 @@ class SellerListingReview4(unittest.TestCase):
                 with mock.patch.dict(os.environ,{"ALIBABA_SELLER_ALLOW_PUBLISH":"owner-approved"}):
                     with self.assertRaises(ListingError): self.listing.upload("bad",confirm=True)
         finally: os.umask(old)
-        diagnostic=self.listing.root/"failed"/"bad"/"error.txt"
-        self.assertEqual(stat.S_IMODE(diagnostic.stat().st_mode),0o600)
+        return self.listing.root/"failed"/"bad"/"error.txt"
+
+    def test_failure_diagnostic_is_sanitized(self):
+        diagnostic=self._failure_diagnostic()
         self.assertEqual(diagnostic.read_text(),"stable_code: clean message next line\n")
+
+    # Windows does not implement POSIX permission mode bits.
+    @unittest.skipIf(os.name == "nt", "POSIX owner-only mode bits are unavailable on Windows")
+    def test_failure_diagnostic_is_owner_only(self):
+        diagnostic=self._failure_diagnostic()
+        self.assertEqual(stat.S_IMODE(diagnostic.stat().st_mode),0o600)
 
 
 if __name__ == "__main__": unittest.main()

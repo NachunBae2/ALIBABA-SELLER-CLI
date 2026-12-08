@@ -129,7 +129,7 @@ class Listing:
         cx.executescript("""
         CREATE TABLE IF NOT EXISTS products(product_key TEXT PRIMARY KEY,status TEXT NOT NULL DEFAULT 'new',product_id TEXT,title TEXT,error TEXT,updated_at TEXT);
         CREATE TABLE IF NOT EXISTS images(product_key TEXT,position INTEGER,file_name TEXT,sha256 TEXT,photobank_url TEXT,PRIMARY KEY(product_key,position));
-        CREATE TABLE IF NOT EXISTS uploads(id INTEGER PRIMARY KEY AUTOINCREMENT,product_key TEXT,idempotency_key TEXT UNIQUE,status TEXT,product_id TEXT,created_at TEXT);
+        CREATE TABLE IF NOT EXISTS uploads(id INTEGER PRIMARY KEY AUTOINCREMENT,product_key TEXT,idempotency_key TEXT UNIQUE,operation TEXT NOT NULL DEFAULT 'legacy',status TEXT,product_id TEXT,created_at TEXT);
         CREATE TABLE IF NOT EXISTS api_calls(id INTEGER PRIMARY KEY AUTOINCREMENT,path TEXT,status TEXT,duration_ms INTEGER,request_hash TEXT,called_at TEXT);
         CREATE TABLE IF NOT EXISTS keywords(id INTEGER PRIMARY KEY,keyword TEXT NOT NULL,keyword_norm TEXT NOT NULL,topic TEXT NOT NULL,source TEXT NOT NULL,source_date TEXT NOT NULL,source_file TEXT,search_index REAL,search_index_change_pct REAL,click_rate_pct REAL,click_rate_change_pct REAL,seller_scale_index REAL,seller_scale_change_pct REAL,trend_score REAL,synthetic INTEGER NOT NULL DEFAULT 0,collected_at TEXT,organic_score REAL,UNIQUE(topic,keyword_norm,source_date));
         CREATE TABLE IF NOT EXISTS listing_products(product_key TEXT PRIMARY KEY,data_json TEXT NOT NULL,ready INTEGER NOT NULL DEFAULT 0,readiness_json TEXT NOT NULL,locked INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL);
@@ -143,6 +143,11 @@ class Listing:
         if "provenance_json" not in columns: cx.execute("ALTER TABLE combos ADD COLUMN provenance_json TEXT")
         reservation_columns={x[1] for x in cx.execute("PRAGMA table_info(product_reservations)")}
         if "quota_day" not in reservation_columns: cx.execute("ALTER TABLE product_reservations ADD COLUMN quota_day TEXT")
+        upload_columns={x[1] for x in cx.execute("PRAGMA table_info(uploads)")}
+        if "operation" not in upload_columns:
+            # Rows created before this migration cannot safely be attributed to
+            # draft or live publishing, so they deliberately match neither.
+            cx.execute("ALTER TABLE uploads ADD COLUMN operation TEXT NOT NULL DEFAULT 'legacy'")
         try:
             with cx:
                 yield cx
@@ -478,13 +483,15 @@ class Listing:
         if not confirm: return preview
         if os.environ.get("ALIBABA_SELLER_ALLOW_PUBLISH") != "owner-approved": raise ListingError("publish_not_allowed", "ALIBABA_SELLER_ALLOW_PUBLISH=owner-approved is required")
         template=self._verify_shipping_template(template)
-        idem=hashlib.sha256((key+json.dumps(product,sort_keys=True,ensure_ascii=False)).encode()).hexdigest()
+        operation="draft" if draft else "publish"
+        add_path="/icbu/product/schema/add/draft" if draft else "/icbu/product/schema/add"
+        idem=hashlib.sha256(json.dumps({"product_key":key,"product":product,"operation":operation,"path":add_path},sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
         with self._db() as cx:
             prior=cx.execute("SELECT status,product_id FROM uploads WHERE idempotency_key=?",(idem,)).fetchone()
             if prior:
                 if prior["product_id"]: return {"product_key":key,"product_id":prior["product_id"],"duplicate":True,"status":prior["status"]}
                 raise ListingError("ambiguous", "previous response unknown; verify with product get/list", True, True)
-            cx.execute("INSERT INTO uploads(product_key,idempotency_key,status,created_at) VALUES(?,?,?,?)",(key,idem,"pending",datetime.now(timezone.utc).isoformat()))
+            cx.execute("INSERT INTO uploads(product_key,idempotency_key,operation,status,created_at) VALUES(?,?,?,?,?)",(key,idem,operation,"pending",datetime.now(timezone.utc).isoformat()))
         try:
             urls=[]
             for item in validation["images"]:
@@ -497,7 +504,7 @@ class Listing:
                 if not url or not file_id: raise ListingError("timeout_unverified","photobank write response omitted URL or file id",True,True)
                 with self._db() as cx: cx.execute("INSERT OR REPLACE INTO image_cache(md5,photobank_url,file_id) VALUES(?,?,?)",(md5,url,str(file_id)))
                 urls.append({"url":url,"file_id":str(file_id)})
-            xml=self._xml(product,urls,template); add_path="/icbu/product/schema/add/draft" if draft else "/icbu/product/schema/add"
+            xml=self._xml(product,urls,template)
             request=json.dumps({"cat_id":str(product["category_id"]),"xml":xml,"language":product.get("language","en_US")},separators=(",",":"))
             param="param_product_top_publish_request" if draft else "publish_request"
             result=self._call(add_path,{param:request})
@@ -782,6 +789,7 @@ class Listing:
         root=Path(root)
         secure_dir_fd=Listing._secure_dir_fd_available()
         root_fd=None
+        descriptor=None
         try:
             if secure_dir_fd:
                 root_fd=os.open(root,os.O_RDONLY|getattr(os,"O_DIRECTORY",0)|getattr(os,"O_NOFOLLOW",0))
@@ -794,13 +802,28 @@ class Listing:
                 resolved_child=child.resolve(strict=True)
                 if not resolved_child.is_relative_to(resolved_root) or resolved_child.parent != resolved_root:
                     raise ListingError("invalid_image", "image escaped the approved directory")
+                reparse=0x400  # Windows FILE_ATTRIBUTE_REPARSE_POINT
+                before_child=os.lstat(child)
+                cursor=child
+                while True:
+                    before=os.lstat(cursor)
+                    if getattr(before,"st_file_attributes",0) & reparse:
+                        raise ListingError("invalid_image", "image path contains a reparse point")
+                    if cursor == root: break
+                    cursor=cursor.parent
                 descriptor=os.open(resolved_child,os.O_RDONLY)
-            with os.fdopen(descriptor,"rb") as stream: raw=stream.read(MAX_IMAGE+1)
+                opened=os.fstat(descriptor)
+                if (before_child.st_dev,before_child.st_ino)!=(opened.st_dev,opened.st_ino) or getattr(opened,"st_file_attributes",0) & reparse:
+                    raise ListingError("invalid_image", "image identity changed while it was opened")
+            with os.fdopen(descriptor,"rb") as stream:
+                descriptor=None  # fdopen owns and closes the descriptor.
+                raw=stream.read(MAX_IMAGE+1)
         except ListingError:
             raise
         except OSError as error:
             raise ListingError("invalid_image", "image changed or became a symbolic link") from error
         finally:
+            if descriptor is not None: os.close(descriptor)
             if root_fd is not None: os.close(root_fd)
         if not expected or len(raw)>MAX_IMAGE or hashlib.sha256(raw).hexdigest()!=expected:
             raise ListingError("invalid_image", "image changed after workbook approval")
@@ -964,8 +987,25 @@ class Listing:
         product_id=str(product_id or (result.get("product_id") if isinstance(result,dict) else "") or "")
         if not re.fullmatch(r"[A-Za-z0-9_-]+",product_id): raise ListingError("timeout_unverified","publish response omitted product identity",True,True)
         check=self._call("/icbu/product/get",{"product_id":product_id})
-        if not isinstance(check,dict) or check.get("title")!=claimed["title"]: raise ListingError("readback_mismatch","remote product could not be verified",True,True)
+        if not self._readback_matches(check,claimed["title"],source["category_id"],urls):
+            raise ListingError("readback_mismatch","remote product did not confirm title, category, and every image identity",True,True)
         return {"ok":True,"product_id":product_id,"detail":json.dumps({"schema_sha256":schema_hash},separators=(",",":"))}
+
+    @staticmethod
+    def _readback_matches(check, title, category_id, images):
+        """Require conclusive equality; an omitted readback field is not success."""
+        if not isinstance(check,dict): return False
+        returned_title=check.get("title",check.get("subject"))
+        returned_category=check.get("category_id",check.get("categoryId",check.get("cat_id")))
+        returned_images=check.get("images")
+        if returned_title!=title or str(returned_category)!=str(category_id) or not isinstance(returned_images,list) or len(returned_images)!=len(images):
+            return False
+        def identity(item):
+            if not isinstance(item,dict): return None
+            url=item.get("photobank_url") or item.get("photobankUrl") or item.get("url")
+            file_id=item.get("file_id") or item.get("fileId")
+            return (str(url),str(file_id)) if url is not None and file_id is not None else None
+        return [identity(item) for item in returned_images]==[identity(item) for item in images] and all(identity(item) is not None for item in returned_images)
 
     def list(self):
         if not self.db_file.exists(): return {"items":[]}

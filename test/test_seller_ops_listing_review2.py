@@ -28,6 +28,8 @@ class SellerListingReview2(unittest.TestCase):
         with self.assertRaises(ListingError) as caught: self.listing.keywords_import(outside)
         self.assertEqual(caught.exception.code,"invalid_path")
 
+    # Windows does not implement POSIX permission mode bits.
+    @unittest.skipIf(os.name == "nt", "POSIX owner-only mode bits are unavailable on Windows")
     def test_storage_is_owner_only_even_with_permissive_umask(self):
         old=os.umask(0o022)
         try: self.listing.init("mode-test")
