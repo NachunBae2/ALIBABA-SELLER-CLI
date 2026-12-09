@@ -19,11 +19,12 @@ class Review3Tests(unittest.TestCase):
 
     def _combo(self, key="p", status="pending", front=None):
         now=datetime.now(timezone.utc).isoformat(); front=front or key
+        provenance=json.dumps([{"text":front+" item","source_field":"product_name_en","source_value":front+" item"}])
         with self.listing._db() as db:
-            return db.execute("INSERT INTO combos(product_key,front_keyword,back_keyword,title,keywords_field,status,title_key,compact_title,created_at) VALUES(?,?,?,?,?,?,?,?,?)",(key,front,"back",front+" item", "extra",status,front+" item",front+"item",now)).lastrowid
+            return db.execute("INSERT INTO combos(product_key,front_keyword,back_keyword,title,keywords_field,status,title_key,compact_title,created_at,provenance_json) VALUES(?,?,?,?,?,?,?,?,?,?)",(key,front,"back",front+" item", "extra",status,front+" item",front+"item",now,provenance)).lastrowid
 
     def _ready(self,key="p",source=None):
-        now=datetime.now(timezone.utc).isoformat(); source=source or {"code":key}
+        now=datetime.now(timezone.utc).isoformat(); source=dict(source or {"code":key}); source.setdefault("name_en",key+" item")
         with self.listing._db() as db:
             db.execute("INSERT INTO listing_products(product_key,data_json,ready,readiness_json,updated_at) VALUES(?,?,1,'{}',?)",(key,json.dumps(source),now))
 

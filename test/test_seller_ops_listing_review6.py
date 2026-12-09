@@ -41,11 +41,11 @@ class SellerListingReview6(unittest.TestCase):
         root=self.listing.root/"approved"; root.mkdir(); hashes={}
         for name,raw in (("a.jpg",b"a"),("b.jpg",b"b")):
             (root/name).write_bytes(raw); hashes[name]=hashlib.sha256(raw).hexdigest()
-        source={"category_id":"10","language":"en_US","attributes":{},"images":["a.jpg","b.jpg"],"image_hashes":hashes,"image_root":str(root),"price_tiers":[],"moq":1}
+        source={"category_id":"10","language":"en_US","name_en":"Exact title","attributes":{},"images":["a.jpg","b.jpg"],"image_hashes":hashes,"image_root":str(root),"price_tiers":[],"moq":1}
         now=datetime.now(timezone.utc).isoformat()
         with self.listing._db() as db:
             db.execute("INSERT INTO listing_products(product_key,data_json,ready,readiness_json,updated_at) VALUES('p',?,1,'{}',?)",(json.dumps(source),now))
-            combo=db.execute("INSERT INTO combos(product_key,front_keyword,back_keyword,title,keywords_field,status,title_key,compact_title,created_at) VALUES('p','front','back','Exact title','extra','pending','exact title','exacttitle',?)",(now,)).lastrowid
+            combo=db.execute("INSERT INTO combos(product_key,front_keyword,back_keyword,title,keywords_field,status,title_key,compact_title,created_at,provenance_json) VALUES('p','front','back','Exact title','extra','pending','exact title','exacttitle',?,?)",(now,json.dumps([{"text":"Exact title","source_field":"product_name_en","source_value":"Exact title"}]))).lastrowid
         self.listing._write(self.listing.config_file,{"shipping_template_id":"7"})
         return {"id":combo},self.listing.claim(combo)
 

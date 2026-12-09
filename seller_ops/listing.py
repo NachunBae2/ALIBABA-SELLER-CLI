@@ -228,7 +228,10 @@ class Listing:
             wb=ET.fromstring(z.read("xl/workbook.xml")); relroot=ET.fromstring(z.read("xl/_rels/workbook.xml.rels")); rels={x.attrib["Id"]:x.attrib["Target"] for x in relroot}
             result={}
             for sheet in wb.findall(".//m:sheet",ns):
-                target=rels[sheet.attrib["{%s}id"%ns["r"]]]; target="xl/"+target.lstrip("/") if not target.startswith("xl/") else target
+                target=rels[sheet.attrib["{%s}id"%ns["r"]]]
+                # A leading slash is an OPC archive-root target.  Only relative
+                # relationship targets are resolved beside xl/workbook.xml.
+                target=target.lstrip("/") if target.startswith("/") else ("xl/"+target if not target.startswith("xl/") else target)
                 root=ET.fromstring(z.read(target)); rows=[]
                 for row in root.findall(".//m:row",ns):
                     values=[]
@@ -410,11 +413,14 @@ class Listing:
         try: return json.loads(path.read_text(encoding="utf-8")), path.parent
         except FileNotFoundError: raise ListingError("product_not_found", "inbox product.json not found") from None
 
-    def validate(self, key, schema_call=True):
+    def validate(self, key, schema_call=True, persist=True):
         product, folder=self._load_product(key)
         required=("category_id","language","title","attributes","price_tiers","moq","unit","description","images")
         missing=[x for x in required if product.get(x) in (None,"",[],{})]
         if missing: raise ListingError("validation_failed", "missing required customer values: " + ", ".join(missing))
+        # Alibaba accepts at most six schema images.  Reject before any upload
+        # rather than silently publishing a different set than the user gave us.
+        if len(product["images"])>6: raise ListingError("validation_failed", "at most 6 images are allowed")
         if any(x.get("unit_price") in (None, "") or x.get("min_quantity") in (None, "") for x in product["price_tiers"]):
             raise ListingError("validation_failed", "price tiers require customer supplied price and quantity")
         category=str(product["category_id"]); language=str(product["language"])
@@ -446,10 +452,11 @@ class Listing:
             if image.suffix.lower() not in (".jpg",".jpeg",".png") or not image.is_file() or image.stat().st_size > MAX_IMAGE:
                 raise ListingError("invalid_image", f"{name}: image must be jpg/png and at most 5MB")
             rows.append({"position":position,"file_name":name,"sha256":hashlib.sha256(image.read_bytes()).hexdigest()})
-        with self._db() as cx:
-            cx.execute("INSERT OR REPLACE INTO products(product_key,status,title,updated_at) VALUES(?,?,?,?)", (key,"validated",product["title"],datetime.now(timezone.utc).isoformat()))
-            cx.execute("DELETE FROM images WHERE product_key=?",(key,))
-            cx.executemany("INSERT INTO images(product_key,position,file_name,sha256) VALUES(?,?,?,?)", [(key,x["position"],x["file_name"],x["sha256"]) for x in rows])
+        if persist:
+            with self._db() as cx:
+                cx.execute("INSERT OR REPLACE INTO products(product_key,status,title,updated_at) VALUES(?,?,?,?)", (key,"validated",product["title"],datetime.now(timezone.utc).isoformat()))
+                cx.execute("DELETE FROM images WHERE product_key=?",(key,))
+                cx.executemany("INSERT INTO images(product_key,position,file_name,sha256) VALUES(?,?,?,?)", [(key,x["position"],x["file_name"],x["sha256"]) for x in rows])
         return {"valid":True,"product_key":key,"images":rows,"schema_cache":str(cache)}
 
     def _xml(self, product, urls, template):
@@ -475,7 +482,7 @@ class Listing:
 
     def upload(self, key, confirm=False, draft=False):
         product, folder=self._load_product(key)
-        validation=self.validate(key, schema_call=bool(confirm))
+        validation=self.validate(key, schema_call=bool(confirm), persist=bool(confirm))
         config=self._read(self.config_file); template=config.get("shipping_template_id")
         if not template: raise ListingError("shipping_not_ready", "셀러센터에서 물류 템플릿(EMS 포함)을 먼저 만드세요")
         preview_xml=self._xml(product,["photobank://"+x["sha256"] for x in validation["images"]],template)
@@ -562,7 +569,7 @@ class Listing:
         return any(term in padded for term in BLOCKED)
 
     def keywords_import(self, file, source_date=None, allow_sourcing_claims=False):
-        path=self._input_file(file); suffix=path.suffix.lower(); today=datetime.now(timezone.utc).date().isoformat(); rows=[]
+        path=self._input_file(file); suffix=path.suffix.lower(); imported_at=datetime.now(timezone.utc).isoformat(); today=imported_at[:10]; rows=[]
         if suffix==".json":
             doc=json.loads(path.read_text(encoding="utf-8")); raw=doc.get("rows") if isinstance(doc,dict) else None
             if not isinstance(raw,list): raise ListingError("invalid_keyword_json", "JSON requires rows array")
@@ -582,14 +589,14 @@ class Listing:
             header=next((i for i,row in enumerate(data[:20]) if any("keyword" in str(x).lower() or "关键词" in str(x) for x in row)),None)
             if header is None: raise ListingError("header_not_found", "keyword header was not found in first 20 rows")
             for raw in data[header+1:]:
-                if raw and str(raw[0]).strip(): rows.append(self._positional_keyword(raw,path,source_date or today))
+                if raw and str(raw[0]).strip(): rows.append(self._positional_keyword(raw,path,source_date or today,imported_at))
         elif suffix==".xls":
             try: import xlrd
             except ImportError: raise ListingError("xls_reader_missing", "Install the lightweight 'xlrd' package or convert .xls to CSV") from None
             book=xlrd.open_workbook(str(path)); data=[book.sheet_by_index(0).row_values(i) for i in range(book.sheet_by_index(0).nrows)]
             header=next((i for i,row in enumerate(data[:20]) if any("keyword" in str(x).lower() or "关键词" in str(x) for x in row)),None)
             if header is None: raise ListingError("header_not_found", "keyword header was not found in first 20 rows")
-            rows=[self._positional_keyword(x,path,source_date or today) for x in data[header+1:] if x and str(x[0]).strip()]
+            rows=[self._positional_keyword(x,path,source_date or today,imported_at) for x in data[header+1:] if x and str(x[0]).strip()]
         else: raise ListingError("unsupported_keyword_file", "keyword file must be .xls, .csv or .json")
         accepted=[]; blocked=0
         for row in rows:
@@ -615,9 +622,11 @@ class Listing:
                 cx.execute("UPDATE keywords SET organic_score=? WHERE id=?",(score,item[0]))
         return {"imported":len(unique),"blocked":blocked,"file":path.name}
 
-    def _positional_keyword(self,row,path,source_date):
+    def _positional_keyword(self,row,path,source_date,collected_at):
         match=re.search(r"(\d{4}-\d{2}-\d{2})-([^/]+?)\.(?:xls|csv)$",path.name,re.I)
-        return {"keyword":str(row[0]).strip(),"topic":match.group(2) if match else path.stem,"source":"hot_keyword","source_date":match.group(1) if match else source_date,"source_file":path.name,**{name:(row[i] if len(row)>i else None) for i,name in enumerate(("keyword","search_index","search_index_change_pct","click_rate_pct","click_rate_change_pct","seller_scale_index","seller_scale_change_pct")) if i}}
+        # Positional exports have no collection-time column.  Record the actual
+        # import instant rather than inventing a historical measurement time.
+        return {"keyword":str(row[0]).strip(),"topic":match.group(2) if match else path.stem,"source":"hot_keyword","source_date":match.group(1) if match else source_date,"source_file":path.name,"collected_at":collected_at,**{name:(row[i] if len(row)>i else None) for i,name in enumerate(("keyword","search_index","search_index_change_pct","click_rate_pct","click_rate_change_pct","seller_scale_index","seller_scale_change_pct")) if i}}
 
     def keywords_list(self, limit=100, topic=None):
         with self._db() as cx:
@@ -687,6 +696,7 @@ class Listing:
                         reasons.append("invalid-image-sequence")
                     return 0
             image_rows=sorted(images.get(code,[]),key=image_sequence)
+            if len(image_rows)>6: reasons.append("too-many-images")
             image_names=[]; image_hashes={}
             for item in image_rows:
                 name=str(item.get("image_url_or_path","")).strip(); images_root=path.parent/"images"; image=images_root/name
@@ -708,7 +718,14 @@ class Listing:
             elif not all(readiness.values()): outcome="skipped"; reasons=["not-ready:"+",".join(k for k,v in readiness.items() if not v)]
             else: outcome="updated"
             if confirm and outcome in ("updated","skipped"):
-                with self._db() as cx: cx.execute("INSERT INTO listing_products(product_key,data_json,ready,readiness_json,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(product_key) DO UPDATE SET data_json=excluded.data_json,ready=excluded.ready,readiness_json=excluded.readiness_json,updated_at=excluded.updated_at",(code,json.dumps(product,ensure_ascii=False),int(all(readiness.values())),json.dumps(readiness),datetime.now(timezone.utc).isoformat()))
+                with self._db() as cx:
+                    encoded=json.dumps(product,ensure_ascii=False)
+                    previous=cx.execute("SELECT data_json FROM listing_products WHERE product_key=?",(code,)).fetchone()
+                    cx.execute("INSERT INTO listing_products(product_key,data_json,ready,readiness_json,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(product_key) DO UPDATE SET data_json=excluded.data_json,ready=excluded.ready,readiness_json=excluded.readiness_json,updated_at=excluded.updated_at",(code,encoded,int(all(readiness.values())),json.dumps(readiness),datetime.now(timezone.utc).isoformat()))
+                    # Draft/pending approval applies to one exact customer source.
+                    # A changed workbook must be planned and approved again.
+                    if previous and previous[0] != encoded:
+                        cx.execute("DELETE FROM combos WHERE product_key=? AND status IN ('draft','pending')",(code,))
             results.append({"row":index,"product_key":code,"outcome":outcome,"codes":reasons,"readiness":readiness})
         return {"dry_run":not confirm,"updated":sum(x["outcome"]=="updated" for x in results),"skipped":sum(x["outcome"]=="skipped" for x in results),"failed":sum(x["outcome"]=="failed" for x in results),"rows":results}
 
@@ -869,9 +886,9 @@ class Listing:
         return token if changed else None
 
     @staticmethod
-    def _settle_quota(cx, combo, succeeded=False):
+    def _settle_quota(cx, combo, succeeded=False, token=None):
         """Settle the exact quota row claimed; legacy NULL reservations own no row."""
-        reservation=cx.execute("SELECT quota_day FROM product_reservations WHERE combo_id=?",(int(combo),)).fetchone()
+        reservation=cx.execute("SELECT quota_day FROM product_reservations WHERE combo_id=?"+(" AND token=?" if token is not None else ""),(int(combo),token) if token is not None else (int(combo),)).fetchone()
         if reservation and reservation[0] is not None:
             if succeeded:
                 cx.execute("UPDATE daily_quotas SET reserved=max(0,reserved-1),succeeded=succeeded+1 WHERE day=?",(reservation[0],))
@@ -924,11 +941,11 @@ class Listing:
         publisher=publisher or self._publish_combo; run_id=secrets.token_hex(8); results=[]; inflight={}; active=set(); stopped=None; infra_streak=0
         def work(row):
             token=self.claim(row["id"],posts_per_day,product_cap=product_cap)
-            if not token: return {"row":row,"ok":False,"infra":False,"reason":"claim-refused"}
+            if not token: return {"row":row,"token":None,"ok":False,"infra":False,"reason":"claim-refused"}
             try:
-                value=publisher(row,token) or {}; return {"row":row,"ok":bool(value.get("ok")),"infra":bool(value.get("infra")),"reason":value.get("reason"),"product_id":value.get("product_id"),"detail":value.get("detail")}
-            except ListingError as error: return {"row":row,"ok":False,"infra":bool(error.ambiguous),"reason":error.code}
-            except Exception as error: return {"row":row,"ok":False,"infra":False,"reason":type(error).__name__}
+                value=publisher(row,token) or {}; return {"row":row,"token":token,"ok":bool(value.get("ok")),"infra":bool(value.get("infra")),"reason":value.get("reason"),"product_id":value.get("product_id"),"detail":value.get("detail")}
+            except ListingError as error: return {"row":row,"token":token,"ok":False,"infra":bool(error.ambiguous),"reason":error.code}
+            except Exception as error: return {"row":row,"token":token,"ok":False,"infra":False,"reason":type(error).__name__}
         pending=list(queue)
         with ThreadPoolExecutor(max_workers=max(1,min(int(workers),3))) as pool:
             while pending or inflight:
@@ -945,11 +962,12 @@ class Listing:
                     infra_streak=infra_streak+1 if result["infra"] else 0
                     status="published" if result["ok"] else "timeout_unverified" if result["infra"] else "failed"
                     with self._db() as cx:
-                        cx.execute("UPDATE combos SET status=?,alibaba_product_id=?,error=? WHERE id=? AND status='publishing'",(status,result.get("product_id"),result.get("reason"),row["id"]))
+                        token=result.get("token")
+                        changed=0 if token is None else cx.execute("UPDATE combos SET status=?,alibaba_product_id=COALESCE(?,alibaba_product_id),error=? WHERE id=? AND status='publishing' AND reservation_token=?",(status,result.get("product_id"),result.get("reason"),row["id"],token)).rowcount
                         cx.execute("INSERT INTO attempts(run_id,product_key,combo_id,step,ok,infra,reason,alibaba_product_id,detail,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",(run_id,row["product_key"],row["id"],"live",int(result["ok"]),int(result["infra"]),result.get("reason"),result.get("product_id"),result.get("detail"),datetime.now(timezone.utc).isoformat()))
-                        if result["ok"]: self._settle_quota(cx,row["id"],succeeded=True)
-                        elif not result["infra"]: self._settle_quota(cx,row["id"])
-                        if result["ok"] or not result["infra"]: cx.execute("DELETE FROM product_reservations WHERE combo_id=? AND token IS NOT NULL",(row["id"],))
+                        if changed and result["ok"]: self._settle_quota(cx,row["id"],succeeded=True,token=token)
+                        elif changed and not result["infra"]: self._settle_quota(cx,row["id"],token=token)
+                        if changed and (result["ok"] or not result["infra"]): cx.execute("DELETE FROM product_reservations WHERE combo_id=? AND token=?",(row["id"],token))
                     real=len(results); failures=sum(not x["ok"] and not x["infra"] for x in results)
                     if infra_streak>=3: stopped="infra-x3"
                     elif real>=10 and failures/real>.2: stopped="error-rate"
@@ -962,6 +980,11 @@ class Listing:
             claimed=cx.execute("SELECT c.*,p.data_json FROM combos c JOIN listing_products p ON p.product_key=c.product_key JOIN product_reservations r ON r.combo_id=c.id AND r.token=c.reservation_token WHERE c.id=? AND c.reservation_token=? AND c.status='publishing'",(row["id"],token)).fetchone()
         if not claimed: raise ListingError("reservation_lost","publish reservation is no longer valid")
         source=json.loads(claimed["data_json"]); config=self._read(self.config_file)
+        try: provenance=json.loads(claimed["provenance_json"] or "[]")
+        except json.JSONDecodeError: provenance=[]
+        current={"product_name_en":{str(source.get("name_en") or "")},"seed_keywords":{str(x) for x in source.get("seed_keywords",[])}}
+        if not provenance or any(str(item.get("source_value") or "") not in current.get(item.get("source_field"),set()) for item in provenance):
+            raise ListingError("stale_title_provenance","approved title provenance is no longer present in the current source")
         template=config.get("shipping_template_id")
         if not template: raise ListingError("shipping_not_ready","shipping template is required")
         if not source.get("language"): raise ListingError("language_required","workbook language is required")
@@ -991,7 +1014,14 @@ class Listing:
         product_id=(data.get("product_id") or data.get("productId")) if isinstance(data,dict) else None
         product_id=str(product_id or (result.get("product_id") if isinstance(result,dict) else "") or "")
         if not re.fullmatch(r"[A-Za-z0-9_-]+",product_id): raise ListingError("timeout_unverified","publish response omitted product identity",True,True)
-        check=self._normalize_product_get(self._call("/icbu/product/get",{"product_id":product_id}))
+        # Store the accepted remote identity before verification.  From this
+        # point onward no read error can prove that publication did not occur.
+        with self._db() as cx:
+            changed=cx.execute("UPDATE combos SET alibaba_product_id=? WHERE id=? AND status='publishing' AND reservation_token=?",(product_id,row["id"],token)).rowcount
+        if not changed: raise ListingError("reservation_lost","publish reservation is no longer valid",True,True)
+        try: check=self._normalize_product_get(self._call("/icbu/product/get",{"product_id":product_id}))
+        except Exception as error:
+            raise ListingError("timeout_unverified","remote product identity was stored but readback was not verified",True,True) from error
         if not self._readback_matches(check,claimed["title"],source["category_id"],urls):
             raise ListingError("readback_mismatch","remote product did not confirm title, category, and every image identity",True,True)
         return {"ok":True,"product_id":product_id,"detail":json.dumps({"schema_sha256":schema_hash},separators=(",",":"))}
