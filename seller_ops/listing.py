@@ -907,14 +907,27 @@ class Listing:
         with self._db() as cx: source=cx.execute("SELECT data_json FROM listing_products WHERE product_key=?",(row["product_key"],)).fetchone()
         expected=json.loads(source[0]) if source else {}
         exact=[x for x in candidates if " ".join(str(x.get("subject","")).lower().split())==" ".join(row["title"].lower().split()) and str(x.get("category_id"))==str(expected.get("category_id")) and x.get("seller_verified") is True]
-        linked=set()
-        with self._db() as cx: linked={str(x[0]) for x in cx.execute("SELECT alibaba_product_id FROM combos WHERE alibaba_product_id IS NOT NULL")}
+        # A product identity saved after schema/add belongs to this reconciliation
+        # attempt, so it must remain eligible.  Identities belonging to any other
+        # combo still cannot be adopted.
+        with self._db() as cx:
+            linked={str(x[0]) for x in cx.execute("SELECT alibaba_product_id FROM combos WHERE id<>? AND alibaba_product_id IS NOT NULL",(int(combo),))}
         available=[x for x in exact if str(x.get("id")) not in linked]
-        decision="adopt" if len(available)==1 and len(exact)==1 else "release" if not candidates else "ambiguous"
+        stored_id=str(row["alibaba_product_id"]) if row["alibaba_product_id"] is not None else None
+        stored_match=next((x for x in available if str(x.get("id"))==stored_id),None) if stored_id else None
+        if stored_match is not None:
+            adopted=stored_match
+            decision="adopt"
+        elif stored_id:
+            adopted=None
+            decision="release" if not candidates else "ambiguous"
+        else:
+            adopted=available[0] if len(available)==1 and len(exact)==1 else None
+            decision="adopt" if adopted is not None else "release" if not candidates else "ambiguous"
         if confirm and decision!="ambiguous":
             with self._db() as cx:
-                if decision=="adopt": cx.execute("UPDATE combos SET status='published',alibaba_product_id=? WHERE id=? AND status IN ('publishing','timeout_unverified')",(str(available[0]["id"]),int(combo)))
-                else: cx.execute("UPDATE combos SET status='pending',reservation_token=NULL WHERE id=? AND status IN ('publishing','timeout_unverified') AND alibaba_product_id IS NULL",(int(combo),))
+                if decision=="adopt": cx.execute("UPDATE combos SET status='published',alibaba_product_id=? WHERE id=? AND status IN ('publishing','timeout_unverified')",(str(adopted["id"]),int(combo)))
+                else: cx.execute("UPDATE combos SET status='pending',reservation_token=NULL,alibaba_product_id=NULL WHERE id=? AND status IN ('publishing','timeout_unverified')",(int(combo),))
                 self._settle_quota(cx,int(combo),succeeded=decision=="adopt")
                 cx.execute("DELETE FROM product_reservations WHERE combo_id=?",(int(combo),))
         return {"combo":int(combo),"decision":decision,"applied":bool(confirm and decision!="ambiguous"),"dry_run":not confirm}
