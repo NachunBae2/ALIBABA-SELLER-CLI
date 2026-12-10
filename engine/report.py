@@ -1716,15 +1716,11 @@ def cmd_weekly(dump, a):
     ads_ok, ad_reason = _weekly_page_state(dump, "ads-report")
     ads_report = cmd_ads_report(dump, a)
     ad_spend = ad_currency = None
-    account_rows = ads_report.get("account_day", [])
-    by_source = collections.defaultdict(list)
-    for row in account_rows:
-        by_source[row.get("source_table")].append(row)
-    complete_sources = [(source, rows) for source, rows in by_source.items()
-                        if len(rows) == 7 and {row.get("date") for row in rows} == set(requested)]
-    complete_sources.sort(key=lambda item: ("whole_site" not in (item[0] or ""), item[0] or ""))
-    ad_source, ad_rows = complete_sources[0] if complete_sources else (None, [])
-    ad_totals = period_metrics(ad_rows) if ad_rows else None
+    ad_source = "component_ggs_whole_site_offline_account"
+    ad_rows = [row for row in ads_report["account_day"]
+               if row["source_table"] == ad_source and row["source_filters"] == "[]"]
+    complete_days = len(ad_rows) == 7 and {row["date"] for row in ad_rows} == set(requested)
+    ad_totals = period_metrics(ad_rows) if complete_days else None
     source_checks = [check for check in range_completeness(dump)
                      if not check["table"] or check["table"] == ad_source] if ads_ok and ad_rows else []
     if not ads_ok:
@@ -1775,7 +1771,7 @@ def cmd_weekly(dump, a):
         "ad_spend_by_currency": {} if account_reason else (ad_totals or {}).get("spend_by_currency", {}),
         "ad_spend_reason": ad_reason,
         "ad_spend_basis": ("account identity unverified" if account_reason else
-                           "single account_day source_table 7/7: " + ad_source if ad_source else
+                           "single account_day source_table 7/7: " + ad_source if complete_days else
                            "single account_day source_table 7/7 unavailable"),
         "report_timezone": ads_report.get("report_timezone"),
     }

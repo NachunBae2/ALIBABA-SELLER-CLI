@@ -141,6 +141,25 @@ class WeeklyReport(unittest.TestCase):
                 self.assertEqual(row["ad_spend_by_currency"], {})
                 self.assertEqual(row["ad_spend_reason"], "account_zero_conflicts_with_detail_spend")
 
+    def test_manual_or_filtered_seven_days_cannot_replace_missing_shop_wide_day(self):
+        for table in ("component_ggs_offline_account", "component_ggs_whole_site_offline_account"):
+            with self.subTest(table=table):
+                directory = weeklyDump()
+                raw = Path(directory) / "raw" / "ads-report.jsonl"
+                records = [json.loads(line) for line in raw.read_text().splitlines()]
+                query = records[0]["json"]["data"]["queryResult"]
+                filtered = rangeRecord(table, list(query["detailList"]))
+                filtered["body"] = urlencode({"data": json.dumps({
+                    "tableName": table, "filters": [{"field": "campaignType", "value": "1,2"}]})})
+                query["detailList"].pop()
+                query["totalRows"] = 6
+                raw.write_text("\n".join(map(json.dumps, [*records, filtered])) + "\n")
+                _, output, _ = runWeekly(directory)
+                row = json.loads(output)["weekly"][0]
+                self.assertIsNone(row["ad_spend"])
+                self.assertEqual(row["ad_spend_by_currency"], {})
+                self.assertEqual(row["ad_spend_reason"], "account_daily_period_incomplete")
+
     def test_csv_is_exactly_one_data_row(self):
         code, output, _ = runWeekly(weeklyDump(), "csv")
         rows = list(csv.DictReader(io.StringIO(output)))
