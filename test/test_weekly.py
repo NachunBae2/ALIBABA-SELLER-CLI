@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from contextlib import redirect_stderr, redirect_stdout
 from urllib.parse import urlencode
 
@@ -31,7 +32,7 @@ def rangeRecord(table, rows):
 
 
 def weeklyDump(*, missingStoreDay=False, inquiryComplete=True, mixedCurrency=False,
-               account="fixture", missingInquiryIdentity=False, allZero=False):
+               account="fixture", missingInquiryIdentity=False, allZero=False, missingOrderIdentity=False):
     directory = tempfile.mkdtemp()
     raw = Path(directory) / "raw"
     raw.mkdir()
@@ -58,6 +59,9 @@ def weeklyDump(*, missingStoreDay=False, inquiryComplete=True, mixedCurrency=Fal
               {"baseInfo": {"id": "old-order", "createTime": "2026-11-01"}}]
     if allZero:
         orders = orders[1:]
+    if missingOrderIdentity:
+        orders = [{"baseInfo": {"createTime": "2026-12-02"}},
+                  {"baseInfo": {"id": "", "createTime": "2026-12-03"}}, *orders[1:]]
     orderRecord = {"replay": {"tag": "orders-list"}, "json": {"code": 0, "data": {
         "pagination": {"totalRecord": len(orders)}, "data": orders}}}
     (raw / "misc-orders-list.jsonl").write_text(json.dumps(orderRecord) + "\n")
@@ -206,6 +210,24 @@ class WeeklyReport(unittest.TestCase):
         row = json.loads(output)["weekly"][0]
         self.assertIsNone(row["new_inquiries"])
         self.assertEqual(row["new_inquiries_reason"], "inquiry_identity_or_date_missing")
+
+    def test_orders_without_id_are_unknown_not_one_order(self):
+        # Two in-range orders without an ID (missing and empty) must not collapse into one "None" order.
+        _, output, _ = runWeekly(weeklyDump(missingOrderIdentity=True))
+        row = json.loads(output)["weekly"][0]
+        self.assertIsNone(row["orders"])
+        self.assertEqual(row["orders_reason"], "order_identity_missing")
+
+    def test_weekly_order_count_guard_rejects_rows_without_id(self):
+        # Defense in depth: even if the order report hands over complete rows without IDs, weekly stays unknown.
+        rows = [{"baseInfo.id": None, "baseInfo.createTime": "2026-12-02"},
+                {"baseInfo.id": "", "baseInfo.createTime": "2026-12-03"}]
+        fake = {"orders-list": rows, "completeness": [{"complete": True}]}
+        with mock.patch.object(report.misc_data, "report", return_value=fake):
+            _, output, _ = runWeekly(weeklyDump())
+        row = json.loads(output)["weekly"][0]
+        self.assertIsNone(row["orders"])
+        self.assertEqual(row["orders_reason"], "order_identity_missing")
 
 
 if __name__ == "__main__":

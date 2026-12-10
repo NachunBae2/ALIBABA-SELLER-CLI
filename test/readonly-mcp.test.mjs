@@ -12,7 +12,7 @@ function request(lines, env = {}) {
   return spawnSync(process.execPath, [server], {
     input: lines.map((line) => JSON.stringify(line)).join("\n") + "\n",
     encoding: "utf8",
-    env: { ...process.env, ...env },
+    env: { ...process.env, NODE_ENV: "test", ...env },
   });
 }
 
@@ -50,4 +50,13 @@ test("inquiry list strips credential and message fields from CLI JSON", () => {
     account: "fixture", start: "2026-11-30", end: "2026-12-06" } } }], { SELLER_CLI: fakeCli });
   const payload = JSON.parse(JSON.parse(proc.stdout).result.content[0].text);
   assert.deepEqual(payload.data, { inquiries: [{ inquiry_id: "1" }] });
+});
+
+test("SELLER_CLI is ignored outside NODE_ENV=test, so an env var cannot swap the executed script", async () => {
+  const { sellerCli } = await import(server);
+  const fixed = path.resolve("bin/alibaba-data.mjs");
+  assert.equal(sellerCli({ SELLER_CLI: "/tmp/other.mjs" }), fixed);
+  assert.equal(sellerCli({ SELLER_CLI: "/tmp/other.mjs", NODE_ENV: "production" }), fixed);
+  assert.equal(sellerCli({ SELLER_CLI: "/tmp/other.mjs", NODE_ENV: "test" }), "/tmp/other.mjs");
+  assert.equal(sellerCli({ NODE_ENV: "test" }), fixed);
 });

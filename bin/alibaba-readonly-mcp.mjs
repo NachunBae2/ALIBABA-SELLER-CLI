@@ -3,10 +3,16 @@
 import { spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
 import path from "node:path";
+import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const CLI = process.env.SELLER_CLI || path.join(ROOT, "bin", "alibaba-data.mjs");
+const DEFAULT_CLI = path.join(ROOT, "bin", "alibaba-data.mjs");
+/** SELLER_CLI swaps in a fake CLI for offline tests only; elsewhere the fixed read CLI always runs. */
+export function sellerCli(env = process.env) {
+  return env.NODE_ENV === "test" && env.SELLER_CLI ? env.SELLER_CLI : DEFAULT_CLI;
+}
+const CLI = sellerCli();
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const ACCOUNT = /^[a-z0-9][a-z0-9_-]*$/;
 
@@ -90,7 +96,11 @@ function dispatch(request) {
   throw Object.assign(new Error("method_not_found"), { code: -32601 });
 }
 
-const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const isMain = (() => {
+  try { return Boolean(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url); }
+  catch { return false; }
+})();
+const lines = isMain ? createInterface({ input: process.stdin, crlfDelay: Infinity }) : [];
 for await (const line of lines) {
   let request;
   try {

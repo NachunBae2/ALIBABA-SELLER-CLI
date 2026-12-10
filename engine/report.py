@@ -1675,19 +1675,29 @@ def cmd_weekly(dump, a):
     if order_ok:
         order_args = argparse.Namespace(command="orders-list")
         order_report = misc_data.report(dump, order_args)
-        if order_report.get("_exit") or any(not item.get("complete") for item in order_report.get("completeness", [])):
+        if any(item.get("reason") == "row_identifier_missing" for item in order_report.get("errors", [])):
+            order_reason = "order_identity_missing"
+        elif order_report.get("_exit") or any(not item.get("complete") for item in order_report.get("completeness", [])):
             order_reason = "capture_incomplete"
         else:
-            dated, invalid = set(), False
+            dated, invalid, anonymous = set(), False, False
             for order in order_report.get("orders-list", []):
                 day = str(order.get("baseInfo.createTime") or "")[:10]
                 if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
                     invalid = True
                     continue
                 if dump.in_range(day):
-                    dated.add(str(order.get("baseInfo.id")))
+                    # Without an order ID, distinct orders cannot be told apart (all would collapse
+                    # into one "None" key), so the count is unknown, not a smaller number.
+                    order_id = order.get("baseInfo.id")
+                    if order_id is None or str(order_id).strip() == "":
+                        anonymous = True
+                        continue
+                    dated.add(str(order_id))
             if invalid:
                 order_reason = "order_date_missing"
+            elif anonymous:
+                order_reason = "order_identity_missing"
             else:
                 orders = len(dated)
 
