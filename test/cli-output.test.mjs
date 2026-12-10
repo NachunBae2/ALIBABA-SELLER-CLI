@@ -61,7 +61,7 @@ const offGateway = "acci_no_gateway";
 for (const command of [...Object.keys(READ_COMMANDS), "dump"]) {
   test(`${command} --json keeps collection progress off stdout`, (t) => {
     const spec = READ_COMMANDS[command];
-    const query = spec?.discovery
+    const query = command === "weekly" ? ["--start", "2026-06-01", "--end", "2026-06-07"] : spec?.discovery
       ? (command === "keywords index-detail" ? ["--keyword", "fixture widget"] : []) : period;
     const result = runFixture(t, [...command.split(" "), ...query, "--json", "--seed", "fixture"]);
     assert.equal(result.status, 0, result.stderr);

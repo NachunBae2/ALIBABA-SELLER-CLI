@@ -549,6 +549,14 @@ manifest와 stdout 요약에 `미시도(not_attempted)`로 기록합니다.
 기간 옵션은 한 종류만 씁니다. N은 1 이상의 정수입니다.
 주간 도구의 명시 기간은 요일과 관계없이 **연속 7일**이면 됩니다. 기본 `--weeks N` 프리셋은 기존과 같이 **PST 일~토**입니다.
 
+`weekly`는 기존 덤프를 재사용해 신규 문의·TM·주문·방문자 일별합(중복 가능 상한)·광고비를 JSON/CSV 1행으로 냅니다. 누락은 `null`과 사유, 실제 0은 `0`으로 유지합니다.
+
+```sh
+alibaba-data weekly --account mystore --start 2026-11-30 --end 2026-12-06 --json
+alibaba-data weekly --from <dump> --start 2026-11-30 --end 2026-12-06 --csv
+alibaba-readonly-mcp  # stdio: weekly, ads_report, inquiry_list 세 도구만 노출
+```
+
 ### 이번 달 문의 보기
 
 시작일·종료일로 문의 목록과 통계를 봅니다. `--days 7`은 셀러센터 `Last 7 days`와 같은 기간입니다.

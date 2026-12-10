@@ -80,7 +80,7 @@ RUNS = os.environ.get("SELLER_GW_RUNS", os.path.join(HERE, "runs"))
 SKILLS_EXTENSION = "io.modelcontextprotocol/skills"
 SKILL_URIS = {
     f"skill://{name}/SKILL.md": name
-    for name in ("seller-onboarding", "seller-weekly-ads", "seller-weekly-report", "seller-inquiry")
+    for name in ("seller-onboarding", "seller-weekly-ads", "seller-weekly-report", "seller-weekly-brief", "seller-inquiry")
 }
 ONBOARDING_URI = "skill://seller-onboarding/SKILL.md"
 WEEKLY_REPORT_SOURCES = (

@@ -10,7 +10,8 @@
     "alibaba-seller": "bin/alibaba-seller.mjs",
     "alibaba-accio": "bin/alibaba-accio.mjs",
     "alibaba-ads": "bin/alibaba-ads.mjs",
-    "alibaba-manage": "bin/alibaba-manage.mjs"
+    "alibaba-manage": "bin/alibaba-manage.mjs",
+    "alibaba-readonly-mcp": "bin/alibaba-readonly-mcp.mjs"
   },
   "engines": {
     "node": ">=22"

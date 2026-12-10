@@ -168,6 +168,7 @@ MCP는 서브명령별 목록을 복제하지 않고 기존 CLI 레지스트리�
 | CLI | MCP 도구 | 대응 | 쓰기 관문 |
 |---|---|---|---|
 | `alibaba-data` (읽기 명령 전부) | `seller_central_read` 또는 `seller_cli(program="data")` | 1:N 그룹 | 읽기 전용 |
+| `alibaba-readonly-mcp` | `weekly`, `ads_report`, `inquiry_list` | 고정 3개 stdio 서버 | 읽기 전용·임의 CLI 인자 거부 |
 | `alibaba-inquiry` (읽기·답장·태그 등 전부) | `seller_cli(program="inquiry")` | 1:N 그룹 | 쓰기 서브명령은 `confirm:true` 필수 |
 | `alibaba-manage` (광고 외 관리 전부) | `seller_cli(program="manage")` | 1:N 그룹 | `confirm:true`일 때만 CLI의 `--yes` 전달 |
 | `alibaba-accio` (Accio 조회 전부) | `seller_cli(program="accio")` | 1:N 그룹 | 읽기 전용 |

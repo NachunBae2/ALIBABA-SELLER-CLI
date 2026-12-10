@@ -196,6 +196,10 @@
     {
       "command": "content status",
       "reason": "콘텐츠 채널 개통 여부(설정)"
+    },
+    {
+      "command": "weekly",
+      "reason": "기존 원천 덤프 4종을 검증해 1행으로 합치는 최종 집계 명령 — 번들 안에서 재귀 실행하지 않음"
     }
   ]
 }
