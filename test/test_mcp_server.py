@@ -667,7 +667,7 @@ class JobFailures(unittest.TestCase):
 
 class SkillsOverMcp(unittest.TestCase):
     def test_skill_discovery_get_and_read_over_stdio(self):
-        skill_names = ('seller-onboarding', 'seller-weekly-ads', 'seller-weekly-report', 'seller-inquiry')
+        skill_names = ('seller-onboarding', 'seller-weekly-ads', 'seller-weekly-report', 'seller-weekly-brief', 'seller-inquiry')
         uris = [f'skill://{name}/SKILL.md' for name in skill_names]
         requests = [
             ('initialize', {'protocolVersion': '2025-06-18'}),

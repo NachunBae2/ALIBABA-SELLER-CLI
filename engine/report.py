@@ -1566,6 +1566,215 @@ import misc_data
 COMMANDS.update({name: misc_data.report for name in misc_data.COMMANDS})
 
 
+WEEKLY_PAGES = ("store-summary", "inquiries", "misc-orders-list", "ads-report")
+
+
+def _weekly_account_state(dump, expected=None):
+    accounts = set()
+    for directory in dump.dirs:
+        if not any(os.path.isfile(os.path.join(directory, "raw", page + ".jsonl")) for page in WEEKLY_PAGES):
+            continue
+        account = dump._manifest(directory).get("account")
+        if not account:
+            return None, "account_missing"
+        accounts.add(str(account))
+    if len(accounts) != 1:
+        return None, "account_mismatch" if accounts else "account_missing"
+    account = next(iter(accounts))
+    if expected and account != expected:
+        return None, "account_mismatch"
+    return account, ""
+
+
+def _weekly_page_state(dump, page):
+    _, account_reason = _weekly_account_state(dump)
+    if account_reason:
+        return False, account_reason
+    records = list(dump.records(page))
+    requested = set(_iso_dates(dump.start, dump.end))
+    covered, accounts, found = set(), set(), False
+    for directory in dump.dirs:
+        manifest = dump._manifest(directory)
+        entries = [entry for entry in manifest.get("pages", [])
+                   if isinstance(entry, dict) and entry.get("key") == page]
+        raw_exists = os.path.isfile(os.path.join(directory, "raw", page + ".jsonl"))
+        if not entries and not raw_exists:
+            continue
+        found = True
+        if not entries:
+            return False, "manifest_page_missing"
+        if manifest.get("account"):
+            accounts.add(str(manifest["account"]))
+        try:
+            covered.update(_iso_dates(manifest.get("start"), manifest.get("end")))
+        except ValueError:
+            return False, "manifest_period_invalid"
+        for entry in entries:
+            coverage = entry.get("coverage") or []
+            if entry.get("status") != "ok" or entry.get("rangeIncomplete") or any(
+                    item.get("complete") is False for item in coverage if isinstance(item, dict)):
+                return False, "capture_incomplete"
+    if len(accounts) != 1:
+        return False, "account_mismatch" if accounts else "account_missing"
+    if not found:
+        return False, "source_missing"
+    if not requested.issubset(covered):
+        return False, "manifest_period_mismatch"
+    if not records:
+        return False, "response_missing"
+    return True, ""
+
+
+def _weekly_inquiries(dump):
+    ok, reason = _weekly_page_state(dump, "inquiries")
+    if not ok:
+        return None, None, reason
+    totals, raw_inquiries = [], []
+    for record in dump.records("inquiries"):
+        if (record.get("replay") or {}).get("kind") != "inquiry":
+            continue
+        value = record.get("json") or {}
+        rows = value.get("list")
+        total = (value.get("pagination") or {}).get("totalCount")
+        if not isinstance(rows, list) or isinstance(total, bool) or not str(total).isdigit():
+            return None, None, "inquiry_total_missing"
+        raw_inquiries.extend(rows)
+        totals.append(int(total))
+    seen = set()
+    for item in raw_inquiries:
+        identifier = item.get("id") if isinstance(item, dict) else None
+        _time, day, _direct, _match, _products = ia.match_inquiry(item if isinstance(item, dict) else {}, {})
+        if identifier in (None, "") or not day:
+            return None, None, "inquiry_identity_or_date_missing"
+        seen.add(str(identifier))
+    if not totals or len(seen) != max(totals):
+        return None, None, "inquiry_capture_incomplete"
+    tm_chats = sum(row.get("lead_type") == "TM/IM 대화" for row in dump.inquiries)
+    return len(dump.inquiries) - tm_chats, tm_chats, ""
+
+
+def _weekly_metric(value, reason=""):
+    return value, reason if value is None else ""
+
+
+def cmd_weekly(dump, a):
+    """One validated seven-day row. Missing evidence stays null; observed empty sets stay zero."""
+    try:
+        requested = _iso_dates(dump.start, dump.end)
+    except ValueError:
+        requested = []
+    if len(requested) != 7:
+        return {"weekly": [], "errors": [{"reason": "weekly_requires_exactly_seven_days"}], "_exit": 64}
+
+    account, account_reason = _weekly_account_state(dump, getattr(a, "account", None))
+
+    new_inquiries, tm_chats, inquiry_reason = _weekly_inquiries(dump)
+
+    order_ok, order_reason = _weekly_page_state(dump, "misc-orders-list")
+    orders = None
+    if order_ok:
+        order_args = argparse.Namespace(command="orders-list")
+        order_report = misc_data.report(dump, order_args)
+        if order_report.get("_exit") or any(not item.get("complete") for item in order_report.get("completeness", [])):
+            order_reason = "capture_incomplete"
+        else:
+            dated, invalid = set(), False
+            for order in order_report.get("orders-list", []):
+                day = str(order.get("baseInfo.createTime") or "")[:10]
+                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+                    invalid = True
+                    continue
+                if dump.in_range(day):
+                    dated.add(str(order.get("baseInfo.id")))
+            if invalid:
+                order_reason = "order_date_missing"
+            else:
+                orders = len(dated)
+
+    visitor_total, visitor_reason = None, ""
+    store_ok, visitor_reason = _weekly_page_state(dump, "store-summary")
+    store_args = argparse.Namespace(command="store-summary")
+    store_report = report_store(dump, store_args)
+    if store_ok and store_report.get("_exit"):
+        visitor_reason = "capture_incomplete"
+    elif store_ok:
+        by_day = collections.defaultdict(list)
+        for row in store_report.get("store_summary", []):
+            day = str(row.get("statDate.value") or row.get("_query_day") or "")[:10]
+            if day in requested and (row.get("_query_day") in (None, day)):
+                by_day[day].append(raw_num(row.get("uvLong.value")))
+        values = []
+        for day in requested:
+            candidates = by_day.get(day, [])
+            if len(candidates) != 1 or candidates[0] is None:
+                visitor_reason = "daily_visitor_missing_or_duplicate"
+                break
+            values.append(candidates[0])
+        else:
+            visitor_total = sum(values)
+
+    ads_ok, ad_reason = _weekly_page_state(dump, "ads-report")
+    ads_report = cmd_ads_report(dump, a)
+    ad_spend = ad_currency = None
+    account_rows = ads_report.get("account_day", [])
+    by_source = collections.defaultdict(list)
+    for row in account_rows:
+        by_source[row.get("source_table")].append(row)
+    complete_sources = [(source, rows) for source, rows in by_source.items()
+                        if len(rows) == 7 and {row.get("date") for row in rows} == set(requested)]
+    complete_sources.sort(key=lambda item: ("whole_site" not in (item[0] or ""), item[0] or ""))
+    ad_source, ad_rows = complete_sources[0] if complete_sources else (None, [])
+    ad_totals = period_metrics(ad_rows) if ad_rows else None
+    if not ads_ok:
+        ad_totals = None
+    elif ad_totals is None:
+        ad_reason = "account_daily_period_incomplete"
+    elif ad_totals.get("spend") is None:
+        ad_reason = ad_totals.get("usd_reason") or "currency_unverified"
+    elif not ad_totals.get("spend_currency"):
+        ad_reason = "currency_unverified"
+    else:
+        ad_spend = ad_totals["spend"]
+        ad_currency = ad_totals["spend_currency"]
+
+    new_inquiries, new_inquiries_reason = _weekly_metric(new_inquiries, inquiry_reason)
+    tm_chats, tm_chats_reason = _weekly_metric(tm_chats, inquiry_reason)
+    orders, orders_reason = _weekly_metric(orders, order_reason)
+    visitor_total, visitor_reason = _weekly_metric(visitor_total, visitor_reason)
+    ad_spend, ad_reason = _weekly_metric(ad_spend, ad_reason)
+    if account_reason:
+        new_inquiries = tm_chats = orders = visitor_total = ad_spend = ad_currency = None
+        new_inquiries_reason = tm_chats_reason = orders_reason = visitor_reason = ad_reason = account_reason
+    row = {
+        "account": account,
+        "period_start": dump.start,
+        "period_end": dump.end,
+        "period_days": 7,
+        "new_inquiries": new_inquiries,
+        "new_inquiries_reason": new_inquiries_reason,
+        "tm_chats": tm_chats,
+        "tm_chats_reason": tm_chats_reason,
+        "orders": orders,
+        "orders_reason": orders_reason,
+        "visitor_daily_sum_upper_bound": visitor_total,
+        "visitor_daily_sum_reason": visitor_reason,
+        "visitor_metric_basis": "sum(uvLong.value); cross-day duplicates make this an upper bound",
+        "ad_spend": ad_spend,
+        "ad_spend_currency": ad_currency,
+        "ad_spend_usd": ad_spend if ad_currency == "USD" else None,
+        "ad_spend_by_currency": {} if account_reason else (ad_totals or {}).get("spend_by_currency", {}),
+        "ad_spend_reason": ad_reason,
+        "ad_spend_basis": ("account identity unverified" if account_reason else
+                           "single account_day source_table 7/7: " + ad_source if ad_source else
+                           "single account_day source_table 7/7 unavailable"),
+        "report_timezone": ads_report.get("report_timezone"),
+    }
+    return {"weekly": [row]}
+
+
+COMMANDS["weekly"] = cmd_weekly
+
+
 def cmd_discovery(dump, a, page):
     from discovery import business_error, raw_tables, with_missing_reasons
     from http_collect import get_path
@@ -1788,6 +1997,7 @@ def main(argv=None):
     p.add_argument("--excluded", help="JSON list of requested windows with no closed period (not fetched)")
     p.add_argument("--start")
     p.add_argument("--end")
+    p.add_argument("--account", help="weekly: expected manifest account key")
     p.add_argument("--format", choices=("table", "json", "csv"), default="table")
     p.add_argument("--out")
     p.add_argument("--limit", type=int)

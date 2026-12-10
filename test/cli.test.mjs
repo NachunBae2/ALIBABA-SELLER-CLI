@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { resolveRange, splitRange, parseDate } from "../lib/dates.mjs";
-import { main, parseArgs, cachedPages, incompletePages, freshBoundsTimestamp, authReasons } from "../lib/cli.mjs";
+import { main, parseArgs, cachedPages, incompletePages, freshBoundsTimestamp, authReasons, validateWeeklyRange } from "../lib/cli.mjs";
 import { latestReportDay } from "../lib/dates.mjs";
 
 const today = new Date(Date.UTC(2026, 10, 17));
@@ -179,6 +179,24 @@ test("ads report accepts and preserves a Monday-to-Sunday seven-day range", () =
   assert.equal(code, 0);
   assert.ok(calls.length > 0);
   assert.ok(calls.every(args => args.includes("2026-11-30") && args.includes("2026-12-06")));
+});
+
+test("weekly requires explicit seven days and reuses the standard dump/report path", () => {
+  validateWeeklyRange({ start: "2026-11-30", end: "2026-12-06" });
+  assert.throws(() => validateWeeklyRange({ days: 7 }), /--start/);
+  assert.throws(() => validateWeeklyRange({ start: "2026-11-30", end: "2026-12-05" }), /정확히 7일/);
+  const dir = mkdtempSync(path.join(tmpdir(), "weekly-cli-"));
+  const cfg = path.join(dir, "accounts.json");
+  writeFileSync(cfg, JSON.stringify({ fixture: { loginId: "fixture-login", outDir: dir } }));
+  const calls = [];
+  const code = main(["weekly", "--account", "fixture", "--config", cfg, "--transport", "api",
+    "--start", "2026-11-30", "--end", "2026-12-06", "--json"],
+  { run: (command, args) => { calls.push(args); return 0; }, log() {}, err() {} });
+  assert.equal(code, 0);
+  const collectedPages = calls.filter(args => args[0].endsWith("seller_central_raw.py"))
+    .flatMap(args => args[args.indexOf("--pages") + 1].split(","));
+  assert.deepEqual(new Set(collectedPages), new Set(["store-summary", "inquiries", "misc-orders-list", "ads-report"]));
+  assert.deepEqual(calls.at(-1).slice(1, 2), ["weekly"]);
 });
 
 test("complete Pacific week honors daylight saving time near UTC midnight", async () => {

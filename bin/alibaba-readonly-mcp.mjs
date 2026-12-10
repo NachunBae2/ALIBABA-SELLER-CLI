@@ -1,0 +1,106 @@
+#!/usr/bin/env node
+// Dedicated stdio MCP surface. It intentionally exposes only three fixed read commands.
+import { spawnSync } from "node:child_process";
+import { createInterface } from "node:readline";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const CLI = process.env.SELLER_CLI || path.join(ROOT, "bin", "alibaba-data.mjs");
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const ACCOUNT = /^[a-z0-9][a-z0-9_-]*$/;
+
+const tools = [
+  ["weekly", "연속 7일 신규문의·TM·주문·방문자 일별합(상한)·광고비 1행", ["weekly"]],
+  ["ads_report", "광고 기간 리포트 읽기", ["ads", "report"]],
+  ["inquiry_list", "문의 목록 읽기", ["inquiries", "list"]],
+].map(([name, description, command]) => ({
+  name,
+  description,
+  command,
+  inputSchema: {
+    type: "object",
+    properties: {
+      account: { type: "string" },
+      start: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
+      end: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
+    },
+    required: ["account", "start", "end"],
+    additionalProperties: false,
+  },
+  annotations: { readOnlyHint: true },
+}));
+
+function result(value, isError = false) {
+  return { content: [{ type: "text", text: JSON.stringify(value) }], isError };
+}
+
+function validDate(value) {
+  if (!DATE.test(value)) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+function sanitizeInquiry(value) {
+  if (Array.isArray(value)) return value.map(sanitizeInquiry);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value)
+    .filter(([key]) => !/(password|token|cookie|authorization|message|subject|email|phone)/i.test(key))
+    .map(([key, item]) => [key, sanitizeInquiry(item)]));
+}
+
+function callTool(name, args) {
+  const tool = tools.find((item) => item.name === name);
+  if (!tool) return result({ success: false, reason: "unknown_tool" }, true);
+  if (!args || Object.keys(args).some((key) => !["account", "start", "end"].includes(key))) {
+    return result({ success: false, reason: "bad_arguments" }, true);
+  }
+  if (!ACCOUNT.test(args.account || "")) return result({ success: false, reason: "account_refused" }, true);
+  if (!validDate(args.start) || !validDate(args.end)) return result({ success: false, reason: "bad_date" }, true);
+  if (name === "weekly") {
+    const days = (Date.parse(args.end + "T00:00:00Z") - Date.parse(args.start + "T00:00:00Z")) / 864e5;
+    if (days !== 6) return result({ success: false, reason: "weekly_requires_seven_days" }, true);
+  }
+  const argv = [CLI, ...tool.command, "--account", args.account, "--start", args.start, "--end", args.end,
+    "--transport", "api", "--json"];
+  const proc = spawnSync(process.execPath, argv, { encoding: "utf8", timeout: 1_800_000,
+    cwd: ROOT, env: process.env, maxBuffer: 16 * 1024 * 1024 });
+  if (proc.error || proc.status !== 0) {
+    return result({ success: false, rc: proc.status ?? null,
+      reason: proc.error?.code === "ETIMEDOUT" ? "timeout" : "cli_failed" }, true);
+  }
+  try {
+    const data = JSON.parse(proc.stdout);
+    return result({ success: true, data: name === "inquiry_list" ? sanitizeInquiry(data) : data });
+  } catch {
+    return result({ success: false, rc: proc.status, reason: "invalid_cli_json" }, true);
+  }
+}
+
+function dispatch(request) {
+  if (request.method === "initialize") {
+    return { protocolVersion: request.params?.protocolVersion || "2025-06-18",
+      capabilities: { tools: {} }, serverInfo: { name: "alibaba-seller-readonly", version: "1.0.0" } };
+  }
+  if (request.method === "notifications/initialized") return undefined;
+  if (request.method === "tools/list") {
+    return { tools: tools.map(({ command, ...tool }) => tool) };
+  }
+  if (request.method === "tools/call") return callTool(request.params?.name, request.params?.arguments);
+  throw Object.assign(new Error("method_not_found"), { code: -32601 });
+}
+
+const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
+for await (const line of lines) {
+  let request;
+  try {
+    request = JSON.parse(line);
+    const value = dispatch(request);
+    if (request.id == null || value === undefined) continue;
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: value }) + "\n");
+  } catch (error) {
+    if (request?.id == null) continue;
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id,
+      error: { code: error.code || -32603, message: error.message || "internal_error" } }) + "\n");
+  }
+}
