@@ -1736,6 +1736,11 @@ def cmd_weekly(dump, a):
         ad_reason = "account_raw_pagination_incomplete"
     elif ad_totals.get("spend") is None:
         ad_reason = ad_totals.get("usd_reason") or "currency_unverified"
+    elif ad_totals["spend"] == 0 and any(
+            (row.get("spend") or 0) > 0
+            for table in ("campaign_day", "product_day", "keyword_day") for row in ads_report[table]):
+        ad_totals = None
+        ad_reason = "account_zero_conflicts_with_detail_spend"
     elif not ad_totals.get("spend_currency"):
         ad_reason = "currency_unverified"
     else:

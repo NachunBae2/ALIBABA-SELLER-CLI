@@ -67,7 +67,7 @@ def weeklyDump(*, missingStoreDay=False, inquiryComplete=True, mixedCurrency=Fal
         cost = "CNY 2" if mixedCurrency and index == 6 else 0 if allZero else 1
         accountRows.append({"timeUs": main(day), "cost": main(cost), "clickCnt": main(0),
                             "impsCnt": main(0), "cvr3": main(0)})
-    campaigns = [{"campaignId": main(1), "timeUs": main(day), "cost": main(99),
+    campaigns = [{"campaignId": main(1), "timeUs": main(day), "cost": main(0 if allZero else 99),
                   "clickCnt": main(1), "impsCnt": main(1), "cvr3": main(0)} for day in DAYS[:2]]
     adRecords = [rangeRecord("component_ggs_whole_site_offline_account", accountRows),
                  rangeRecord("component_ggs_whole_site_offline_campaign", campaigns)]
@@ -123,6 +123,23 @@ class WeeklyReport(unittest.TestCase):
                 else:
                     self.assertEqual(row["ad_spend"], 7.0)
                     self.assertEqual(row["ad_spend_reason"], "")
+
+    def test_zero_account_conflicting_with_detail_spend_is_unknown(self):
+        for level in ("campaign", "product", "keyword"):
+            with self.subTest(level=level):
+                directory = weeklyDump(allZero=True)
+                raw = Path(directory) / "raw" / "ads-report.jsonl"
+                detail = {"timeUs": main(DAYS[0]), "cost": main(99)}
+                record = rangeRecord("component_ggs_offline_" + level, [detail])
+                with raw.open("a") as stream:
+                    stream.write(json.dumps(record) + "\n")
+                _, output, _ = runWeekly(directory)
+                row = json.loads(output)["weekly"][0]
+                self.assertIsNone(row["ad_spend"])
+                self.assertIsNone(row["ad_spend_usd"])
+                self.assertIsNone(row["ad_spend_currency"])
+                self.assertEqual(row["ad_spend_by_currency"], {})
+                self.assertEqual(row["ad_spend_reason"], "account_zero_conflicts_with_detail_spend")
 
     def test_csv_is_exactly_one_data_row(self):
         code, output, _ = runWeekly(weeklyDump(), "csv")
