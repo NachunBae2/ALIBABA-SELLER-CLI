@@ -4,6 +4,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
 import test from "node:test";
 
 const server = path.resolve("bin/alibaba-readonly-mcp.mjs");
@@ -53,7 +54,8 @@ test("inquiry list strips credential and message fields from CLI JSON", () => {
 });
 
 test("SELLER_CLI is ignored outside NODE_ENV=test, so an env var cannot swap the executed script", async () => {
-  const { sellerCli } = await import(server);
+  // Windows: dynamic import needs a file:// URL, not a "D:\\..." path.
+  const { sellerCli } = await import(pathToFileURL(server).href);
   const fixed = path.resolve("bin/alibaba-data.mjs");
   assert.equal(sellerCli({ SELLER_CLI: "/tmp/other.mjs" }), fixed);
   assert.equal(sellerCli({ SELLER_CLI: "/tmp/other.mjs", NODE_ENV: "production" }), fixed);

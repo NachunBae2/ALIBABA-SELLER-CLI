@@ -97,7 +97,9 @@ function dispatch(request) {
 }
 
 const isMain = (() => {
-  try { return Boolean(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url); }
+  // Resolve both sides the same way (symlinked npm bins, Windows drive-letter case and short names).
+  const same = (a, b) => process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+  try { return Boolean(process.argv[1]) && same(realpathSync(process.argv[1]), realpathSync(fileURLToPath(import.meta.url))); }
   catch { return false; }
 })();
 const lines = isMain ? createInterface({ input: process.stdin, crlfDelay: Infinity }) : [];
