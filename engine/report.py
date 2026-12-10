@@ -1725,10 +1725,15 @@ def cmd_weekly(dump, a):
     complete_sources.sort(key=lambda item: ("whole_site" not in (item[0] or ""), item[0] or ""))
     ad_source, ad_rows = complete_sources[0] if complete_sources else (None, [])
     ad_totals = period_metrics(ad_rows) if ad_rows else None
+    source_checks = [check for check in range_completeness(dump)
+                     if not check["table"] or check["table"] == ad_source] if ads_ok and ad_rows else []
     if not ads_ok:
         ad_totals = None
     elif ad_totals is None:
         ad_reason = "account_daily_period_incomplete"
+    elif not source_checks or any(check["complete"] != "yes" for check in source_checks):
+        ad_totals = None
+        ad_reason = "account_raw_pagination_incomplete"
     elif ad_totals.get("spend") is None:
         ad_reason = ad_totals.get("usd_reason") or "currency_unverified"
     elif not ad_totals.get("spend_currency"):

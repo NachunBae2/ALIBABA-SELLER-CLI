@@ -104,6 +104,26 @@ class WeeklyReport(unittest.TestCase):
         self.assertEqual((row["ad_spend"], row["ad_spend_currency"], row["ad_spend_usd"]), (7.0, "USD", 7.0))
         self.assertIn("whole_site", row["ad_spend_basis"])
 
+    def test_weekly_spend_checks_raw_pagination_of_selected_account(self):
+        for index in (0, 1):
+            with self.subTest(incomplete_table=index):
+                directory = weeklyDump()
+                raw = Path(directory) / "raw" / "ads-report.jsonl"
+                records = [json.loads(line) for line in raw.read_text().splitlines()]
+                records[index]["json"]["data"]["queryResult"]["totalRows"] += 1
+                raw.write_text("\n".join(map(json.dumps, records)) + "\n")
+                _, output, _ = runWeekly(directory)
+                row = json.loads(output)["weekly"][0]
+                if index == 0:
+                    self.assertIsNone(row["ad_spend"])
+                    self.assertIsNone(row["ad_spend_currency"])
+                    self.assertIsNone(row["ad_spend_usd"])
+                    self.assertEqual(row["ad_spend_by_currency"], {})
+                    self.assertEqual(row["ad_spend_reason"], "account_raw_pagination_incomplete")
+                else:
+                    self.assertEqual(row["ad_spend"], 7.0)
+                    self.assertEqual(row["ad_spend_reason"], "")
+
     def test_csv_is_exactly_one_data_row(self):
         code, output, _ = runWeekly(weeklyDump(), "csv")
         rows = list(csv.DictReader(io.StringIO(output)))
