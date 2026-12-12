@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -259,6 +259,88 @@ function compareError(...args) {
   assert.doesNotMatch(result.stderr, /private-fixture|seller-combine-test-/);
   return result.stderr;
 }
+
+function failCsv(a, b, operation) {
+  const hook = `
+    import fs from "node:fs";
+    import path from "node:path";
+    import { syncBuiltinESMExports } from "node:module";
+    const original = fs.${operation};
+    fs.${operation} = (...args) => {
+      const file = args[${operation === "renameSync" ? 1 : 0}];
+      if (path.basename(file) === "compare.csv") {
+        if ("${operation}" === "renameSync") {
+          const json = path.join(path.dirname(file), "compare.json");
+          // Exercise rollback only after the first output was published.
+          try {
+            if (JSON.parse(fs.readFileSync(json, "utf8")).kind !== "compare") process.exit(1);
+          } catch {
+            process.exit(1);
+          }
+        }
+        throw new Error("private-fixture " + file);
+      }
+      return original(...args);
+    };
+    syncBuiltinESMExports();
+  `;
+  const result = spawnSync(process.execPath, ["--import", "data:text/javascript," + encodeURIComponent(hook),
+    CLI, "combine", "compare", "--from", a, "--from-b", b], { encoding: "utf8" });
+  assert.equal(result.status, 64);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, /cannot save.*compare/i);
+  assert.doesNotMatch(result.stderr, /private-fixture|seller-combine-test-/);
+}
+
+for (const operation of ["writeFileSync", "renameSync"]) {
+  for (const prior of [[], ["json"], ["csv"], ["json", "csv"]]) {
+    test(`compare CSV ${operation} failure preserves ${prior.join(" and ") || "absent outputs"}`, t => {
+      const a = fixture(t, {}), b = fixture(t, {});
+      const dir = path.join(a, "combine");
+      mkdirSync(dir);
+      const names = prior.map(ext => "compare." + ext);
+      for (const name of names) writeFileSync(path.join(dir, name), "old " + name);
+      failCsv(a, b, operation);
+      assert.deepEqual(readdirSync(dir).sort(), names.sort());
+      for (const name of names) assert.equal(readFileSync(path.join(dir, name), "utf8"), "old " + name);
+    });
+  }
+}
+
+test("compare leaves directories, symlinks and unrelated files alone", t => {
+  const a = fixture(t, {}), b = fixture(t, {});
+  const dir = path.join(a, "combine");
+  mkdirSync(dir);
+  const json = path.join(dir, "compare.json"), csv = path.join(dir, "compare.csv");
+  const other = path.join(dir, ".tmp-unrelated");
+  writeFileSync(other, "unchanged");
+  writeFileSync(json, "original");
+  mkdirSync(csv);
+  assert.match(compareError("--from", a, "--from-b", b), /cannot save.*compare/i);
+  assert.equal(readFileSync(json, "utf8"), "original");
+  assert.deepEqual(readdirSync(csv), []);
+  rmSync(csv, { recursive: true });
+  symlinkSync(other, csv);
+  assert.match(compareError("--from", a, "--from-b", b), /cannot save.*compare/i);
+  assert.equal(readlinkSync(csv), other);
+  assert.equal(readFileSync(other, "utf8"), "unchanged");
+  assert.equal(readFileSync(json, "utf8"), "original");
+  assert.deepEqual(readdirSync(dir).sort(), [".tmp-unrelated", "compare.csv", "compare.json"]);
+});
+
+test("compare replaces both outputs with the same bytes on repeated saves", t => {
+  const a = fixture(t, {}), b = fixture(t, {});
+  const dir = path.join(a, "combine");
+  const json = path.join(dir, "compare.json"), csv = path.join(dir, "compare.csv");
+  const result = run("compare", a, "--from-b", b);
+  const saved = readFileSync(csv, "utf8");
+  writeFileSync(json, "old json");
+  writeFileSync(csv, "old csv");
+  assert.equal(run("compare", a, "--from-b", b, "--csv"), saved.trimEnd());
+  assert.equal(readFileSync(json, "utf8"), JSON.stringify(result, null, 2) + "\n");
+  assert.equal(readFileSync(csv, "utf8"), saved);
+  assert.deepEqual(readdirSync(dir).sort(), ["compare.csv", "compare.json"]);
+});
 
 test("compare reports save failures without exposing paths or input", t => {
   const a = fixture(t, {}), b = fixture(t, {});
