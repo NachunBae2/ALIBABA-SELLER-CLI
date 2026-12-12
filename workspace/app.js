@@ -66,8 +66,11 @@
       button.addEventListener('click', () => {
         for (const item of filters.children) item.setAttribute('aria-pressed', String(item === button));
         if (filters.parentElement.id === 'message-node') {
-          $('message-node').querySelector('h2').textContent = button === filters.firstElementChild
-            ? '받은 메시지가 없습니다' : '미답변 문의가 없습니다';
+          const flow = button === filters.firstElementChild;
+          $('message-node').querySelector('h2').textContent = flow
+            ? '설정된 메시지 흐름이 없습니다' : button.textContent + ' · 수집 전';
+          $('message-node').querySelector('p').textContent = flow
+            ? '등록된 노드와 연결 없음' : '대화 내역 미연결';
         } else {
           $('ops-data').querySelector('p').textContent = button.textContent + ' · 수집 전';
         }

@@ -115,3 +115,13 @@ test('all icon references resolve and each data page has its own empty state', (
   const headings = [...html.matchAll(/class="empty">.*?<h2>([^<]+)<\/h2>/g)].map(match => match[1]);
   assert.equal(new Set(headings).size, 5);
 });
+
+test('Message Node starts on the flow, with list views secondary and no invented inbox totals', () => {
+  const panel = source('index.html').match(/<section id="message-node"[^>]*>([\s\S]*?)<\/section>/)[1];
+  assert.match(panel, /aria-pressed="true">메시지 흐름<\/button>/);
+  assert.match(panel, /설정된 메시지 흐름이 없습니다/);
+  assert.match(panel, /전체 메시지[\s\S]*미답변/);
+  const workspace = model.create();
+  workspace.ask('messages');
+  assert.match(workspace.view().history[0][1], /수집하기 전/);
+});
