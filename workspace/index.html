@@ -62,21 +62,23 @@
       </div>
       <div id="history" role="log" aria-label="대화 내역"></div>
       <div class="composer">
+        <p id="applied" role="status"></p>
         <div class="shortcuts">
           <button data-topic="messages"><svg aria-hidden="true"><use href="#i-inbox"/></svg>미답변 문의</button>
           <button data-topic="products"><svg aria-hidden="true"><use href="#i-package"/></svg>상품 현황</button>
           <button data-topic="performance"><svg aria-hidden="true"><use href="#i-chart-no-axes-combined"/></svg>이번 주 성과</button>
+          <button id="draft" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-settings-2"/></svg>설정 초안</button>
         </div>
         <div class="entry">
-          <textarea rows="2" id="question" maxlength="300" aria-label="운영 질문" placeholder="판매 운영에 대해 질문하세요"></textarea>
+          <textarea rows="2" id="question" maxlength="300" autocomplete="off" spellcheck="false" aria-label="운영 질문" placeholder="판매 운영에 대해 질문하세요"></textarea>
           <button class="primary" id="send" aria-label="보내기" title="보내기" disabled><svg aria-hidden="true"><use href="#i-arrow-up"/></svg></button>
         </div>
       </div>
     </section>
     <section id="ops-data" hidden aria-label="운영 지표">
       <div class="filters" aria-label="집계 기간" role="group">
-        <button aria-pressed="true">최근 7일</button>
-        <button aria-pressed="false">최근 30일</button>
+        <button aria-pressed="true" data-period="week">최근 7일</button>
+        <button aria-pressed="false" data-period="month">최근 30일</button>
       </div>
       <div class="empty"><svg aria-hidden="true"><use href="#i-chart-no-axes-combined"/></svg><h2>집계할 운영 지표가 없습니다</h2><p>최근 7일 · 수집 전</p></div>
     </section>
@@ -110,6 +112,8 @@
         <button class="primary" id="check">모의 확인</button>
       </div>
       <p id="notice" role="status"></p>
+      <h3>화면 표시</h3>
+      <dl><div><dt>공통 시간대</dt><dd id="timezone"></dd></div></dl>
       <h3>개인 모델 연결</h3>
       <dl>
         <div><dt>Codex</dt><dd>미연결 · 사용 불가</dd></div>
@@ -117,5 +121,17 @@
       </dl>
     </section>
   </main>
+  <dialog id="editor" aria-labelledby="draftTitle">
+    <h2 id="draftTitle">설정 초안</h2>
+    <p id="draftSeller"></p>
+    <label>변경 항목<select id="field" autofocus><option value="">항목 선택</option></select></label>
+    <label>변경할 값<select id="choice" disabled></select></label>
+    <p id="preview" role="status"></p>
+    <div class="actions">
+      <button id="restore" disabled>직전 설정 복구</button>
+      <button id="cancel">취소</button>
+      <button id="confirm" class="primary" disabled>확정</button>
+    </div>
+  </dialog>
 </body>
 </html>
