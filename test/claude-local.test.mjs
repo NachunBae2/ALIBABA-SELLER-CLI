@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { userInfo } from "node:os";
 import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runLocalQuestion } from "../lib/claude-local.mjs";
@@ -56,6 +57,26 @@ test("only a confirmed personal subscription reaches a single stdin-only questio
   }
   for (const [flag, value] of [["--tools", ""], ["--permission-mode", "dontAsk"], ["--permission-prompts", "none"]]) {
     assert.equal(response.argv[response.argv.indexOf(flag) + 1], value);
+  }
+});
+
+test("only macOS receives the OS username, never an inherited USER, for both CLI calls", async (t) => {
+  const previous = process.env.USER;
+  t.after(() => {
+    if (previous === undefined) delete process.env.USER;
+    else process.env.USER = previous;
+  });
+  process.env.USER = "synthetic-injected-user";
+  const { code, calls } = await simulate({ env: { USER: process.env.USER } });
+  assert.equal(code, 0);
+  assert.equal(calls.length, 2);
+  for (const { options } of calls) {
+    if (process.platform === "darwin") {
+      assert.ok(options.env.USER === userInfo().username);
+      assert.ok(options.env.USER !== process.env.USER);
+    } else {
+      assert.ok(!Object.hasOwn(options.env, "USER"));
+    }
   }
 });
 
