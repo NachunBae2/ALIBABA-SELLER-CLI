@@ -270,13 +270,19 @@ function failCsv(a, b, operation, rollback = "normal") {
     const unlink = fs.unlinkSync;
     let failures = 0;
     if (mode.startsWith("unlink-")) {
+      const target = ${JSON.stringify(path.resolve(a, "combine", "compare.json"))};
+      process.on("exit", () => {
+        if (!failures) process.exitCode = 1;
+      });
       fs.unlinkSync = file => {
-        if (path.basename(file) === "compare.json") {
+        // Node 22 recursive rm passes Buffer paths here. Only inject on the published JSON.
+        if (file === target) {
+          failures++;
           if (mode === "unlink-swapped") {
             original(file, file + ".moved");
             fs.writeFileSync(file, "other writer", { flag: "wx" });
           }
-          if (mode !== "unlink-once" || failures++ === 0) throw new Error("private-fixture " + file);
+          if (mode !== "unlink-once" || failures === 1) throw new Error("private-fixture " + file);
         }
         return unlink(file);
       };
@@ -339,7 +345,10 @@ for (const mode of ["unlink-once", "unlink-always", "unlink-blocked", "unlink-sw
     const json = path.join(dir, "compare.json");
     const other = path.join(dir, ".tmp-unrelated");
     writeFileSync(other, "untouched");
-    const names = [".tmp-unrelated"];
+    const sibling = path.join(dir, ".tmp-existing");
+    mkdirSync(sibling);
+    writeFileSync(path.join(sibling, "compare.json"), "keep");
+    const names = [".tmp-existing", ".tmp-unrelated"];
     if (mode !== "unlink-once") {
       names.push("compare.csv");
       writeFileSync(path.join(dir, "compare.csv"), "old csv");
@@ -357,6 +366,8 @@ for (const mode of ["unlink-once", "unlink-always", "unlink-blocked", "unlink-sw
     assert.deepEqual(readdirSync(dir).sort(), names.sort());
     if (names.includes("compare.csv")) assert.equal(readFileSync(path.join(dir, "compare.csv"), "utf8"), "old csv");
     assert.equal(readFileSync(other, "utf8"), "untouched");
+    assert.deepEqual(readdirSync(sibling), ["compare.json"]);
+    assert.equal(readFileSync(path.join(sibling, "compare.json"), "utf8"), "keep");
     assert.deepEqual(readdirSync(b), ["manifest.json"]);
     [a, b].forEach((root, i) => assert.deepEqual(readFileSync(path.join(root, "manifest.json")), manifests[i]));
   });
