@@ -19,10 +19,28 @@ const SellerDemo = (() => {
     return 'general';
   }
 
+  // Both editors select the same closed set; review and termination are not editable.
+  const steps = Object.freeze({ draft: '응답 초안', summary: '문의 요약' });
+  const branches = Object.freeze({ all: '모든 문의', product: '제품 지정 문의', repeat: '재문의' });
+  const flows = new Map();
+  const flowOptions = { none: '없음' };
+  for (const [step, action] of Object.entries(steps)) {
+    for (const [branch, condition] of Object.entries(branches)) {
+      const id = branch === 'all' && step === 'draft' ? 'review' : branch + '-' + step;
+      flows.set(id, Object.freeze({ step, branch }));
+      flowOptions[id] = id === 'review' ? '문의 검토 (모의)' : condition + ' · ' + action;
+    }
+  }
+  function flowId(step, branch) {
+    for (const [id, spec] of flows) {
+      if (spec.step === step && spec.branch === branch) return id;
+    }
+    return null;
+  }
   const fields = Object.freeze({
     period: { label: 'Ops Data · 집계 기간', options: { week: '최근 7일', month: '최근 30일' } },
     buyer: { label: 'Buyer List · 문의 단계', options: { all: '모든 단계', new: '신규 문의', follow: '후속 응대' } },
-    flow: { label: 'Message Node · 메시지 흐름', options: { none: '없음', review: '문의 검토 (모의)' } },
+    flow: { label: 'Message Node · 메시지 흐름', options: flowOptions },
     product: { label: 'Product Data · 제품', options: { all: '전체 제품', first: '모의 제품 01', second: '모의 제품 02' } },
     ads: { label: 'Ads Data · 광고 지표', options: { both: '비용·전환', cost: '비용', conversion: '전환' } },
     timezone: { label: 'Settings · 공통 시간대', options: { seoul: '서울 (KST)', utc: 'UTC' } },
@@ -33,15 +51,26 @@ const SellerDemo = (() => {
   }
 
   function graph(flow) {
-    if (flow !== 'review') return { nodes: [], edges: [] };
+    if (!flows.has(flow)) return { nodes: [], edges: [] };
+    const { step, branch } = flows.get(flow);
+    const split = branch !== 'all';
     return {
+      step, branch,
       nodes: [
         { id: 'start', kind: 'trigger', label: '문의 도착' },
-        { id: 'draft', kind: 'draft', label: '응답 초안' },
+        ...(split ? [{ id: 'condition', kind: 'condition', label: branches[branch] }] : []),
+        { id: step, kind: step, label: steps[step] },
         { id: 'review', kind: 'review', label: '담당자 검토' },
         { id: 'end', kind: 'end', label: '종료' },
       ],
-      edges: [{ from: 'start', to: 'draft' }, { from: 'draft', to: 'review' }, { from: 'review', to: 'end' }],
+      edges: [
+        { from: 'start', to: split ? 'condition' : step },
+        ...(split ? [
+          { from: 'condition', to: step, when: 'match' },
+          { from: 'condition', to: 'review', when: 'default' },
+        ] : []),
+        { from: step, to: 'review' }, { from: 'review', to: 'end' },
+      ],
     };
   }
 
@@ -71,7 +100,8 @@ const SellerDemo = (() => {
       },
       settings() {
         return { values: { ...current.values }, version: current.version,
-          canRestore: !!current.previous, graph: graph(current.values.flow) };
+          canRestore: !!current.previous, canRestoreFlow: current.previous?.field === 'flow',
+          graph: graph(current.values.flow) };
       },
       preview(field, value) { return preview(field, value); },
       cancel() { pending = null; },
@@ -98,5 +128,5 @@ const SellerDemo = (() => {
       },
     };
   }
-  return { create, intent, route, fields, graph };
+  return { create, intent, route, fields, graph, flowId, steps, branches };
 })();

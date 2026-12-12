@@ -224,3 +224,70 @@ test('ambiguous chat cannot set values and raw text never reaches a snapshot', (
   assert.equal(workspace.settings().version, 0);
   assert.doesNotMatch(JSON.stringify([workspace.view(), workspace.settings()]), /unknown-value/);
 });
+
+test('all six Message Node presets route every path through human review exactly once', () => {
+  const ids = new Set();
+  for (const step of ['draft', 'summary']) {
+    for (const branch of ['all', 'product', 'repeat']) {
+      const id = model.flowId(step, branch);
+      ids.add(id);
+      assert.ok(Object.hasOwn(model.fields.flow.options, id));
+      const { nodes, edges } = model.graph(id);
+      const visited = new Set();
+      const paths = [];
+      function walk(node, path) {
+        assert.ok(!path.includes(node), 'no cycles');
+        visited.add(node);
+        const next = edges.filter(edge => edge.from === node);
+        if (!next.length) {
+          assert.equal(node, 'end');
+          assert.equal(path.at(-1), 'review');
+          paths.push(path);
+        }
+        for (const edge of next) walk(edge.to, [...path, node]);
+      }
+      walk('start', []);
+      assert.deepEqual(visited, new Set(nodes.map(node => node.id)));
+      assert.equal(paths.length, branch === 'all' ? 1 : 2);
+      assert.equal(paths.filter(path => path.includes(step)).length, 1);
+      if (branch !== 'all') {
+        assert.equal(edges.find(edge => edge.when === 'default').to, 'review');
+        assert.equal(edges.find(edge => edge.when === 'match').to, step);
+      }
+    }
+  }
+  assert.equal(ids.size, 6);
+  assert.equal(model.flowId('send', 'all'), null);
+  assert.equal(model.flowId('draft', 'unknown'), null);
+  assert.equal(model.create().preview('flow', 'product-send'), null);
+});
+
+test('Chat and Message Node share confirmed versions and rollback, not pending seller edits', () => {
+  const workspace = model.create();
+  assert.ok(workspace.confirm(workspace.preview('flow', 'review')));
+  const next = model.flowId('summary', 'product');
+  const cancelled = workspace.preview('flow', next);
+  workspace.cancel();
+  assert.equal(workspace.confirm(cancelled), false);
+  assert.equal(workspace.settings().values.flow, 'review');
+  const pending = workspace.preview('flow', next);
+  workspace.select('market');
+  assert.equal(workspace.settings().values.flow, 'none');
+  assert.equal(workspace.settings().canRestoreFlow, false);
+  workspace.select('studio');
+  assert.equal(workspace.confirm(pending), false);
+  assert.ok(workspace.confirm(workspace.preview('flow', next)));
+  assert.equal(workspace.settings().version, 2);
+  assert.equal(workspace.settings().canRestoreFlow, true);
+  const restore = workspace.restore();
+  assert.equal(restore.value, 'review');
+  assert.equal(workspace.settings().graph.branch, 'product');
+  assert.ok(workspace.confirm(restore));
+  assert.equal(workspace.settings().version, 3);
+  assert.equal(workspace.settings().graph.branch, 'all');
+  assert.equal(workspace.settings().canRestoreFlow, false);
+  assert.ok(workspace.confirm(workspace.preview('flow', next)));
+  assert.ok(workspace.confirm(workspace.preview('ads', 'cost')));
+  assert.equal(workspace.settings().canRestoreFlow, false);
+  assert.equal(workspace.settings().canRestore, true);
+});
