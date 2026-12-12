@@ -260,13 +260,19 @@ function compareError(...args) {
   return result.stderr;
 }
 
-function failCsv(a, b, operation) {
+function failCsv(a, b, operation, rollback = "normal") {
   const hook = `
     import fs from "node:fs";
     import path from "node:path";
     import { syncBuiltinESMExports } from "node:module";
     const original = fs.${operation};
+    if ("${rollback}" === "blocked") {
+      fs.copyFileSync = () => { throw new Error("private-fixture copy"); };
+    }
     fs.${operation} = (...args) => {
+      if ("${rollback}" !== "normal" && path.basename(args[0]) === "previous.json") {
+        throw new Error("private-fixture restore");
+      }
       const file = args[${operation === "renameSync" ? 1 : 0}];
       if (path.basename(file) === "compare.csv") {
         if ("${operation}" === "renameSync") {
@@ -290,7 +296,37 @@ function failCsv(a, b, operation) {
   assert.equal(result.stdout, "");
   assert.match(result.stderr, /cannot save.*compare/i);
   assert.doesNotMatch(result.stderr, /private-fixture|seller-combine-test-/);
+  return result.stderr;
 }
+
+for (const prior of [[], ["json"], ["csv"], ["json", "csv"]]) {
+  test(`CSV rename and JSON rollback rename failure preserves ${prior.join(" and ") || "absent outputs"}`, t => {
+    const a = fixture(t, {}), b = fixture(t, {});
+    const dir = path.join(a, "combine");
+    mkdirSync(dir);
+    const names = prior.map(ext => "compare." + ext);
+    const bytes = Buffer.from([0xff, 0, 13, 10]);
+    for (const name of names) writeFileSync(path.join(dir, name), Buffer.concat([bytes, Buffer.from(name)]));
+    failCsv(a, b, "renameSync", "fallback");
+    assert.deepEqual(readdirSync(dir).sort(), names.sort());
+    for (const name of names) assert.ok(readFileSync(path.join(dir, name)).equals(Buffer.concat([bytes, Buffer.from(name)])), name);
+  });
+}
+
+test("failed fallback keeps the last backup and reports its relative recovery path", t => {
+  const a = fixture(t, {}), b = fixture(t, {});
+  const dir = path.join(a, "combine");
+  mkdirSync(dir);
+  writeFileSync(path.join(dir, "compare.json"), "old json");
+  writeFileSync(path.join(dir, "compare.csv"), "old csv");
+  const error = failCsv(a, b, "renameSync", "blocked");
+  const backup = readdirSync(dir).find(name => name.startsWith(".tmp-"));
+  assert.ok(backup);
+  assert.equal(readFileSync(path.join(dir, backup, "previous.json"), "utf8"), "old json");
+  assert.equal(readFileSync(path.join(dir, "compare.csv"), "utf8"), "old csv");
+  assert.match(error, /recover|restore/i);
+  assert.ok(error.includes(`combine/${backup}/previous.json`));
+});
 
 for (const operation of ["writeFileSync", "renameSync"]) {
   for (const prior of [[], ["json"], ["csv"], ["json", "csv"]]) {
@@ -356,6 +392,24 @@ test("compare rejects repeated --from-b even when the last folder is valid", t =
 test("compare requires a folder before the next option", t => {
   const dir = fixture(t, {});
   assert.match(compareError("--from", dir, "--from-b", "--csv"), /--from-b requires a folder/);
+});
+
+test("compare requires an explicit path for a real --csv baseline", t => {
+  const dir = fixture(t, {});
+  const baseline = path.join(dir, "--csv");
+  mkdirSync(baseline);
+  writeFileSync(path.join(baseline, "manifest.json"), readFileSync(path.join(dir, "manifest.json")));
+  const compare = from => spawnSync(process.execPath, [CLI, "combine", "compare", "--from", from, "--from-b", "."],
+    { cwd: dir, encoding: "utf8" });
+  const missing = compare("--csv");
+  assert.equal(missing.status, 64);
+  assert.equal(missing.stdout, "");
+  assert.match(missing.stderr, /--from requires a folder/);
+  assert.deepEqual(readdirSync(baseline), ["manifest.json"]);
+  assert.deepEqual(readdirSync(dir).sort(), ["--csv", "manifest.json"]);
+  const valid = compare("./--csv");
+  assert.equal(valid.status, 0, valid.stderr);
+  assert.deepEqual(readdirSync(path.join(baseline, "combine")).sort(), ["compare.csv", "compare.json"]);
 });
 
 test("compare accepts an inline folder beginning with two dashes", t => {
