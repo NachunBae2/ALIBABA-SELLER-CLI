@@ -54,8 +54,12 @@ The first matching outcome wins.
 
 For valid slots only, supply directly measured `periodUniqueVisitors` and/or
 `dailyVisitorSum` for the same complete period. The latter sums daily unique
-counts and is only an upper bound because visitors can return. Weekly sums are
-ignored. Each metric reports its own measured slot count and sum. The sum of
+counts and is only an upper bound because visitors can return. After merging
+rows for each slot, the audit requires `dailyVisitorSum >= periodUniqueVisitors`
+when both are measured. A violation exits 1 with empty stdout and only
+`Invalid round input` on stderr. The audit never compares different slots.
+
+Weekly sums are ignored. Each metric reports its own measured slot count and sum. The sum of
 slot-level uniques can count the same visitor across sellers.
 
 `durationMs` is elapsed time per slot across all outcomes. The summary reports

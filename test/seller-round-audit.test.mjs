@@ -55,6 +55,45 @@ test("nearest ranks use measured slots only", () => {
   assert.deepEqual(out.durationMs, { samples: 20, p50: 10, p95: 19 });
 });
 
+function assertInvalid(input) {
+  const { status, stdout, stderr } = run(input);
+  assert.equal(status, 1);
+  assert.equal(stdout, "");
+  assert.equal(stderr, "Invalid round input\n");
+}
+
+for (const [name, rows] of [
+  ["one row", [{ periodUniqueVisitors: 17, dailyVisitorSum: 12 }]],
+  ["period first", [{ periodUniqueVisitors: 17 }, { dailyVisitorSum: 0 }]],
+  ["daily first", [{ dailyVisitorSum: 0 }, { periodUniqueVisitors: 17 }]],
+]) {
+  test(`rejects a daily sum below period uniques without leaking values (${name})`, () => {
+    assertInvalid(JSON.stringify({ expectedSlots: ["s12345"],
+      results: rows.map(row => ({ slot: "s12345", session: "valid", ...row })) }));
+  });
+}
+
+test("equal visitor counts include measured zero and merged rows", () => {
+  const out = audit(["s1", "s2"], [
+    { slot: "s1", session: "valid", periodUniqueVisitors: 0, dailyVisitorSum: 0 },
+    { slot: "s2", session: "valid", dailyVisitorSum: 5 },
+    { slot: "s2", periodUniqueVisitors: 5 },
+  ]);
+  assert.deepEqual(out.periodUniqueVisitors, { measuredSlots: 2, sum: 5 });
+  assert.deepEqual(out.dailyVisitorSumUpperBound, { measuredSlots: 2, sum: 5 });
+});
+
+test("null and missing measurements never trigger comparisons across slots", () => {
+  const out = audit(["s1", "s2", "s3", "s4"], [
+    { slot: "s1", session: "valid", periodUniqueVisitors: 9, dailyVisitorSum: null },
+    { slot: "s2", session: "valid", periodUniqueVisitors: null, dailyVisitorSum: 1 },
+    { slot: "s3", session: "valid", periodUniqueVisitors: 3 },
+    { slot: "s4", session: "valid", dailyVisitorSum: 0 },
+  ]);
+  assert.deepEqual(out.periodUniqueVisitors, { measuredSlots: 2, sum: 12 });
+  assert.deepEqual(out.dailyVisitorSumUpperBound, { measuredSlots: 2, sum: 1 });
+});
+
 test("invalid input and conflicting duplicates produce one fixed diagnostic", () => {
   const round = (...rows) => JSON.stringify({ expectedSlots: ["s1"],
     results: rows.map(row => ({ slot: "s1", ...row })) });
@@ -62,10 +101,9 @@ test("invalid input and conflicting duplicates produce one fixed diagnostic", ()
     round({ slot: "/tmp/SYNTHETIC" }), round({ slot: "s2" }), round({ session: {} }),
     round({ durationMs: -1 }), round({ periodUniqueVisitors: "0" }), round({ dailyVisitorSum: 1.5 }),
     round({ durationMs: 1e20 }), round({ priorRejectionSkipped: "false" }),
+    round({ dailyVisitorSum: 0 }, { dailyVisitorSum: 1 }),
+    round({ periodUniqueVisitors: 1 }, { periodUniqueVisitors: 2 }),
     round({ session: "valid" }, { session: "expired" })]) {
-    const { status, stdout, stderr } = run(input);
-    assert.equal(status, 1);
-    assert.equal(stdout, "");
-    assert.equal(stderr, "Invalid round input\n");
+    assertInvalid(input);
   }
 });

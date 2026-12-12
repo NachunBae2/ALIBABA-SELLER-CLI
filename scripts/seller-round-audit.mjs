@@ -59,6 +59,10 @@ function summarize({ expectedSlots, results }) {
   const valid = [];
   const durations = [];
   for (const row of reported.values()) {
+    const { dailyVisitorSum, periodUniqueVisitors } = row;
+    if (dailyVisitorSum !== undefined && periodUniqueVisitors !== undefined) {
+      check(dailyVisitorSum >= periodUniqueVisitors);
+    }
     if (row.authChecked) {
       authCheck.reported++;
       if (row.auth_reason === undefined) authCheck.ready++;
