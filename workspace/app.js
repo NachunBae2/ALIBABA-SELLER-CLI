@@ -185,6 +185,7 @@
       : ' · ' + label('flow', state.values.flow));
     $('flowRestore').hidden = !state.canRestoreFlow || !!next;
     $('flowCancel').hidden = $('flowConfirm').hidden = !next;
+    $('flowConfirm').disabled = !next;
     $('flowConfirm').textContent = next?.restore ? '복구 확정' : '변경 확정';
     drawFlow(graph);
   }
@@ -200,10 +201,17 @@
     renderFlow();
     $('flowCancel').focus();
   });
-  $('flowCancel').addEventListener('click', () => {
+  function cancelFlow() {
     discard();
     renderFlow();
     $('step').focus();
+  }
+  $('flowCancel').addEventListener('click', cancelFlow);
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.isComposing || editor.open || draft?.field !== 'flow' ||
+        $('message-node').hidden || $('flowPanel').hidden) return;
+    event.preventDefault();
+    cancelFlow();
   });
   $('flowConfirm').addEventListener('click', () => {
     const ok = draft?.field === 'flow' && workspace.confirm(draft);
