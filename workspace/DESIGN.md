@@ -103,7 +103,12 @@ Aside와 같은 사용자별 직접 로그인 경험이 목표다. [Aside 구독
 | 회사 | Aside에서 확인한 경로 | 공식 경로와 이 제품의 판단 | 비공식 사용 위험 |
 | --- | --- | --- | --- |
 | OpenAI | Settings → Models → ChatGPT 선택 → 별도 로그인 창 → 앱 복귀. 필요 시 기기 코드 | [Codex App Server](https://developers.openai.com/codex/app-server/)의 관리형 ChatGPT 로그인만 사용자 기기에서 명시적으로 실행한다. 정적 화면은 미연결이다. | 개인 세션 재사용·서버 구독 중계는 승인된 방식으로 확인되지 않았다. 계정 제한 위험이 있어 사용하지 않는다. |
-| Anthropic | Settings → Models에서 Claude 개인 구독 연결 안내. Pro·Max 지원은 확인했으나 구체적인 인증 절차는 미확인 | [Claude Code 이용 조건](https://code.claude.com/docs/en/legal-and-compliance)에 따라 변경하지 않은 Claude Code 본체에서 최종 사용자가 직접 인증하는 방식만 조건부 검토 | Claude.ai 로그인을 제3자 앱에 탑재하거나 개인 구독을 중계하지 않는다. 비공식 사용은 계정 제한 위험이 있다. |
+| Anthropic | Settings → Models에서 Claude 개인 구독 연결 안내. Pro·Max 지원은 확인했으나 구체적인 인증 절차는 미확인 | [Claude Code 이용 조건](https://code.claude.com/docs/en/legal-and-compliance)을 기준으로 사용자 기기에서 본인이 직접 인증한 공식 Claude Code의 단건 질문만 지원한다. 웹 연결은 없다. | Claude.ai 로그인을 제3자 앱에 탑재하거나 개인 구독을 중계하지 않는다. 비공식 사용은 계정 제한 위험이 있다. |
+
+| 배포본 | 로컬 정적 검토에서 확인한 경로 | 확인하지 못한 사항 |
+| --- | --- | --- |
+| Aside Daemon | `native/claude-agent-sdk/manifest.json`의 플랫폼별 Claude 실행 파일과 데몬의 해당 목록 → `CLAUDE_AGENT_CACHE` 설치 경로 | 개별 세션 실행 인수·인증과 구독 계약 |
+| OpenBot | `app.asar`의 `@anthropic-ai/claude-agent-sdk`, `pathToClaudeCodeExecutable` 및 입출력 형식 `stream-json` 실행 경로 | 개별 세션 실행 인수·인증과 구독 계약 |
 
 정적 화면은 둘 다 미연결이다. 개인 세션·쿠키·토큰에 접근하거나 이를 재사용·중계하지 않으며 개인 인증정보를 SaaS로 보내지 않는다. 모델 키 입력이나 대체 연결은 없다. 지금은 개인 연동 메타데이터도 저장하지 않는다. 향후 허용된 연결에서도 필요한 최소 상태만 사용자별로 분리·암호화하고 화면 식별자는 마스킹한다. 연동 메타데이터와 인증정보 모두 로그·추적·커밋에 남기지 않는다.
 
@@ -115,6 +120,14 @@ Aside와 같은 사용자별 직접 로그인 경험이 목표다. [Aside 구독
 - `alibaba-seller codex-local device`: `chatgptDeviceCode` 방식. 공식 확인 주소와 일회용 코드를 로컬 터미널에 한 번만 표시한다. 코드는 다른 사람에게 전달하거나 기록하지 않는다.
 
 실행부는 표준입출력 전용 `codex app-server`에 `initialize` → `initialized` → `account/read`(`refreshToken: false`)를 보낸다. 기존 ChatGPT 로그인이 있으면 그대로 종료하고 다른 인증 수단을 대체하지 않는다. 미로그인일 때만 `account/login/start`를 호출한다. 같은 로그인 요청의 `account/login/completed` 성공 후 재조회에서 ChatGPT 계정을 확인해야 성공이다. 중단·3분 시간 초과 시 진행 중인 요청 ID가 있으면 `account/login/cancel`을 보낸다. 오류 원문, 계정 정보, 브라우저 주소는 표시하지 않는다. 판매자 CLI에 수신 서버나 인증 파일은 없으며 자격증명 관리는 Codex에 맡긴다.
+
+### 로컬 Claude Code 단건 질문 (기본 비활성)
+
+개인 기기에 공식 Claude Code 기본 설치본(`~/.local/bin/claude`, Windows는 `claude.exe`)과 본인이 이미 로그인한 개인 구독이 필요하다. 사용자·프로젝트 설정은 차단하지만 조직 관리 정책과 관리 플러그인의 훅은 CLI에 적용될 수 있어 관리 기기는 지원하지 않는다. SDK 세션을 복제하지 않으며, 이 명령으로 로그인하거나 계정을 바꾸지 않는다.
+
+1. [사용량 설정](https://code.claude.com/docs/en/costs)에서 추가 사용 크레딧이 꺼져 있음을 직접 확인한 경우에만 `alibaba-seller claude-local --confirmed-credits-off`를 실행한다. 이 인수는 사용자의 확인이지 계정 설정 조회나 과금 차단이 아니다. CLI에 호출별 크레딧 차단 수단은 확인되지 않았다. 미확인·추가 인수·자동화·SSH·리디렉션은 거부한다.
+2. 터미널에서 공개 가능한 문장 하나만 입력한다. 파일 참조·명령·일부 자격증명 형태를 거절하지만 모든 민감정보를 판별하지 못하므로 고객 자료와 비밀은 입력하지 않는다. [인증 상태](https://code.claude.com/docs/en/authentication)는 공식 CLI의 `auth status --json`으로만 검사한다. 로그인됨, Claude.ai, 직접 제공, 허용한 개인 구독 및 별도 키 출처 없음이 모두 맞아야 한다. 외부 인증·공급자 설정, 조회 실패, 미지원 옵션, 한도 오류 시 대체 호출이나 재시도 없이 종료한다.
+3. 같은 실행 파일에 [공식 CLI 옵션](https://code.claude.com/docs/en/cli-reference) `-p`, `--tools ""`, `--strict-mcp-config`, `--safe-mode`, `--restricted`, `--no-session-persistence` 등을 적용한다. 셸 없이 질문만 표준입력으로 넘기고 공식 CLI가 Anthropic에 요청한다. 판매자 데이터나 프로젝트 파일은 추가하지 않는다. 응답만 터미널에 표시하고 판매자 CLI는 인증 내용·대화·진단 로그를 저장하거나 웹으로 전송하지 않는다. 공식 CLI 및 공급자 측 처리 정책은 별도다.
 
 ### 성과 화면
 
