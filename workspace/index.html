@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+  <title>Seller Ops | 판매자 운영</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="model.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <!-- Lucide 1.16.0, see LICENSE.lucide. Inline symbols also work on file://. -->
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-messages-square" viewBox="0 0 24 24"><path d="M16 10a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 14.286V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/><path d="M20 9a2 2 0 0 1 2 2v10.286a.71.71 0 0 1-1.212.502l-2.202-2.202A2 2 0 0 0 17.172 19H10a2 2 0 0 1-2-2v-1"/></symbol>
+    <symbol id="i-inbox" viewBox="0 0 24 24"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></symbol>
+    <symbol id="i-chart-no-axes-combined" viewBox="0 0 24 24"><path d="M12 16v5"/><path d="M16 14.639V21"/><path d="M20 10.656V21"/><path d="m22 3-8.646 8.646a.5.5 0 0 1-.708 0L9.354 8.354a.5.5 0 0 0-.707 0L2 15"/><path d="M4 18.463V21"/><path d="M8 14.656V21"/></symbol>
+    <symbol id="i-settings-2" viewBox="0 0 24 24"><path d="M14 17H5"/><path d="M19 7h-9"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></symbol>
+    <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></symbol>
+    <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"/><path d="M20 2v4"/><path d="M22 4h-4"/><circle cx="4" cy="20" r="2"/></symbol>
+    <symbol id="i-package" viewBox="0 0 24 24"><path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"/><path d="M12 22V12"/><polyline points="3.29 7 12 12 20.71 7"/><path d="m7.5 4.27 9 5.15"/></symbol>
+    <symbol id="i-key-round" viewBox="0 0 24 24"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/></symbol>
+    <symbol id="i-shield-check" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-circle-plus" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M8 12h8"/><path d="M12 8v8"/></symbol>
+    <symbol id="i-chevrons-up-down" viewBox="0 0 24 24"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></symbol>
+  </svg>
+  <aside>
+    <div class="brand"><svg aria-hidden="true"><use href="#i-store"/></svg>Seller Ops</div>
+    <label class="merchant">
+      <select id="seller" aria-label="판매자 전환">
+        <option value="studio">스튜디오 A</option>
+        <option value="market">마켓 B</option>
+      </select>
+      <svg aria-hidden="true"><use href="#i-chevrons-up-down"/></svg>
+    </label>
+    <nav aria-label="판매자 운영">
+      <button data-page="chat" aria-current="page"><svg aria-hidden="true"><use href="#i-messages-square"/></svg>채팅</button>
+      <button data-page="messages"><svg aria-hidden="true"><use href="#i-inbox"/></svg>메시지</button>
+      <button data-page="dashboard"><svg aria-hidden="true"><use href="#i-chart-no-axes-combined"/></svg>대시보드</button>
+      <button data-page="settings"><svg aria-hidden="true"><use href="#i-settings-2"/></svg>설정</button>
+    </nav>
+    <small><svg aria-hidden="true"><use href="#i-shield-check"/></svg>오프라인 데모</small>
+  </aside>
+  <main>
+    <header>
+      <h1 tabindex="-1">채팅</h1>
+      <span id="status">모의 연결 전</span>
+      <button id="reset" title="새 대화" aria-label="새 대화"><svg aria-hidden="true"><use href="#i-circle-plus"/></svg></button>
+    </header>
+    <section id="chat" aria-label="운영 채팅">
+      <div id="intro">
+        <svg aria-hidden="true"><use href="#i-sparkles"/></svg>
+        <h2>무엇부터 살펴볼까요?</h2>
+        <p id="context"></p>
+      </div>
+      <div id="history" role="log" aria-label="대화 내역"></div>
+      <div class="composer">
+        <div class="shortcuts">
+          <button data-topic="messages"><svg aria-hidden="true"><use href="#i-inbox"/></svg>미답변 문의</button>
+          <button data-topic="products"><svg aria-hidden="true"><use href="#i-package"/></svg>상품 현황</button>
+          <button data-topic="performance"><svg aria-hidden="true"><use href="#i-chart-no-axes-combined"/></svg>이번 주 성과</button>
+        </div>
+        <div class="entry">
+          <textarea rows="2" id="question" maxlength="300" aria-label="운영 질문" placeholder="판매 운영에 대해 질문하세요"></textarea>
+          <button class="primary" id="send" aria-label="보내기" title="보내기" disabled><svg aria-hidden="true"><use href="#i-arrow-up"/></svg></button>
+        </div>
+      </div>
+    </section>
+    <section id="messages" hidden aria-label="메시지">
+      <div class="filters" aria-label="메시지 분류" role="group">
+        <button aria-pressed="true">전체</button>
+        <button aria-pressed="false">미답변</button>
+      </div>
+      <div class="empty"><svg aria-hidden="true"><use href="#i-inbox"/></svg><h2>받은 메시지가 없습니다</h2><p>미연결 · 데모 받은편지함</p></div>
+    </section>
+    <section id="dashboard" hidden aria-label="대시보드">
+      <div class="filters" aria-label="집계 기간" role="group">
+        <button aria-pressed="true">최근 7일</button>
+        <button aria-pressed="false">최근 30일</button>
+      </div>
+      <div class="empty"><svg aria-hidden="true"><use href="#i-chart-no-axes-combined"/></svg><h2>집계할 성과가 없습니다</h2><p>최근 7일 · 수집 전</p></div>
+    </section>
+    <section id="settings" hidden aria-label="연결 설정">
+      <h2><svg aria-hidden="true"><use href="#i-key-round"/></svg>연결 설정</h2>
+      <p>데모 전용입니다. 실제 키나 계정 정보는 입력하지 마세요.</p>
+      <fieldset>
+        <legend>Alibaba</legend>
+        <label>App Key<input type="password" maxlength="64" autocomplete="off" id="appKey"></label>
+        <label>App Secret<input type="password" maxlength="64" autocomplete="off" id="appSecret"></label>
+      </fieldset>
+      <fieldset>
+        <legend>AI 제공자</legend>
+        <label>서비스<select id="provider"><option value="openai">OpenAI API</option><option value="anthropic">Anthropic API</option></select></label>
+        <label>API Key<input type="password" maxlength="64" autocomplete="off" id="apiKey"></label>
+      </fieldset>
+      <div class="actions">
+        <button id="fill">테스트 값 입력</button>
+        <button class="primary" id="check">모의 확인</button>
+      </div>
+      <p id="notice" role="status"></p>
+    </section>
+  </main>
+</body>
+</html>
