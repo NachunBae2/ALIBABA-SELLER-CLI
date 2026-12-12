@@ -251,3 +251,46 @@ test("CLI requires a bundle, from-b only on compare, and rejects a raw dump mani
   writeFileSync(path.join(dir, "manifest.json"), JSON.stringify({ pages: [] }));
   assert.throws(() => main(["combine", "products", "--from", dir]), /alibaba-seller-bundle/);
 });
+
+function compareError(...args) {
+  const result = spawnSync(process.execPath, [CLI, "combine", "compare", ...args], { encoding: "utf8" });
+  assert.equal(result.status, 64);
+  assert.equal(result.stdout, "");
+  assert.doesNotMatch(result.stderr, /private-fixture|seller-combine-test-/);
+  return result.stderr;
+}
+
+test("compare identifies a missing baseline without printing its path", t => {
+  const dir = fixture(t, {});
+  const error = compareError("--from", path.join(dir, "private-fixture"), "--from-b", dir, "--json");
+  assert.match(error, /--from: .*manifest\.json.*not found/);
+});
+
+test("compare identifies invalid JSON in the second bundle without quoting it", t => {
+  const a = fixture(t, {}), b = fixture(t, {});
+  writeFileSync(path.join(b, "manifest.json"), "private-fixture");
+  assert.match(compareError("--from", a, "--from-b", b, "--csv"), /--from-b: .*manifest\.json.*invalid JSON/);
+});
+
+test("compare rejects malformed command entries with a bundle recovery hint", t => {
+  const dir = fixture(t, {});
+  writeFileSync(path.join(dir, "manifest.json"), JSON.stringify({
+    schema: "alibaba-seller-bundle/1", period, commands: [null],
+  }));
+  assert.match(compareError("--from", dir, "--from-b", dir), /--from: .*alibaba-seller-bundle\/1/);
+});
+
+test("compare explains how to supply the second folder", () => {
+  assert.match(compareError("--from", "private-fixture", "--from", "other"), /--from A --from-b B/);
+});
+
+test("both compare help forms show direction and output location without opening bundles", () => {
+  for (const args of [["help", "combine", "compare"], ["combine", "compare", "--help"]]) {
+    const result = spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8" });
+    assert.equal(result.status, 0);
+    assert.equal(result.stderr, "");
+    assert.match(result.stdout, /^alibaba-data combine compare --from A --from-b B/);
+    assert.match(result.stdout, /B - A/);
+    assert.match(result.stdout, /A\/combine\/compare\.json/);
+  }
+});
