@@ -91,6 +91,22 @@
         <button aria-pressed="false">전체 메시지</button>
         <button aria-pressed="false">미답변</button>
       </div>
+      <div id="flowPanel">
+        <div class="flow-controls">
+          <label>검토 전 단계<select id="step"><option value="">단계 선택</option></select></label>
+          <label>단계 실행 조건<select id="branch"></select></label>
+        </div>
+        <p id="flowVersion" role="status"></p>
+        <div class="actions">
+          <button id="flowRestore">직전 흐름 복구</button>
+          <button id="flowCancel">취소</button>
+          <button id="flowConfirm" class="primary">변경 확정</button>
+        </div>
+        <figure id="flowFigure" hidden>
+          <ol id="flowSteps" role="list" aria-label="모의 메시지 경로"></ol>
+          <figcaption>모든 경로에 담당자 검토가 필요합니다. 실제 발송은 없습니다.</figcaption>
+        </figure>
+      </div>
       <div class="empty"><svg aria-hidden="true"><use href="#i-inbox"/></svg><h2>설정된 메시지 흐름이 없습니다</h2><p>등록된 노드와 연결 없음</p></div>
     </section>
     <section id="product-data" hidden aria-label="제품 데이터">

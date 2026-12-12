@@ -11,6 +11,7 @@
   const editor = $('editor');
   const field = $('field');
   const choice = $('choice');
+  const flowEmpty = $('message-node').querySelector('.empty');
   let draft = null;
 
   function discard() {
@@ -21,6 +22,7 @@
 
   function scrub() {
     discard();
+    if (!$('flowPanel').hidden) renderFlow();
     $('applied').textContent = '';
     for (const input of keys) input.value = '';
     question.value = '';
@@ -75,7 +77,10 @@
   window.addEventListener('hashchange', navigate);
 
   const label = (key, value) => fields[key].options[value];
-  const path = graph => graph.nodes.map(node => node.label).join(' → ');
+  function path(graph) {
+    const main = graph.nodes.map(node => node.label).join(' → ');
+    return graph.branch === 'all' ? main : main + ' · 그 외 문의는 담당자 검토로 바로 연결';
+  }
   for (const [id, spec] of Object.entries(fields)) field.add(new Option(spec.label, id));
 
   function showPreview(next) {
@@ -143,22 +148,82 @@
     $('message-node').querySelector('.filters button').click();
   }
 
+  for (const [id, text] of Object.entries(SellerDemo.steps)) $('step').add(new Option(text, id));
+  for (const [id, text] of Object.entries(SellerDemo.branches)) $('branch').add(new Option(text, id));
+  $('step').options[0].disabled = true;
+
+  function drawFlow(graph) {
+    $('flowSteps').replaceChildren();
+    $('flowFigure').hidden = !graph.nodes.length;
+    flowEmpty.hidden = !!graph.nodes.length;
+    flowEmpty.querySelector('h2').textContent = '설정된 메시지 흐름이 없습니다';
+    flowEmpty.querySelector('p').textContent = '등록된 노드와 연결 없음';
+    for (const node of graph.nodes) {
+      const row = document.createElement('li');
+      row.className = node.kind;
+      if (node.id === graph.step && graph.branch !== 'all') {
+        row.className = 'split';
+        const match = document.createElement('span');
+        const fallback = document.createElement('span');
+        match.textContent = '해당 · ' + node.label;
+        fallback.textContent = '그 외 · 바로 검토';
+        row.append(match, fallback);
+      } else row.textContent = node.label;
+      $('flowSteps').append(row);
+    }
+  }
+  function renderFlow() {
+    const state = workspace.settings();
+    const next = draft?.field === 'flow' ? draft : null;
+    const graph = next ? SellerDemo.graph(next.value) : state.graph;
+    $('step').value = graph.step || '';
+    $('step').disabled = !!next?.restore;
+    $('branch').value = graph.branch || 'all';
+    $('branch').disabled = !graph.step || !!next?.restore;
+    $('flowVersion').textContent = '모의 흐름 · 버전 ' + state.version + (next
+      ? (next.restore ? ' · 복구 미리보기: ' : ' · 미리보기: ') + label('flow', next.before) + ' → ' + label('flow', next.value)
+      : ' · ' + label('flow', state.values.flow));
+    $('flowRestore').hidden = !state.canRestoreFlow || !!next;
+    $('flowCancel').hidden = $('flowConfirm').hidden = !next;
+    $('flowConfirm').textContent = next?.restore ? '복구 확정' : '변경 확정';
+    drawFlow(graph);
+  }
+  function previewFlow() {
+    draft = workspace.preview('flow', SellerDemo.flowId($('step').value, $('branch').value));
+    renderFlow();
+  }
+  $('step').addEventListener('change', previewFlow);
+  $('branch').addEventListener('change', previewFlow);
+  $('flowRestore').addEventListener('click', () => {
+    if (!workspace.settings().canRestoreFlow) return;
+    draft = workspace.restore();
+    renderFlow();
+    $('flowCancel').focus();
+  });
+  $('flowCancel').addEventListener('click', () => {
+    discard();
+    renderFlow();
+    $('step').focus();
+  });
+  $('flowConfirm').addEventListener('click', () => {
+    const ok = draft?.field === 'flow' && workspace.confirm(draft);
+    discard();
+    renderFlow();
+    if (!ok) $('flowVersion').textContent += ' · 초안 만료, 다시 선택해 주세요.';
+    $('step').focus();
+  });
+
   for (const filters of document.querySelectorAll('.filters')) {
     for (const button of filters.children) {
       button.addEventListener('click', () => {
         for (const item of filters.children) item.setAttribute('aria-pressed', String(item === button));
         if (filters.parentElement.id === 'message-node') {
-          const flow = button === filters.firstElementChild;
-          const graph = workspace.settings().graph;
-          if (flow && graph.nodes.length) {
-            $('message-node').querySelector('h2').textContent = '문의 검토 (모의) · 발송 없음';
-            $('message-node').querySelector('p').textContent = path(graph);
-            return;
-          }
-          $('message-node').querySelector('h2').textContent = flow
-            ? '설정된 메시지 흐름이 없습니다' : button.textContent + ' · 수집 전';
-          $('message-node').querySelector('p').textContent = flow
-            ? '등록된 노드와 연결 없음' : '대화 내역 미연결';
+          discard();
+          $('flowPanel').hidden = button !== filters.firstElementChild;
+          if (!$('flowPanel').hidden) return renderFlow();
+          flowEmpty.hidden = false;
+          flowEmpty.querySelector('h2').textContent = button.textContent + ' · 수집 전';
+          flowEmpty.querySelector('p').textContent = '대화 내역 미연결';
         } else {
           const timezone = label('timezone', workspace.settings().values.timezone);
           $('ops-data').querySelector('p').textContent = button.textContent + ' · ' + timezone + ' · 수집 전';
