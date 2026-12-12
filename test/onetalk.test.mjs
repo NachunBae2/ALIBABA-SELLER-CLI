@@ -409,9 +409,10 @@ test("send-log lock waits for a contender and then appends", async () => {
 
 test("send-log reclaims a stale lock containing pid and creation time", () => {
   const { account } = cliFixture([]), lock = sendLogPath(account) + ".lock";
+  let clock = Date.now();
   mkdirSync(lock, { recursive: true });
-  writeFileSync(path.join(lock, "owner.json"), JSON.stringify({ pid: 999999, createdAt: Date.now() - 1000 }));
-  appendSend(account, { at: new Date().toISOString(), idempotencyKey: "stale", result: "success" }, { timeoutMs: 50, retryMs: 5 });
+  writeFileSync(path.join(lock, "owner.json"), JSON.stringify({ pid: 999999, createdAt: clock - 1000 }));
+  appendSend(account, { at: new Date().toISOString(), idempotencyKey: "stale", result: "success" }, { timeoutMs: 50, now: () => clock++ });
   assert.equal(existsSync(lock), false);
   assert.equal(alreadySent(account, "stale"), true);
 });
@@ -421,8 +422,9 @@ test("send-log reclaims stale empty and corrupt locks left before owner creation
     const { account } = cliFixture([]), lock = sendLogPath(account) + ".lock";
     mkdirSync(lock, { recursive: true });
     if (corrupt) writeFileSync(path.join(lock, "owner.json"), "not-json");
-    const old = new Date(Date.now() - 1000); utimesSync(lock, old, old);
-    appendSend(account, { at: new Date().toISOString(), idempotencyKey: `incomplete-${corrupt}`, result: "success" }, { timeoutMs: 50, retryMs: 5 });
+    let clock = Date.now();
+    const old = new Date(clock - 1000); utimesSync(lock, old, old);
+    appendSend(account, { at: new Date().toISOString(), idempotencyKey: `incomplete-${corrupt}`, result: "success" }, { timeoutMs: 50, now: () => clock++ });
     assert.equal(existsSync(lock), false);
   }
 });
@@ -443,9 +445,32 @@ test("pending reservation blocks a second reservation and survives terminal-log 
   assert.equal(reserveSend(account, entry), false);
   const lock = sendLogPath(account) + ".lock";
   mkdirSync(lock, { recursive: true });
-  writeFileSync(path.join(lock, "owner.json"), JSON.stringify({ pid: process.pid, createdAt: Date.now() }));
-  assert.throws(() => appendSend(account, { ...entry, result: "success" }, { timeoutMs: 20, retryMs: 5 }), /제한 시간/);
+  const createdAt = Date.parse(entry.at), owner = JSON.stringify({ pid: process.pid, createdAt });
+  writeFileSync(path.join(lock, "owner.json"), owner);
+  // A delayed EEXIST can arrive after both the deadline and the stale threshold.
+  for (const delay of [20, 41]) {
+    let reads = 0;
+    const now = () => reads++ === 0 ? createdAt : createdAt + delay;
+    assert.throws(() => appendSend(account, { ...entry, result: "success" }, { timeoutMs: 20, now }), /제한 시간/);
+    assert.equal(readFileSync(path.join(lock, "owner.json"), "utf8"), owner);
+    assert.deepEqual(readSends(account).map(row => row.result), ["pending"]);
+  }
   rmSync(lock, { recursive: true, force: true });
   assert.equal(alreadySent(account, "pending-key"), true);
   assert.equal(reserveSend(account, entry), false);
+});
+
+test("send-log cannot acquire a lock released while a retry oversleeps", (t) => {
+  const { account } = cliFixture([]), lock = sendLogPath(account) + ".lock";
+  let clock = Date.now();
+  mkdirSync(lock, { recursive: true });
+  writeFileSync(path.join(lock, "owner.json"), JSON.stringify({ pid: process.pid, createdAt: clock }));
+  t.mock.method(Atomics, "wait", () => {
+    rmSync(lock, { recursive: true });
+    clock += 41;
+  });
+  assert.throws(() => appendSend(account, { result: "success" },
+    { timeoutMs: 20, retryMs: 5, now: () => clock }), /제한 시간/);
+  assert.equal(existsSync(lock), false);
+  assert.equal(existsSync(sendLogPath(account)), false);
 });
