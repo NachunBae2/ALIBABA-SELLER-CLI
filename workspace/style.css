@@ -58,6 +58,18 @@ h2 { font-size: 22px; line-height: 1.35; margin: 12px 0 6px; word-break: keep-al
 #intro h2 { font-size: 30px; }
 p { color: var(--muted); margin: 8px 0; }
 .composer { display: grid; gap: 16px; }
+#applied { margin: 0; text-align: center; color: var(--accent); font-size: 14px; }
+#applied:empty { display: none; }
+dialog {
+  color: inherit; width: min(440px, calc(100% - 28px)); padding: 22px;
+  border-radius: 8px; border: 1px solid var(--line); max-height: calc(100dvh - 28px);
+}
+dialog::backdrop { background: #162c2766; }
+dialog h2 { font-size: 19px; margin: 0; }
+dialog label { margin-top: 16px; }
+dialog select { min-width: 0; }
+#preview { padding: 12px; background: #f6f8f7; margin: 18px 0; word-break: keep-all; }
+#restore { margin-right: auto; }
 .shortcuts { flex-wrap: wrap; justify-content: center; gap: 8px; }
 .shortcuts svg { color: var(--accent); width: 17px; height: 17px; }
 .entry {
@@ -102,6 +114,9 @@ dd { margin: 0; color: var(--muted); }
   textarea, select, input { font-size: 16px; }
 }
 @media (max-width: 400px) {
+  dialog { padding: 16px; }
+  dialog .actions { gap: 6px; }
+  dialog button { padding: 8px; }
   .shortcuts svg { display: none; }
   .merchant select { padding-left: 8px; padding-right: 24px; }
   .merchant svg { right: 5px; }

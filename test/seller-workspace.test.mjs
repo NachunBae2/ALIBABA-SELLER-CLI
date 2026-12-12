@@ -125,3 +125,102 @@ test('Message Node starts on the flow, with list views secondary and no invented
   workspace.ask('messages');
   assert.match(workspace.view().history[0][1], /수집하기 전/);
 });
+
+test('six explicit setting choices preview without applying, then commit once each', () => {
+  const workspace = model.create();
+  const choices = { period: 'month', buyer: 'follow', flow: 'review', product: 'second', ads: 'cost', timezone: 'utc' };
+  for (const [field, value] of Object.entries(choices)) {
+    const before = workspace.settings();
+    const draft = workspace.preview(field, value);
+    assert.equal(draft.before, before.values[field]);
+    assert.equal(draft.value, value);
+    assert.equal(draft.version, before.version);
+    assert.ok(Object.isFrozen(draft));
+    assert.deepEqual(workspace.settings(), before);
+    assert.equal(workspace.confirm({ ...draft }), false);
+    assert.equal(workspace.confirm(draft), true);
+    assert.equal(workspace.confirm(draft), false);
+    assert.equal(workspace.settings().version, before.version + 1);
+    assert.equal(workspace.preview(field, value), null);
+  }
+  workspace.clear();
+  assert.deepEqual({ ...workspace.settings().values }, choices);
+  assert.equal(workspace.view().checked, false);
+  assert.equal(model.create().settings().version, 0);
+});
+
+test('cancellation, replacing a draft, invalid choices and seller changes invalidate the previous preview', () => {
+  const workspace = model.create();
+  for (const action of [
+    () => workspace.cancel(), () => workspace.preview('ads', 'cost'),
+    () => workspace.select('market'), () => workspace.preview('period', 'week'),
+    () => workspace.preview('constructor', 'month'), () => workspace.preview('product', '__proto__'),
+    () => workspace.preview('flow', 'unrecognized'), () => workspace.preview('period', ['month']),
+  ]) {
+    const draft = workspace.preview('period', 'month');
+    action();
+    assert.equal(workspace.confirm(draft), false);
+    workspace.select('studio');
+    assert.equal(workspace.confirm(draft), false);
+    assert.equal(workspace.settings().version, 0);
+  }
+});
+
+test('seller-specific single-step recovery is a preview and requires separate confirmation', () => {
+  const workspace = model.create();
+  workspace.confirm(workspace.preview('ads', 'conversion'));
+  workspace.confirm(workspace.preview('buyer', 'new'));
+  const recovery = workspace.restore();
+  assert.equal(recovery.restore, true);
+  assert.equal(recovery.value, 'all');
+  assert.equal(workspace.settings().values.buyer, 'new');
+  workspace.cancel();
+  assert.equal(workspace.confirm(recovery), false);
+  workspace.select('market');
+  assert.equal(workspace.restore(), null);
+  assert.equal(workspace.settings().values.ads, 'both');
+  workspace.confirm(workspace.preview('timezone', 'utc'));
+  workspace.select('studio');
+  assert.equal(workspace.settings().values.timezone, 'seoul');
+  assert.equal(workspace.confirm(workspace.restore()), true);
+  assert.equal(workspace.settings().version, 3);
+  assert.equal(workspace.settings().values.buyer, 'all');
+  assert.equal(workspace.settings().values.ads, 'conversion');
+  assert.equal(workspace.settings().canRestore, false);
+  assert.equal(workspace.restore(), null);
+  workspace.select('market');
+  assert.equal(workspace.settings().values.timezone, 'utc');
+  assert.equal(workspace.settings().canRestore, true);
+});
+
+test('flow is a detached node and edge snapshot, with no send operation', () => {
+  const workspace = model.create();
+  assert.equal(workspace.settings().graph.nodes.length, 0);
+  workspace.confirm(workspace.preview('flow', 'review'));
+  const { graph, values } = workspace.settings();
+  assert.deepEqual(Array.from(graph.nodes, node => node.kind), ['trigger', 'draft', 'review', 'end']);
+  assert.equal(graph.edges.length, graph.nodes.length - 1);
+  for (const [i, edge] of graph.edges.entries()) {
+    assert.equal(edge.from, graph.nodes[i].id);
+    assert.equal(edge.to, graph.nodes[i + 1].id);
+  }
+  values.flow = 'none';
+  graph.nodes[1].label = 'not-a-fixture';
+  graph.edges.length = 0;
+  assert.deepEqual(workspace.settings().graph, model.graph('review'));
+  workspace.confirm(workspace.restore());
+  assert.equal(workspace.settings().graph.edges.length, 0);
+});
+
+test('ambiguous chat cannot set values and raw text never reaches a snapshot', () => {
+  const workspace = model.create();
+  for (const request of ['광고 비용 변경', '메시지 흐름 복구', '기간을 바꿔']) {
+    const topic = model.intent(request + ' unknown-value');
+    assert.equal(topic, 'clarify');
+    workspace.ask(topic);
+  }
+  assert.equal(workspace.preview('product', 'unknown-value'), null);
+  assert.equal(workspace.confirm(null), false);
+  assert.equal(workspace.settings().version, 0);
+  assert.doesNotMatch(JSON.stringify([workspace.view(), workspace.settings()]), /unknown-value/);
+});
