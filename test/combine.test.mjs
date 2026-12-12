@@ -260,6 +260,32 @@ function compareError(...args) {
   return result.stderr;
 }
 
+test("compare reports save failures without exposing paths or input", t => {
+  const a = fixture(t, {}), b = fixture(t, {});
+  writeFileSync(path.join(a, "combine"), "private-fixture");
+  assert.match(compareError("--from", a, "--from-b", b, "--csv"), /cannot save.*compare/i);
+});
+
+test("compare rejects repeated --from-b even when the last folder is valid", t => {
+  const dir = fixture(t, {});
+  assert.match(compareError("--from", dir, "--from-b", "private-fixture", "--from-b=" + dir), /--from-b.*once/);
+});
+
+test("compare requires a folder before the next option", t => {
+  const dir = fixture(t, {});
+  assert.match(compareError("--from", dir, "--from-b", "--csv"), /--from-b requires a folder/);
+});
+
+test("compare accepts an inline folder beginning with two dashes", t => {
+  const dir = fixture(t, {});
+  mkdirSync(path.join(dir, "--csv"));
+  writeFileSync(path.join(dir, "--csv", "manifest.json"), readFileSync(path.join(dir, "manifest.json")));
+  const result = spawnSync(process.execPath, [CLI, "combine", "compare", "--from=.", "--from-b=--csv"],
+    { cwd: dir, encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).kind, "compare");
+});
+
 test("compare identifies a missing baseline without printing its path", t => {
   const dir = fixture(t, {});
   const error = compareError("--from", path.join(dir, "private-fixture"), "--from-b", dir, "--json");
