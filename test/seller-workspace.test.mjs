@@ -6,18 +6,15 @@ import { runInNewContext } from 'node:vm';
 const source = file => readFileSync(new URL('../workspace/' + file, import.meta.url), 'utf8');
 const model = runInNewContext(source('model.js') + '\nSellerDemo;');
 
-test('seller changes isolate conversations, provider and simulated verification', () => {
+test('seller changes isolate conversations and simulated Alibaba verification', () => {
   const workspace = model.create();
-  workspace.provider('anthropic');
   workspace.ask('messages');
-  assert.equal(workspace.check('demo-app', 'demo-secret', 'demo-anthropic'), true);
+  assert.equal(workspace.check('demo-app', 'demo-secret'), true);
   workspace.select('market');
   assert.equal(workspace.view().history.length, 0);
-  assert.equal(workspace.view().provider, 'openai');
   assert.equal(workspace.view().checked, false);
   workspace.ask('products');
   workspace.select('studio');
-  assert.equal(workspace.view().provider, 'anthropic');
   assert.equal(workspace.view().checked, true);
   assert.match(workspace.view().history[0][0], /문의/);
   workspace.clear();
@@ -27,9 +24,9 @@ test('seller changes isolate conversations, provider and simulated verification'
   assert.equal(model.create().view().checked, false);
 });
 
-test('verification accepts only exact provider-specific fixtures and never returns keys', () => {
+test('verification accepts only exact Alibaba fixtures and never returns keys', () => {
   const workspace = model.create();
-  const fixture = ['demo-app', 'demo-secret', 'demo-openai'];
+  const fixture = ['demo-app', 'demo-secret'];
   for (let i = 0; i < fixture.length; i++) {
     assert.equal(workspace.check(...fixture), true);
     const wrong = [...fixture];
@@ -38,10 +35,8 @@ test('verification accepts only exact provider-specific fixtures and never retur
     assert.equal(workspace.view().checked, false);
     assert.doesNotMatch(JSON.stringify(workspace.view()), /not-a-fixture|demo-/);
   }
-  assert.equal(workspace.check(...fixture), true);
-  workspace.provider('anthropic');
+  assert.equal(workspace.check('demo-app'), false);
   assert.equal(workspace.view().checked, false);
-  assert.equal(workspace.check(...fixture), false);
 });
 
 test('chat renders canonical intents, drops unknown input and bounds its history', () => {
@@ -58,12 +53,11 @@ test('chat renders canonical intents, drops unknown input and bounds its history
   assert.match(workspace.view().history[0][0], /상품/);
 });
 
-test('unknown seller, provider and topic are rejected without changing state', () => {
+test('unknown seller and topic are rejected without changing state', () => {
   const workspace = model.create();
   const before = workspace.view();
   for (const id of ['__proto__', 'constructor', 'other', '']) {
     assert.throws(() => workspace.select(id));
-    assert.throws(() => workspace.provider(id));
     assert.throws(() => workspace.ask(id));
   }
   assert.deepEqual(workspace.view(), before);
@@ -76,7 +70,7 @@ test('offline surface blocks requests and forms, masks all credential inputs and
   assert.match(html, /form-action 'none'/);
   assert.doesNotMatch(html, /<form|(?:href|src)="https?:/);
   const inputs = html.match(/<input[^>]+>/g);
-  assert.equal(inputs.length, 3);
+  assert.deepEqual(inputs.map(input => input.match(/id="([^"]+)"/)[1]), ['appKey', 'appSecret']);
   for (const input of inputs) {
     assert.match(input, /type="password"/);
     assert.match(input, /autocomplete="off"/);
@@ -84,4 +78,40 @@ test('offline surface blocks requests and forms, masks all credential inputs and
   }
   assert.doesNotMatch(source('app.js') + source('model.js'),
     /localStorage|sessionStorage|indexedDB|document\.cookie|console\.|innerHTML|fetch\(|XMLHttpRequest|sendBeacon|WebSocket/);
+});
+
+test('seven ordered links map one-to-one to sections with closed fragment routing', () => {
+  const html = source('index.html');
+  const links = [...html.matchAll(/<a href="#([^"]+)"[^>]*><svg[^>]*>.*?<\/svg>([^<]+)<\/a>/g)];
+  assert.deepEqual(links.map(link => link[2]), [
+    'Chat', 'Ops Data', 'Buyer List', 'Message Node', 'Product Data', 'Ads Data', 'Settings',
+  ]);
+  const routes = ['chat', 'ops-data', 'buyer-list', 'message-node', 'product-data', 'ads-data', 'settings'];
+  assert.deepEqual(links.map(link => link[1]), routes);
+  assert.deepEqual([...html.matchAll(/<section id="([^"]+)"/g)].map(match => match[1]), routes);
+  for (const id of routes) assert.equal(model.route('#' + id), id);
+  for (const hash of ['', '#constructor', '#appSecret', '#settings?', '#%73ettings', '#ads-data/']) {
+    assert.equal(model.route(hash), 'chat');
+  }
+  assert.match(source('app.js'), /addEventListener\('hashchange', navigate\)/);
+});
+
+test('model subscriptions are unavailable even after simulated Alibaba verification', () => {
+  const html = source('index.html');
+  for (const model of ['Codex', 'Claude']) {
+    assert.ok(html.includes('<dt>' + model + '</dt><dd>미연결 · 사용 불가</dd>'));
+  }
+  assert.doesNotMatch(html + source('app.js') + source('model.js'), /apiKey|provider|demo-anthropic|demo-openai/i);
+  const workspace = model.create();
+  assert.equal(workspace.check('demo-app', 'demo-secret'), true);
+  assert.deepEqual(Object.keys(workspace.view()).sort(), ['checked', 'history']);
+});
+
+test('all icon references resolve and each data page has its own empty state', () => {
+  const html = source('index.html');
+  for (const [, id] of html.matchAll(/<use href="#([^"]+)"/g)) {
+    assert.ok(html.includes('<symbol id="' + id + '"'), id);
+  }
+  const headings = [...html.matchAll(/class="empty">.*?<h2>([^<]+)<\/h2>/g)].map(match => match[1]);
+  assert.equal(new Set(headings).size, 5);
 });

@@ -1,5 +1,9 @@
 // Store only closed-set intents and simulated status, never input text or credentials.
 const SellerDemo = (() => {
+  const routes = ['chat', 'ops-data', 'buyer-list', 'message-node', 'product-data', 'ads-data', 'settings'];
+  function route(hash) {
+    return routes.find(id => hash === '#' + id) || 'chat';
+  }
   const topics = Object.freeze({
     messages: ['미답변 문의를 확인해 줘', '데모 받은편지함에 미답변 문의가 없습니다.'],
     products: ['상품 현황을 알려 줘', '상품을 동기화하기 전이라 판매 상태를 확인할 수 없습니다.'],
@@ -15,7 +19,7 @@ const SellerDemo = (() => {
 
   function create() {
     const sellers = new Map(['studio', 'market'].map(id => [id, {
-      history: [], provider: 'openai', checked: false,
+      history: [], checked: false,
     }]));
     let current = sellers.get('studio');
     return {
@@ -32,16 +36,11 @@ const SellerDemo = (() => {
         if (current.history.length > 30) current.history.shift();
       },
       clear() { current.history = []; },
-      provider(id) {
-        if (id !== 'openai' && id !== 'anthropic') throw new Error('잘못된 제공자');
-        current.provider = id;
-        current.checked = false;
-      },
-      check(key, secret, api) {
-        current.checked = key === 'demo-app' && secret === 'demo-secret' && api === 'demo-' + current.provider;
+      check(key, secret) {
+        current.checked = key === 'demo-app' && secret === 'demo-secret';
         return current.checked;
       },
     };
   }
-  return { create, intent };
+  return { create, intent, route };
 })();

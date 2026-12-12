@@ -1,11 +1,11 @@
 (() => {
   const $ = id => document.getElementById(id);
   const workspace = SellerDemo.create();
-  const keys = [$('appKey'), $('appSecret'), $('apiKey')];
-  const pages = document.querySelectorAll('nav button');
+  const keys = [$('appKey'), $('appSecret')];
+  const pages = document.querySelectorAll('nav a');
+  const menu = $('menu');
   const question = $('question');
   const seller = $('seller');
-  const provider = $('provider');
   const history = $('history');
 
   function scrub() {
@@ -17,8 +17,7 @@
 
   function render() {
     const state = workspace.view();
-    provider.value = state.provider;
-    $('status').textContent = state.checked ? '모의 확인 완료' : '모의 연결 전';
+    $('status').textContent = state.checked ? 'Alibaba 모의 확인' : 'Alibaba 미연결';
     $('context').textContent = seller.selectedOptions[0].textContent + ' · 판매 운영 데모';
     $('intro').hidden = state.history.length !== 0;
     history.hidden = !state.history.length;
@@ -34,29 +33,43 @@
     history.scrollTop = history.scrollHeight;
   }
 
-  for (const button of pages) {
-    button.addEventListener('click', () => {
-      scrub();
-      for (const item of pages) {
-        if (item === button) item.setAttribute('aria-current', 'page');
-        else item.removeAttribute('aria-current');
-        $(item.dataset.page).hidden = item !== button;
-      }
-      document.querySelector('h1').textContent = button.textContent;
-      render();
-      document.querySelector('h1').focus();
-    });
+  function navigate() {
+    scrub();
+    menu.setAttribute('aria-expanded', 'false');
+    const active = SellerDemo.route(location.hash);
+    const title = document.querySelector('h1');
+    for (const link of pages) {
+      const id = link.hash.slice(1);
+      $(id).hidden = id !== active;
+      if (id === active) {
+        link.setAttribute('aria-current', 'page');
+        title.textContent = link.textContent;
+      } else link.removeAttribute('aria-current');
+    }
+    render();
+    title.focus({ preventScroll: true });
+    window.scrollTo(0, 0);
   }
+  menu.addEventListener('click', () => {
+    menu.setAttribute('aria-expanded', String(menu.getAttribute('aria-expanded') !== 'true'));
+  });
+  $('navigation').addEventListener('click', event => {
+    if (event.target.closest('a')?.hash === location.hash) {
+      event.preventDefault();
+      navigate();
+    }
+  });
+  window.addEventListener('hashchange', navigate);
 
   for (const filters of document.querySelectorAll('.filters')) {
     for (const button of filters.children) {
       button.addEventListener('click', () => {
         for (const item of filters.children) item.setAttribute('aria-pressed', String(item === button));
-        if (filters.parentElement.id === 'messages') {
-          $('messages').querySelector('h2').textContent = button === filters.firstElementChild
+        if (filters.parentElement.id === 'message-node') {
+          $('message-node').querySelector('h2').textContent = button === filters.firstElementChild
             ? '받은 메시지가 없습니다' : '미답변 문의가 없습니다';
         } else {
-          $('dashboard').querySelector('p').textContent = button.textContent + ' · 수집 전';
+          $('ops-data').querySelector('p').textContent = button.textContent + ' · 수집 전';
         }
       });
     }
@@ -68,16 +81,10 @@
     render();
   }
   seller.addEventListener('change', switchSeller);
-  provider.addEventListener('change', () => {
-    scrub();
-    workspace.provider(provider.value);
-    render();
-  });
   $('fill').addEventListener('click', () => {
     scrub();
     $('appKey').value = 'demo-app';
     $('appSecret').value = 'demo-secret';
-    $('apiKey').value = 'demo-' + provider.value;
   });
   $('check').addEventListener('click', () => {
     const ok = workspace.check(...keys.map(input => input.value));
@@ -110,6 +117,12 @@
     }
   });
   window.addEventListener('pagehide', scrub);
-  window.addEventListener('pageshow', switchSeller);
+  window.addEventListener('pageshow', event => {
+    if (event.persisted) {
+      switchSeller();
+      navigate();
+    }
+  });
   switchSeller();
+  navigate();
 })();

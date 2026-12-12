@@ -23,9 +23,13 @@
     <symbol id="i-shield-check" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></symbol>
     <symbol id="i-circle-plus" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M8 12h8"/><path d="M12 8v8"/></symbol>
     <symbol id="i-chevrons-up-down" viewBox="0 0 24 24"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></symbol>
+    <symbol id="i-users-round" viewBox="0 0 24 24"><path d="M18 21a8 8 0 0 0-16 0"/><circle cx="10" cy="8" r="5"/><path d="M22 20c0-3.37-2-6.5-4-8a5 5 0 0 0-.45-8.3"/></symbol>
+    <symbol id="i-megaphone" viewBox="0 0 24 24"><path d="M11 6a13 13 0 0 0 8.4-2.8A1 1 0 0 1 21 4v12a1 1 0 0 1-1.6.8A13 13 0 0 0 11 14H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/><path d="M6 14a12 12 0 0 0 2.4 7.2 2 2 0 0 0 3.2-2.4A8 8 0 0 1 10 14"/><path d="M8 6v8"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 5h16"/><path d="M4 12h16"/><path d="M4 19h16"/></symbol>
   </svg>
   <aside>
-    <div class="brand"><svg aria-hidden="true"><use href="#i-store"/></svg>Seller Ops</div>
+    <button id="menu" title="메뉴" aria-label="메뉴" aria-controls="navigation" aria-expanded="false"><svg aria-hidden="true"><use href="#i-menu"/></svg></button>
+    <div class="brand"><svg aria-hidden="true"><use href="#i-package"/></svg>Seller Ops</div>
     <label class="merchant">
       <select id="seller" aria-label="판매자 전환">
         <option value="studio">스튜디오 A</option>
@@ -33,18 +37,21 @@
       </select>
       <svg aria-hidden="true"><use href="#i-chevrons-up-down"/></svg>
     </label>
-    <nav aria-label="판매자 운영">
-      <button data-page="chat" aria-current="page"><svg aria-hidden="true"><use href="#i-messages-square"/></svg>채팅</button>
-      <button data-page="messages"><svg aria-hidden="true"><use href="#i-inbox"/></svg>메시지</button>
-      <button data-page="dashboard"><svg aria-hidden="true"><use href="#i-chart-no-axes-combined"/></svg>대시보드</button>
-      <button data-page="settings"><svg aria-hidden="true"><use href="#i-settings-2"/></svg>설정</button>
+    <nav id="navigation" aria-label="판매자 운영">
+      <a href="#chat" aria-current="page"><svg aria-hidden="true"><use href="#i-messages-square"/></svg>Chat</a>
+      <a href="#ops-data"><svg aria-hidden="true"><use href="#i-chart-no-axes-combined"/></svg>Ops Data</a>
+      <a href="#buyer-list"><svg aria-hidden="true"><use href="#i-users-round"/></svg>Buyer List</a>
+      <a href="#message-node"><svg aria-hidden="true"><use href="#i-inbox"/></svg>Message Node</a>
+      <a href="#product-data"><svg aria-hidden="true"><use href="#i-package"/></svg>Product Data</a>
+      <a href="#ads-data"><svg aria-hidden="true"><use href="#i-megaphone"/></svg>Ads Data</a>
+      <a href="#settings"><svg aria-hidden="true"><use href="#i-settings-2"/></svg>Settings</a>
     </nav>
     <small><svg aria-hidden="true"><use href="#i-shield-check"/></svg>오프라인 데모</small>
   </aside>
   <main>
     <header>
-      <h1 tabindex="-1">채팅</h1>
-      <span id="status">모의 연결 전</span>
+      <h1 tabindex="-1">Chat</h1>
+      <span id="status">Alibaba 미연결</span>
       <button id="reset" title="새 대화" aria-label="새 대화"><svg aria-hidden="true"><use href="#i-circle-plus"/></svg></button>
     </header>
     <section id="chat" aria-label="운영 채팅">
@@ -66,19 +73,28 @@
         </div>
       </div>
     </section>
-    <section id="messages" hidden aria-label="메시지">
+    <section id="ops-data" hidden aria-label="운영 지표">
+      <div class="filters" aria-label="집계 기간" role="group">
+        <button aria-pressed="true">최근 7일</button>
+        <button aria-pressed="false">최근 30일</button>
+      </div>
+      <div class="empty"><svg aria-hidden="true"><use href="#i-chart-no-axes-combined"/></svg><h2>집계할 운영 지표가 없습니다</h2><p>최근 7일 · 수집 전</p></div>
+    </section>
+    <section id="buyer-list" hidden aria-label="바이어 목록">
+      <div class="empty"><svg aria-hidden="true"><use href="#i-users-round"/></svg><h2>불러온 바이어가 없습니다</h2><p>문의와 연결된 바이어 · 수집 전</p></div>
+    </section>
+    <section id="message-node" hidden aria-label="메시지">
       <div class="filters" aria-label="메시지 분류" role="group">
         <button aria-pressed="true">전체</button>
         <button aria-pressed="false">미답변</button>
       </div>
       <div class="empty"><svg aria-hidden="true"><use href="#i-inbox"/></svg><h2>받은 메시지가 없습니다</h2><p>미연결 · 데모 받은편지함</p></div>
     </section>
-    <section id="dashboard" hidden aria-label="대시보드">
-      <div class="filters" aria-label="집계 기간" role="group">
-        <button aria-pressed="true">최근 7일</button>
-        <button aria-pressed="false">최근 30일</button>
-      </div>
-      <div class="empty"><svg aria-hidden="true"><use href="#i-chart-no-axes-combined"/></svg><h2>집계할 성과가 없습니다</h2><p>최근 7일 · 수집 전</p></div>
+    <section id="product-data" hidden aria-label="제품 데이터">
+      <div class="empty"><svg aria-hidden="true"><use href="#i-package"/></svg><h2>조회할 제품이 없습니다</h2><p>제품별 노출·클릭·문의 · 수집 전</p></div>
+    </section>
+    <section id="ads-data" hidden aria-label="광고 데이터">
+      <div class="empty"><svg aria-hidden="true"><use href="#i-megaphone"/></svg><h2>광고 성과를 수집하지 않았습니다</h2><p>캠페인별 비용·전환 · 읽기 전용</p></div>
     </section>
     <section id="settings" hidden aria-label="연결 설정">
       <h2><svg aria-hidden="true"><use href="#i-key-round"/></svg>연결 설정</h2>
@@ -88,16 +104,16 @@
         <label>App Key<input type="password" maxlength="64" autocomplete="off" id="appKey"></label>
         <label>App Secret<input type="password" maxlength="64" autocomplete="off" id="appSecret"></label>
       </fieldset>
-      <fieldset>
-        <legend>AI 제공자</legend>
-        <label>서비스<select id="provider"><option value="openai">OpenAI API</option><option value="anthropic">Anthropic API</option></select></label>
-        <label>API Key<input type="password" maxlength="64" autocomplete="off" id="apiKey"></label>
-      </fieldset>
       <div class="actions">
         <button id="fill">테스트 값 입력</button>
         <button class="primary" id="check">모의 확인</button>
       </div>
       <p id="notice" role="status"></p>
+      <h3>개인 모델 연결</h3>
+      <dl>
+        <div><dt>Codex</dt><dd>미연결 · 사용 불가</dd></div>
+        <div><dt>Claude</dt><dd>미연결 · 사용 불가</dd></div>
+      </dl>
     </section>
   </main>
 </body>
