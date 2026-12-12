@@ -266,10 +266,27 @@ function failCsv(a, b, operation, rollback = "normal") {
     import path from "node:path";
     import { syncBuiltinESMExports } from "node:module";
     const original = fs.${operation};
+    const mode = "${rollback}";
+    const unlink = fs.unlinkSync;
+    let failures = 0;
+    if (mode.startsWith("unlink-")) {
+      fs.unlinkSync = file => {
+        if (path.basename(file) === "compare.json") {
+          if (mode === "unlink-swapped") {
+            original(file, file + ".moved");
+            fs.writeFileSync(file, "other writer", { flag: "wx" });
+          }
+          if (mode !== "unlink-once" || failures++ === 0) throw new Error("private-fixture " + file);
+        }
+        return unlink(file);
+      };
+    }
     if ("${rollback}" === "blocked") {
       fs.copyFileSync = () => { throw new Error("private-fixture copy"); };
     }
     fs.${operation} = (...args) => {
+      if (mode === "unlink-blocked" && path.basename(args[0]) === "compare.json" &&
+          path.basename(path.dirname(args[0])) === "combine") throw new Error("private-fixture quarantine");
       if ("${rollback}" !== "normal" && path.basename(args[0]) === "previous.json") {
         throw new Error("private-fixture restore");
       }
@@ -310,6 +327,38 @@ for (const prior of [[], ["json"], ["csv"], ["json", "csv"]]) {
     failCsv(a, b, "renameSync", "fallback");
     assert.deepEqual(readdirSync(dir).sort(), names.sort());
     for (const name of names) assert.ok(readFileSync(path.join(dir, name)).equals(Buffer.concat([bytes, Buffer.from(name)])), name);
+  });
+}
+
+for (const mode of ["unlink-once", "unlink-always", "unlink-blocked", "unlink-swapped"]) {
+  test(`compare without previous JSON handles CSV failure and ${mode}`, t => {
+    const a = fixture(t, {}), b = fixture(t, {});
+    const manifests = [a, b].map(root => readFileSync(path.join(root, "manifest.json")));
+    const dir = path.join(a, "combine");
+    mkdirSync(dir);
+    const json = path.join(dir, "compare.json");
+    const other = path.join(dir, ".tmp-unrelated");
+    writeFileSync(other, "untouched");
+    const names = [".tmp-unrelated"];
+    if (mode !== "unlink-once") {
+      names.push("compare.csv");
+      writeFileSync(path.join(dir, "compare.csv"), "old csv");
+    }
+    const error = failCsv(a, b, "renameSync", mode);
+    if (mode === "unlink-blocked" || mode === "unlink-swapped") {
+      assert.match(error, /recovery required.*combine\/compare\.json/i);
+      assert.doesNotMatch(error, /previous\.json/);
+      names.push("compare.json");
+      if (mode === "unlink-swapped") {
+        names.push("compare.json.moved");
+        assert.equal(readFileSync(json, "utf8"), "other writer");
+      } else assert.equal(JSON.parse(readFileSync(json, "utf8")).kind, "compare");
+    } else assert.doesNotMatch(error, /recover|restore/i);
+    assert.deepEqual(readdirSync(dir).sort(), names.sort());
+    if (names.includes("compare.csv")) assert.equal(readFileSync(path.join(dir, "compare.csv"), "utf8"), "old csv");
+    assert.equal(readFileSync(other, "utf8"), "untouched");
+    assert.deepEqual(readdirSync(b), ["manifest.json"]);
+    [a, b].forEach((root, i) => assert.deepEqual(readFileSync(path.join(root, "manifest.json")), manifests[i]));
   });
 }
 
