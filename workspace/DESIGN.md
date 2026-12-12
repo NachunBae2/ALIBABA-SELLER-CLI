@@ -103,7 +103,7 @@ Aside와 같은 사용자별 직접 로그인 경험이 목표다. [Aside 구독
 | 회사 | Aside에서 확인한 경로 | 공식 경로와 이 제품의 판단 | 비공식 사용 위험 |
 | --- | --- | --- | --- |
 | OpenAI | Settings → Models → ChatGPT 선택 → 별도 로그인 창 → 앱 복귀. 필요 시 기기 코드 | [Codex App Server](https://developers.openai.com/codex/app-server/)의 관리형 ChatGPT 로그인만 사용자 기기에서 명시적으로 실행한다. 정적 화면은 미연결이다. | 개인 세션 재사용·서버 구독 중계는 승인된 방식으로 확인되지 않았다. 계정 제한 위험이 있어 사용하지 않는다. |
-| Anthropic | Settings → Models에서 Claude 개인 구독 연결 안내. Pro·Max 지원은 확인했으나 구체적인 인증 절차는 미확인 | [Claude Code 이용 조건](https://code.claude.com/docs/en/legal-and-compliance)을 기준으로 사용자 기기에서 본인이 직접 인증한 공식 Claude Code의 단건 질문만 지원한다. 웹 연결은 없다. | Claude.ai 로그인을 제3자 앱에 탑재하거나 개인 구독을 중계하지 않는다. 비공식 사용은 계정 제한 위험이 있다. |
+| Anthropic | Settings → Models에서 Claude 개인 구독 연결 안내. Pro·Max 지원은 확인했으나 구체적인 인증 절차는 미확인 | [Claude Code 이용 조건](https://code.claude.com/docs/en/legal-and-compliance)을 기준으로 공식 본체에서 본인이 직접 사용하는 경로만 안내한다. 웹 연결은 없다. | Claude.ai 로그인을 제3자 앱에 탑재하거나 개인 구독을 중계하지 않는다. 비공식 사용은 계정 제한 위험이 있다. |
 
 | 배포본 | 로컬 정적 검토에서 확인한 경로 | 확인하지 못한 사항 |
 | --- | --- | --- |
@@ -111,6 +111,25 @@ Aside와 같은 사용자별 직접 로그인 경험이 목표다. [Aside 구독
 | OpenBot | `app.asar`의 `@anthropic-ai/claude-agent-sdk`, `pathToClaudeCodeExecutable` 및 입출력 형식 `stream-json` 실행 경로 | 개별 세션 실행 인수·인증과 구독 계약 |
 
 정적 화면은 둘 다 미연결이다. 개인 세션·쿠키·토큰에 접근하거나 이를 재사용·중계하지 않으며 개인 인증정보를 SaaS로 보내지 않는다. 모델 키 입력이나 대체 연결은 없다. 지금은 개인 연동 메타데이터도 저장하지 않는다. 향후 허용된 연결에서도 필요한 최소 상태만 사용자별로 분리·암호화하고 화면 식별자는 마스킹한다. 연동 메타데이터와 인증정보 모두 로그·추적·커밋에 남기지 않는다.
+
+### U-7 개인 구독으로 답변을 받는 경로 (설계, 2026-12-13)
+
+**판정 기준:** 로그인 확인과 답변 수신은 다르다. 사용자 PC에서 본인이 시작한 공개 질문 1건에 공식 본체가 정상 종료하고 비어 있지 않은 답변을 표시해야 해당 경로를 검증한 것으로 본다. 로컬 성공을 웹 Chat의 연결 성공으로 표시하지 않는다.
+
+| 회사 | 개인 구독 사용 판정 | 현재 구현과 남은 조건 |
+| --- | --- | --- |
+| OpenAI | 가능. [공식 인증](https://developers.openai.com/codex/auth/)과 [App Server](https://developers.openai.com/codex/app-server/)가 ChatGPT 직접 로그인과 대화 실행을 지원한다. | 로컬에서 로그인 확인과 단건 질문을 분리한다. 질문 명령은 기존 ChatGPT 로그인만 사용하며 로그인 창을 열거나 계정을 바꾸지 않는다. 웹 Chat은 미연결이다. |
+| Anthropic | [공식 본체에서 본인이 직접 사용](https://code.claude.com/docs/en/authentication)은 가능하다. [제3자 앱 로그인과 사용자 대신 구독으로 요청하는 방식](https://code.claude.com/docs/en/legal-and-compliance)은 불가하다. | #68의 단건 실행기는 실험용이다. 구독 인식과 별개로 주간 한도 소진으로 답변은 미검증이다. 로컬 실행만으로 제품 내 대리 호출이 허용되지는 않는다. |
+
+**Codex 단건 질문.** 본인 기기의 로컬 터미널에서 `alibaba-seller codex-local ask`를 실행하고 공개 가능한 문장 하나만 입력한다. 질문을 명령행 인수로 받지 않는다. 고객 자료와 비밀은 입력하지 않는다.
+
+1. 표준입출력으로 연결한 Codex App Server에서 `account/read`로 기존 ChatGPT 로그인을 확인한다. 미로그인 상태에서는 요청을 중단한다. 아래의 인증 명령과 달리 `account/login/start`를 호출하지 않는다.
+2. 빈 작업 폴더에서 읽기 전용 임시 대화(`thread/start`)를 연다. 전역 `AGENTS.md` 등 지침 출처가 하나라도 남으면 격리 실패로 처리하고 질문 전송 전에 멈춘다. 격리가 확인된 경우에만 판매자 자료나 파일을 첨부하지 않고 입력 문장을 `turn/start`로 전달한다. 도구 실행·외부 연결 승인 요청은 거절한다.
+3. 같은 대화·요청의 최종 답변(`item/completed`의 `agentMessage`)과 `turn/completed`의 `completed` 상태를 모두 확인한 뒤에만 로컬에 답변을 표시한다. 중간 메시지나 다른 요청의 결과는 답변으로 쓰지 않는다. 취소·한도 초과·인증 실패·빈 답변은 실패로 종료한다.
+
+**Claude 사용 경계.** 사용자 PC에서 변경하지 않은 Claude Code 본체를 열어 본인이 직접 로그인하고 그 안에서 질문·답변을 주고받는다. 판매자 앱은 이용 안내만 제공한다. 앱이 질문을 자동 전달하거나 답변을 회수하지 않는다. 아래 실험용 [단건 명령](https://code.claude.com/docs/en/cli-reference)은 본체 기능 검토용이며, 제품 연동 허가의 근거가 아니다. 별도 허용 근거가 없으면 Chat·Message Node에 연결하지 않는다.
+
+두 경로 모두 인증·갱신은 공식 본체만 담당한다. 공식 본체는 해당 공급자와 직접 통신한다. 판매자 앱은 인증정보, 질문, 답변을 자체 서버로 보내거나 기록하지 않는다. 한도 초과 시 자동 재시도·대체 인증·유료 전환 없이 중단한다.
 
 ### 로컬 Codex 인증 확인 (기본 비활성)
 
