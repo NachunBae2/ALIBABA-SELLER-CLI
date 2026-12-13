@@ -43,8 +43,12 @@
   // Neutral text while a cancel is on its way: 취소됨 is reserved for the server's own 200.
   const cancelPending = '취소 요청 중';
   const unverified = '상태 확인 불가';
-  // A create POST that never returned an id cannot be checked from this page at all.
+  // A create POST that never returned an id is resolved by its client key before the page may unlock.
   const offline = '연결 끊김 · 잠시 후 다시 시도';
+  const checking = '접수 확인 중';
+  const unknownCreate = '접수 여부 확인 불가';
+  // A GET of this attempt may itself have been the delivery, so 410 does not prove the answer was seen.
+  const unread = '답 수령 미확인 · 답이 전달됐지만 이 화면에서 받지 못했을 수 있습니다';
   const cancelLabel = cancelButton.textContent || '취소';
   const recheckLabel = '다시 확인';
   // Bounded re-checks when a tracked attempt's fate is unknown (network error or unreadable reply):
@@ -56,6 +60,25 @@
   // to, so a slow reply from an older attempt can never touch the current one.
   let active = null;
   let generation = 0;
+
+  // One fresh key per attempt: the server records it with the request, so a create whose reply was lost
+  // resolves to the id it may already have produced instead of posting the question a second time.
+  // 18 random bytes -> 24 base64url characters with no padding. WebCrypto is optional so the same file
+  // also runs in a bare sandbox, and a key only has to be unique per attempt inside this token's session.
+  const KEY_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+  function newClientKey() {
+    const bytes = typeof crypto !== 'undefined' && crypto && typeof crypto.getRandomValues === 'function'
+      ? crypto.getRandomValues(new Uint8Array(18))
+      : Array.from({ length: 18 }, () => Math.floor(Math.random() * 256));
+    let key = '';
+    for (let i = 0; i < 18; i += 3) {
+      key += KEY_ALPHABET[bytes[i] >> 2] +
+        KEY_ALPHABET[((bytes[i] & 3) << 4) | (bytes[i + 1] >> 4)] +
+        KEY_ALPHABET[((bytes[i + 1] & 15) << 2) | (bytes[i + 2] >> 6)] +
+        KEY_ALPHABET[bytes[i + 2] & 63];
+    }
+    return key;
+  }
 
   function syncSend() {
     sendButton.disabled = !!active || previewed === null || previewed !== question.value || !question.value.trim();
@@ -90,12 +113,17 @@
     return active === attempt && attempt.generation === generation && attempt.id === id;
   }
 
-  function schedule(attempt, delay) {
+  // Same generation check for the phase before an id exists.
+  function ownsKey(attempt) {
+    return active === attempt && attempt.generation === generation && attempt.id === null;
+  }
+
+  function schedule(attempt, delay, step = poll) {
     if (attempt.timer) clearTimeout(attempt.timer);
     attempt.timer = setTimeout(() => {
       attempt.timer = null;
-      // Return the poll so a caller that awaits the scheduled step also awaits its GET.
-      return poll();
+      // Return the step so a caller that awaits the scheduled step also awaits its request.
+      return step(attempt);
     }, delay);
   }
 
@@ -115,6 +143,66 @@
     cancelButton.disabled = false;
   }
 
+  // A create whose reply was lost: the request may already exist on the server. Only the idempotent
+  // key lookup may be repeated — never another create — and the slot stays locked until it answers.
+  function checkKey(attempt) {
+    if (!ownsKey(attempt)) return Promise.resolve();
+    if (attempt.keyPoll) return attempt.keyPoll;
+    const run = (async () => {
+      let response;
+      try {
+        response = await request('/codex/requests?key=' + encodeURIComponent(attempt.key), { method: 'GET' });
+      } catch {
+        return keyUnreachable(attempt);
+      }
+      if (!ownsKey(attempt)) return;
+      // No record for this key: the POST was never recorded, so the same question may be sent again.
+      if (response.status === 404) return settle(offline);
+      if (response.status === 410) return settle('이미 전달된 요청입니다');
+      if (response.status !== 200) return keyUnreachable(attempt);
+      let body;
+      try {
+        body = await response.json();
+      } catch {
+        return keyUnreachable(attempt);
+      }
+      if (!ownsKey(attempt)) return;
+      if (!body || typeof body.id !== 'string' || !body.id) return keyUnreachable(attempt);
+      attempt.id = body.id;
+      attempt.checks = 0;
+      // Re-attached: the existing single-flight poll owns the answer, and an early cancel still lands.
+      if (attempt.abandoned) return cancelRequest(attempt);
+      poll();
+    })();
+    attempt.keyPoll = run;
+    const release = () => {
+      if (attempt.keyPoll === run) attempt.keyPoll = null;
+    };
+    run.then(release, release);
+    return run;
+  }
+
+  // The key lookup itself failed: keep the slot locked over the bounded retries, then say plainly that
+  // acceptance could not be confirmed and offer a manual re-check with the same key.
+  function keyUnreachable(attempt) {
+    if (!ownsKey(attempt)) return;
+    if (attempt.checks < recheckDelays.length) {
+      status.textContent = attempt.cancelled ? cancelPending : checking;
+      schedule(attempt, recheckDelays[attempt.checks++], checkKey);
+      return;
+    }
+    attempt.exhausted = true;
+    status.textContent = unknownCreate;
+    cancelButton.textContent = recheckLabel;
+    cancelButton.disabled = false;
+  }
+
+  function unconfirmedCreate(attempt) {
+    if (!ownsKey(attempt)) return;
+    status.textContent = attempt.cancelled ? cancelPending : checking;
+    checkKey(attempt);
+  }
+
   // One GET at a time per attempt: a second call reuses the request already in flight instead of
   // racing it, so a late 410 cannot overtake the answer.
   function poll() {
@@ -127,17 +215,21 @@
       try {
         response = await request('/codex/requests/' + id, { method: 'GET' });
       } catch {
+        attempt.lostRead = true; // this GET may itself have carried the answer
         unreachable(attempt, id);
         return;
       }
       if (!owns(attempt, id)) return;
-      if (response.status === 410) return settle('이미 전달된 요청입니다');
+      // 410 after this attempt lost a read means the server already handed the answer to a response this
+      // page never saw: report that honestly instead of claiming the request was received.
+      if (response.status === 410) return settle(attempt.lostRead ? unread : '이미 전달된 요청입니다');
       if (response.status === 404) return settle('요청을 찾을 수 없습니다');
       if (response.status !== 200) return unreachable(attempt, id);
       let body;
       try {
         body = await response.json();
       } catch {
+        attempt.lostRead = true;
         unreachable(attempt, id);
         return;
       }
@@ -204,12 +296,15 @@
     const attempt = {
       generation: ++generation,
       id: null,
+      key: newClientKey(),
       timer: null,
       poll: null,
+      keyPoll: null,
       cancelled: false,
       abandoned: false,
       checks: 0,
       exhausted: false,
+      lostRead: false,
     };
     active = attempt;
     answer.textContent = '';
@@ -219,13 +314,12 @@
     syncSend();
     let response;
     try {
-      response = await request('/codex/requests', { method: 'POST', body: JSON.stringify({ question: value }) });
+      response = await request('/codex/requests',
+        { method: 'POST', body: JSON.stringify({ question: value, clientKey: attempt.key }) });
     } catch {
-      // No id ever arrived, so this page cannot tell whether the POST created a request on the server;
-      // there is nothing to poll or cancel. Documented limit: unlock with a retry hint. If the request
-      // did land, the next create is answered with 409 and reported as busy.
-      if (owns(attempt, null)) settle(offline);
-      return;
+      // The POST may have been recorded before its reply was lost. Never create again: verify the key and
+      // re-attach to the id it already produced, or unlock only when the server knows no such record.
+      return unconfirmedCreate(attempt);
     }
     let body = null;
     try {
@@ -233,13 +327,17 @@
     } catch {
       body = null;
     }
-    if (active !== attempt || attempt.generation !== generation) return;
-    if (response.status !== 201 || !body || typeof body.id !== 'string' || !body.id) {
-      return settle(response.status === 409 ? '이미 진행 중인 요청이 있습니다' : offline);
+    if (!owns(attempt, null)) return;
+    if ((response.status === 201 || response.status === 200) && body && typeof body.id === 'string' && body.id) {
+      // 200 is the idempotent replay of this same key: the very same record, nothing was re-run.
+      attempt.id = body.id;
+      if (attempt.abandoned) return cancelRequest(attempt);
+      return poll();
     }
-    attempt.id = body.id;
-    if (attempt.abandoned) return cancelRequest(attempt);
-    poll();
+    if (response.status === 409) return settle('이미 진행 중인 요청이 있습니다');
+    // A reply without an id (5xx, torn body) says nothing about whether the POST was recorded.
+    if (response.status >= 500 || response.status === 200) return unconfirmedCreate(attempt);
+    return settle(offline);
   }
 
   question.addEventListener('input', () => {
@@ -272,13 +370,15 @@
     const attempt = active;
     if (!attempt || cancelButton.disabled) return;
     if (attempt.exhausted) {
-      // Manual re-check after the bounded retries: same id, no new create and no second cancel POST.
+      // Manual re-check after the bounded retries: the same key before an id exists, the same id after.
+      // No new create, no second cancel POST.
       attempt.exhausted = false;
       attempt.checks = 0;
       cancelButton.textContent = cancelLabel;
       cancelButton.disabled = true;
       if (attempt.cancelled) status.textContent = cancelPending;
-      return poll();
+      else if (attempt.id === null) status.textContent = checking;
+      return attempt.id === null ? checkKey(attempt) : poll();
     }
     cancelButton.disabled = true;
     if (attempt.cancelled) return; // the one cancel for this attempt is already on its way

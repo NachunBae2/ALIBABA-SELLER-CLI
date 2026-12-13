@@ -72,8 +72,11 @@ async function startStub() {
   const server = createServer(async (req, res) => {
     try {
       if (req.headers.host !== `127.0.0.1:${port}`) return send(res, 421, { error: "host" });
-      const pathname = (req.url || "").split("?")[0];
-      if (pathname.startsWith("/codex/")) return await api(req, res, pathname);
+      const target = req.url || "";
+      const split = target.indexOf("?");
+      const pathname = split === -1 ? target : target.slice(0, split);
+      const search = split === -1 ? "" : target.slice(split);
+      if (pathname.startsWith("/codex/")) return await api(req, res, pathname, search);
       if (req.method !== "GET") return send(res, 404);
       const entry = FILES.get(pathname);
       if (!entry) return send(res, 404);
@@ -90,14 +93,24 @@ async function startStub() {
     }
   });
 
-  async function api(req, res, pathname) {
+  async function api(req, res, pathname, search) {
     if (req.headers["x-seller-bridge"] !== token) return send(res, 403, { error: "token" });
     const state = scenario;
     if (pathname === "/codex/requests") {
+      if (req.method === "GET") {
+        // Mirrors GET /codex/requests?key=: state only, and 404 when no record owns the key.
+        state.counters.lookup++;
+        const match = /^\?key=([A-Za-z0-9_-]{16,64})$/.exec(search);
+        const id = match ? state.keys.get(match[1]) : undefined;
+        if (!id) return send(res, 404);
+        return state.lookup(res, id, match[1]);
+      }
       if (req.method !== "POST") return send(res, 404);
       state.counters.create++;
-      await readBody(req);
-      return state.create(res);
+      const raw = await readBody(req);
+      let body = {};
+      try { body = JSON.parse(raw || "{}"); } catch { body = {}; }
+      return state.create(res, body);
     }
     const cancel = /^\/codex\/requests\/([^/]+)\/cancel$/.exec(pathname);
     if (cancel) {
@@ -144,13 +157,15 @@ async function startStub() {
 // handlers it needs to delay.
 function scenario(overrides = {}) {
   return {
-    counters: { create: 0, read: 0, cancel: 0 },
+    counters: { create: 0, read: 0, cancel: 0, lookup: 0 },
     readIds: [],
     inflightReads: 0,
     maxInflightReads: 0,
+    keys: new Map(),
     create(res) { send(res, 201, { id: "req-1", state: "awaiting-approval" }); },
     read(res, id) { send(res, 200, { id, state: "awaiting-approval", expiresAt: Date.now() + 60000 }); },
     cancel(res, id) { send(res, 200, { id, state: "cancelled" }); },
+    lookup(res, id) { send(res, 200, { id, state: "awaiting-approval" }); },
     ...overrides,
   };
 }
@@ -476,4 +491,149 @@ test("bridge: a cancel POST that fails at the network level keeps the slot locke
   await waitFor(() => state.readIds.includes("req-2"), "second attempt polls the new id");
   assert.notEqual(await status(page), "이미 진행 중인 요청이 있습니다");
   await waitFor(async () => (await status(page)) === "취소됨", "second attempt settled");
+});
+
+test("bridge: a create whose reply is lost re-attaches to the same request and never posts again", { skip, timeout: 120000 }, async t => {
+  const stub = await startStub();
+  const browser = await launch(chromium);
+  t.after(() => browser.close());
+  t.after(() => stub.close());
+  const page = await openPage(browser.cdp);
+  const answerText = "재접속 뒤 받은 답변: 4입니다.";
+  const state = scenario({
+    // The POST is recorded, then the socket dies before the 201 can reach the page.
+    create(res, body) {
+      if (state.counters.create === 1) {
+        state.keys.set(body.clientKey, "req-lost");
+        return res.destroy();
+      }
+      send(res, 201, { id: "req-second", state: "awaiting-approval" });
+    },
+    read(res, id) { send(res, 200, { id, state: "answered", answer: answerText }); },
+  });
+  stub.use(state);
+  await openBridge(page, stub);
+  await observe(page);
+  await previewAndSend(page, question);
+
+  await waitFor(() => state.counters.create === 1, "create POST reached the server");
+  assert.equal(typeof (await page.evaluate("document.getElementById('codexSend').disabled")), "boolean");
+  // The key lookup resolves the recorded request; that same attempt then polls its id.
+  await waitFor(() => state.counters.lookup >= 1, "key re-check");
+  await waitFor(() => state.readIds.includes("req-lost"), "re-attached to the existing id");
+  await waitFor(async () => (await status(page)) === "답변 도착", "answer delivered after re-attach");
+  assert.equal(await answer(page), answerText);
+  assert.deepEqual(await page.evaluate("window.__answers.slice()"), [answerText], "answer displayed exactly once");
+  assert.equal(state.counters.create, 1, "no second create POST while the outcome was unknown");
+  assert.equal(state.counters.cancel, 0);
+
+  await waitFor(async () => (await page.evaluate("document.getElementById('codexSend').disabled")) === false, "slot freed");
+  await page.click("#codexSend");
+  await waitFor(() => state.counters.create === 2, "next Send accepted");
+  await waitFor(() => state.readIds.includes("req-second"), "next attempt polls its own id");
+  assert.notEqual(await status(page), "이미 진행 중인 요청이 있습니다");
+});
+
+test("bridge: a create that never reached the server unlocks only after the key says no record", { skip, timeout: 120000 }, async t => {
+  const stub = await startStub();
+  const browser = await launch(chromium);
+  t.after(() => browser.close());
+  t.after(() => stub.close());
+  const page = await openPage(browser.cdp);
+  const state = scenario({
+    create(res) { send(res, 201, { id: "req-" + state.counters.create, state: "awaiting-approval" }); },
+  });
+  stub.use(state);
+  // The create POST is refused inside the page's network layer: no byte reaches the server, so the
+  // server holds no record for this attempt's key. The key lookup still goes out.
+  await page.send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
+    const real = window.fetch;
+    let dropped = false;
+    window.fetch = (input, init) => {
+      if (!dropped && init && init.method === 'POST' && /\\/codex\\/requests$/.test(String(input))) {
+        dropped = true;
+        return Promise.reject(new TypeError('Failed to fetch'));
+      }
+      return real(input, init);
+    };
+  })();` });
+  await openBridge(page, stub);
+  await observe(page);
+  await previewAndSend(page, question);
+
+  await waitFor(() => state.counters.lookup >= 1, "key re-check");
+  await waitFor(async () => (await page.evaluate("document.getElementById('codexSend').disabled")) === false, "unlocked");
+  assert.equal(state.counters.create, 0, "the dropped POST never reached the server");
+  assert.equal(state.counters.lookup, 1, "one re-check answered the question");
+  assert.equal(await status(page), "연결 끊김 · 잠시 후 다시 시도");
+  await page.click("#codexSend");
+  await waitFor(() => state.counters.create === 1, "next Send accepted");
+  await sleep(500);
+  assert.equal(state.counters.create, 1, "exactly one create reached the server");
+  assert.equal(await page.evaluate("document.getElementById('codexSend').disabled"), true, "second attempt locked");
+});
+
+test("bridge: an answered GET lost in transit is reported as unread, never as already delivered", { skip, timeout: 120000 }, async t => {
+  const stub = await startStub();
+  const browser = await launch(chromium);
+  t.after(() => browser.close());
+  t.after(() => stub.close());
+  const page = await openPage(browser.cdp);
+  const state = scenario({
+    create(res) { send(res, 201, { id: "req-torn", state: "running" }); },
+    read(res, id) {
+      if (state.counters.read === 1) {
+        // The server hands the answer to this response and frees its slot, but the body arrives
+        // truncated, so the page cannot read what it was given.
+        const partial = '{"id":"' + id + '","state":"answered","answer":"4';
+        res.writeHead(200, headers({
+          "Content-Type": "application/json; charset=utf-8",
+          "Content-Length": Buffer.byteLength(partial),
+        }));
+        return res.end(partial);
+      }
+      send(res, 410);
+    },
+  });
+  stub.use(state);
+  await openBridge(page, stub);
+  await observe(page);
+  await previewAndSend(page, question);
+
+  await waitFor(() => state.counters.read >= 2, "re-read after the lost answer");
+  await waitFor(async () => (await status(page)).includes("답 수령 미확인"), "unread text");
+  const statuses = await page.evaluate("window.__statuses.slice()");
+  assert.equal(statuses.includes("이미 전달된 요청입니다"), false, "never claims the request was received");
+  assert.equal(await status(page),
+    "답 수령 미확인 · 답이 전달됐지만 이 화면에서 받지 못했을 수 있습니다");
+  assert.equal(await answer(page), "");
+  assert.deepEqual(await page.evaluate("window.__answers.slice()"), []);
+  assert.equal(state.counters.create, 1, "no new POST after the lost answer");
+  assert.equal(state.counters.read, 2, "one lost read and one truth-telling re-read");
+});
+
+test("bridge: the normal path answers once and the next request works", { skip, timeout: 120000 }, async t => {
+  const stub = await startStub();
+  const browser = await launch(chromium);
+  t.after(() => browser.close());
+  t.after(() => stub.close());
+  const page = await openPage(browser.cdp);
+  const state = scenario({
+    create(res) { send(res, 201, { id: "req-" + state.counters.create, state: "running" }); },
+    read(res, id) { send(res, 200, { id, state: "answered", answer: "답 " + id }); },
+  });
+  stub.use(state);
+  await openBridge(page, stub);
+  await observe(page);
+  await previewAndSend(page, question);
+
+  await waitFor(async () => (await status(page)) === "답변 도착", "first answer");
+  assert.equal(await answer(page), "답 req-1");
+  await waitFor(async () => (await page.evaluate("document.getElementById('codexSend').disabled")) === false, "slot freed");
+  await page.click("#codexSend");
+  await waitFor(() => state.counters.create === 2, "second create POST");
+  await waitFor(async () => (await answer(page)) === "답 req-2", "second answer");
+  assert.deepEqual(await page.evaluate("window.__answers.slice()"), ["답 req-1", "답 req-2"], "one display per answer");
+  assert.equal(state.maxInflightReads, 1, "never two GETs at the same time");
+  assert.equal(state.counters.cancel, 0);
 });
