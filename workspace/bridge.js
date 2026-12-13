@@ -54,6 +54,8 @@
   // Bounded re-checks when a tracked attempt's fate is unknown (network error or unreadable reply):
   // 250ms, 500ms, 1s, 2s, 2s. Only after all of them does the UI offer a manual re-check.
   const recheckDelays = [250, 500, 1000, 2000, 2000];
+  // A mint that never answers would hold the lock forever: Cancel and Send both need a bound.
+  const KEY_TIMEOUT_MS = 5000;
   let previewed = null;
   // The attempt lives from the first Send click: it is the lock, the cancel target and the poll owner
   // even before the create POST has returned an id. `generation` marks which attempt a response belongs
@@ -65,19 +67,36 @@
   // was lost resolves to the id it may already have produced instead of posting the question a second
   // time. The page never invents a key: only the bridge can mint one, and only a minted key can be
   // traced back to the epoch that decides whether it may still create.
-  function fetchKey() {
+  // The mint is bounded and abortable. Only the first outcome counts: a reply that arrives after the
+  // timeout or a cancel is ignored by `finished`, so it can neither mint late nor reach a newer attempt.
+  function fetchKey(attempt) {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
+      let finished = false;
+      let timer = null;
+      const finish = (settle, value) => {
+        if (finished) return;
+        finished = true;
+        if (timer !== null) clearTimeout(timer);
+        if (attempt.mint === xhr) attempt.mint = null;
+        settle(value);
+      };
+      timer = setTimeout(() => {
+        // Never answered: abort so the request cannot complete behind our back, then unlock offline.
+        finish(reject, new Error('key'));
+        try { xhr.abort(); } catch { /* already finished */ }
+      }, KEY_TIMEOUT_MS);
+      attempt.mint = xhr;
       xhr.open('GET', '/codex/keys', true);
       xhr.responseType = 'json';
       xhr.setRequestHeader('x-seller-bridge', token);
       xhr.onload = () => {
         const body = xhr.response;
-        if (xhr.status === 200 && body && typeof body.key === 'string' && body.key) resolve(body.key);
-        else reject(new Error('key'));
+        if (xhr.status === 200 && body && typeof body.key === 'string' && body.key) finish(resolve, body.key);
+        else finish(reject, new Error('key'));
       };
-      xhr.onerror = () => reject(new Error('key'));
-      xhr.onabort = () => reject(new Error('key'));
+      xhr.onerror = () => finish(reject, new Error('key'));
+      xhr.onabort = () => finish(reject, new Error('key'));
       xhr.send();
     });
   }
@@ -299,6 +318,7 @@
       generation: ++generation,
       id: null,
       key: null,
+      mint: null,
       timer: null,
       poll: null,
       keyPoll: null,
@@ -317,12 +337,13 @@
     cancelButton.disabled = false;
     syncSend();
     // No key, no create: a request this page cannot later resolve by key must never be recorded, so a
-    // failed mint sends nothing and unlocks with the plain offline text.
+    // failed, timed-out or cancelled mint sends nothing and unlocks. A cancel of the mint itself keeps
+    // its own text; a timeout reports the plain offline one.
     let key;
     try {
-      key = await fetchKey();
+      key = await fetchKey(attempt);
     } catch {
-      if (ownsKey(attempt)) settle(offline);
+      if (ownsKey(attempt)) settle(attempt.cancelled ? messages.cancelled : offline);
       return;
     }
     if (!ownsKey(attempt)) return;
@@ -407,6 +428,16 @@
     attempt.cancelled = true;
     status.textContent = cancelPending;
     if (attempt.id === null) {
+      // The mint has not produced a key yet: nothing exists on the server, so abort the mint and settle
+      // now. No key means no create POST, and a reply that still arrives later is ignored.
+      if (attempt.key === null && attempt.mint) {
+        attempt.cancelled = true;
+        const mint = attempt.mint;
+        attempt.mint = null;
+        try { mint.abort(); } catch { /* already finished */ }
+        if (ownsKey(attempt)) settle(messages.cancelled);
+        return;
+      }
       // The create POST is still in flight. Record the intent and keep the slot locked; create() sends
       // the single cancel call once the id exists. The text stays neutral until the server confirms
       // with a 200 — and a 409 is resolved through the poll so the answer is still collected.

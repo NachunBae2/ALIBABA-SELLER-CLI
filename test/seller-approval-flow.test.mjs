@@ -140,3 +140,134 @@ test('refusal and withdrawal restore idle controls and preserve seven populated 
     assert.equal(snapshot(), before);
   }
 });
+
+// A bridge boot with a controllable clock and XHRs: a mint is only answered when the test says so, so
+// the page's own deadline can be advanced without real time passing.
+function mintHarness() {
+  const html = source('index.html');
+  const elements = {};
+  for (const [, id] of html.matchAll(/\bid="([^"]+)"/g)) {
+    elements[id] = {
+      disabled: false, hidden: true, value: '', textContent: '',
+      addEventListener(event, fn) { this[event] = fn; },
+      querySelector() { return { click() {} }; },
+    };
+  }
+  const clock = { now: 0, next: 1, timers: new Map() };
+  const setTimeoutFake = (fn, ms = 0) => {
+    const id = clock.next++;
+    clock.timers.set(id, { fn, at: clock.now + ms });
+    return id;
+  };
+  const clearTimeoutFake = id => { clock.timers.delete(id); };
+  async function advance(ms) {
+    const end = clock.now + ms;
+    for (;;) {
+      const due = [...clock.timers.entries()].filter(([, timer]) => timer.at <= end)
+        .sort((a, b) => a[1].at - b[1].at);
+      if (!due.length) break;
+      const [id, timer] = due[0];
+      clock.timers.delete(id);
+      clock.now = timer.at;
+      timer.fn();
+      await flush();
+      await flush();
+    }
+    clock.now = end;
+    await flush();
+  }
+  const minted = [];
+  const calls = [];
+  class FakeXhr {
+    constructor() { this.aborted = false; minted.push(this); }
+    open(method, url) { this.method = method; this.url = url; }
+    setRequestHeader() {}
+    send() { this.sent = true; }
+    abort() {
+      if (this.aborted) return;
+      this.aborted = true;
+      if (this.onabort) this.onabort();
+    }
+    answer(key) { this.status = 200; this.response = { key }; if (this.onload) this.onload(); }
+  }
+  const context = {
+    document: {
+      getElementById: id => elements[id], querySelectorAll: () => [],
+      querySelector: () => ({ click() {}, focus() {} }), addEventListener() {},
+    },
+    window: { addEventListener() {}, scrollTo() {} },
+    location: { protocol: 'http:', hostname: '127.0.0.1', hash: '#bridge=' + 'x'.repeat(43) },
+    history: { replaceState() {} },
+    setTimeout: setTimeoutFake,
+    clearTimeout: clearTimeoutFake,
+    XMLHttpRequest: FakeXhr,
+    async fetch(path, options = {}) {
+      calls.push({ path, method: options.method });
+      if (path === '/codex/requests') return { status: 201, json: () => ({ id: 'fake' }) };
+      return { status: 200, json: () => ({ state: 'awaiting-approval' }) };
+    },
+  };
+  runInNewContext(source('bridge.js'), context);
+  const posts = () => calls.filter(call => call.method === 'POST').length;
+  async function send(text) {
+    elements.codexQuestion.value = text;
+    elements.codexQuestion.input();
+    elements.codexPreview.click();
+    elements.codexSend.click();
+    await flush();
+  }
+  return { e: elements, minted, calls, posts, advance, send };
+}
+
+test('a mint that never answers times out offline, and its late key can never create', async () => {
+  const { e, minted, calls, posts, advance, send } = mintHarness();
+  await send('타임아웃 질문');
+  assert.equal(minted.length, 1, 'one mint in flight');
+  assert.equal(e.codexSend.disabled, true, 'Send locked while minting');
+  assert.equal(e.codexCancel.disabled, false, 'Cancel is live while minting');
+
+  await advance(4999);
+  assert.equal(e.codexStatus.textContent, '접수 확인 중', 'still waiting just under the bound');
+  await advance(1);
+
+  assert.equal(e.codexStatus.textContent, '연결 끊김 · 잠시 후 다시 시도', 'timeout reports offline');
+  assert.equal(minted[0].aborted, true, 'the mint XHR was aborted');
+  assert.equal(posts(), 0, 'no POST on timeout');
+  assert.equal(e.codexSend.disabled, false, 'Send unlocked');
+  assert.equal(e.codexCancel.disabled, true, 'Cancel is not an option without an attempt');
+
+  // The key the server minted for the aborted request arrives late: it must not create anything.
+  minted[0].answer('k'.repeat(48));
+  await advance(6000);
+  assert.equal(posts(), 0, 'a late reply causes no POST');
+  assert.equal(e.codexStatus.textContent, '연결 끊김 · 잠시 후 다시 시도', 'late reply changes no state');
+  assert.equal(minted.length, 1, 'the late reply starts no new mint');
+
+  // A manual retry is a fresh attempt: one mint, one create.
+  await send('타임아웃 질문');
+  assert.equal(minted.length, 2, 'retry mints once');
+  assert.equal(posts(), 0, 'nothing posted before the key');
+  minted[1].answer('j'.repeat(48));
+  await flush();
+  assert.equal(posts(), 1, 'the retry creates exactly one request');
+  assert.equal(calls.filter(call => call.method === 'POST')[0].path, '/codex/requests');
+});
+
+test('cancel during the mint aborts it, sends nothing, and ignores a late key', async () => {
+  const { e, minted, calls, advance, send } = mintHarness();
+  await send('취소 질문');
+  assert.equal(minted.length, 1);
+  await e.codexCancel.click();
+
+  assert.equal(e.codexStatus.textContent, '취소됨', 'cancelled text without a server call');
+  assert.equal(minted[0].aborted, true, 'the mint XHR was aborted');
+  assert.equal(calls.length, 0, 'no request of any kind');
+  assert.equal(e.codexSend.disabled, false, 'Send unlocked');
+  assert.equal(e.codexCancel.disabled, true, 'Cancel closed');
+
+  minted[0].answer('k'.repeat(48));
+  await advance(6000);
+  assert.equal(calls.length, 0, 'the late key creates nothing');
+  assert.equal(e.codexStatus.textContent, '취소됨', 'the late key changes no state');
+  assert.equal(minted.length, 1, 'the late key starts no new mint');
+});
