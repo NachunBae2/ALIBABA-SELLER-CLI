@@ -55,6 +55,10 @@
       <span id="status">Alibaba 미연결</span>
       <button id="reset" title="새 대화" aria-label="새 대화"><svg aria-hidden="true"><use href="#i-circle-plus"/></svg></button>
     </header>
+    <div class="collection">
+      <span id="collectionState" role="status"></span>
+      <button id="collect">전체 모의 수집</button>
+    </div>
     <section id="chat" aria-label="운영 채팅">
       <div id="intro">
         <svg aria-hidden="true"><use href="#i-sparkles"/></svg>
@@ -81,10 +85,10 @@
         <button aria-pressed="true" data-period="week">최근 7일</button>
         <button aria-pressed="false" data-period="month">최근 30일</button>
       </div>
-      <div class="empty"><svg aria-hidden="true"><use href="#i-chart-no-axes-combined"/></svg><h2>집계할 운영 지표가 없습니다</h2><p>최근 7일 · 수집 전</p></div>
+      <div class="empty"><svg aria-hidden="true"><use href="#i-chart-no-axes-combined"/></svg><h2>운영 지표</h2><p>최근 7일</p></div>
     </section>
     <section id="buyer-list" hidden aria-label="바이어 목록">
-      <div class="empty"><svg aria-hidden="true"><use href="#i-users-round"/></svg><h2>불러온 바이어가 없습니다</h2><p>문의와 연결된 바이어 · 수집 전</p></div>
+      <div class="empty"><svg aria-hidden="true"><use href="#i-users-round"/></svg><h2>바이어 목록</h2><p>문의와 연결된 바이어</p></div>
     </section>
     <section id="message-node" hidden aria-label="메시지 흐름과 목록">
       <div class="filters" aria-label="메시지 보기" role="group">
@@ -111,10 +115,10 @@
       <div class="empty"><svg aria-hidden="true"><use href="#i-inbox"/></svg><h2>설정된 메시지 흐름이 없습니다</h2><p>등록된 노드와 연결 없음</p></div>
     </section>
     <section id="product-data" hidden aria-label="제품 데이터">
-      <div class="empty"><svg aria-hidden="true"><use href="#i-package"/></svg><h2>조회할 제품이 없습니다</h2><p>제품별 노출·클릭·문의 · 수집 전</p></div>
+      <div class="empty"><svg aria-hidden="true"><use href="#i-package"/></svg><h2>제품 현황</h2><p>제품별 노출·클릭·문의</p></div>
     </section>
     <section id="ads-data" hidden aria-label="광고 데이터">
-      <div class="empty"><svg aria-hidden="true"><use href="#i-megaphone"/></svg><h2>광고 성과를 수집하지 않았습니다</h2><p>캠페인별 비용·전환 · 읽기 전용</p></div>
+      <div class="empty"><svg aria-hidden="true"><use href="#i-megaphone"/></svg><h2>광고 성과</h2><p>캠페인별 비용·전환 · 읽기 전용</p></div>
     </section>
     <section id="settings" hidden aria-label="연결 설정">
       <h2><svg aria-hidden="true"><use href="#i-key-round"/></svg>연결 설정</h2>
