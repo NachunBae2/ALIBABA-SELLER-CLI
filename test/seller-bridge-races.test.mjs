@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { createServer } from "node:http";
+import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -97,6 +97,11 @@ async function startStub() {
   async function api(req, res, pathname, search) {
     if (req.headers["x-seller-bridge"] !== token) return send(res, 403, { error: "token" });
     const state = scenario;
+    if (pathname === "/codex/keys") {
+      if (req.method !== "GET") return send(res, 404);
+      state.counters.mint++;
+      return send(res, 200, { key: randomBytes(36).toString("base64url") });
+    }
     if (pathname === "/codex/requests") {
       if (req.method === "GET") {
         // Mirrors GET /codex/requests?key=: state only, and 404 when no record owns the key.
@@ -170,7 +175,7 @@ function badCreate(res, kind) {
 // handlers it needs to delay.
 function scenario(overrides = {}) {
   return {
-    counters: { create: 0, read: 0, cancel: 0, lookup: 0 },
+    counters: { create: 0, read: 0, cancel: 0, lookup: 0, mint: 0 },
     readIds: [],
     inflightReads: 0,
     maxInflightReads: 0,
@@ -801,4 +806,128 @@ test("bridge: a lookup miss that beats the late create POST creates nothing and 
   assert.equal(await answer(page), answerText);
   assert.equal(events.filter(event => event.type === "request").length, 1, "total created = 1");
   assert.equal(asked, 1);
+});
+
+// Direct HTTP at the real bridge, so a test can push the key state far past its bound while a create
+// POST is still on its way.
+function httpCall(origin, path, token) {
+  const { hostname, port } = new URL(origin);
+  return new Promise((resolve, reject) => {
+    const req = request({ host: hostname, port, path, method: "GET", headers: { "x-seller-bridge": token } }, res => {
+      let text = "";
+      res.setEncoding("utf8");
+      res.on("data", chunk => { text += chunk; });
+      res.on("end", () => {
+        let json = null;
+        try { json = JSON.parse(text); } catch { /* not JSON */ }
+        resolve({ status: res.statusCode, text, json });
+      });
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+// The retired set is bounded at 64 entries, so the guarantee cannot rest on the set: after hundreds of
+// later misses the evicted key must still be refused, and the page's next Send must be the only record.
+test("bridge: a late create is refused after 300 later misses and the next Send is the only record", { skip, timeout: 180000 }, async t => {
+  const events = [];
+  let asked = 0;
+  const answerText = "다음 요청의 답: 4입니다.";
+  const bridge = await createBridge({
+    root,
+    approve: async () => true,
+    ask: async () => { asked++; return { answer: answerText }; },
+    notify: event => events.push(event),
+  });
+  t.after(() => bridge.close());
+  const browser = await launch(chromium);
+  t.after(() => browser.close());
+  const page = await openPage(browser.cdp);
+  // The create POST is kept in the page and released on demand, so the key lookup is answered 404
+  // first and the POST only arrives long after the key state has moved on.
+  await page.send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
+    const real = window.fetch;
+    let held = false;
+    window.__late = null;
+    window.fetch = (input, init) => {
+      if (!held && init && init.method === 'POST' && /\\/codex\\/requests$/.test(String(input))) {
+        held = true;
+        window.__late = { input, init };
+        return Promise.reject(new TypeError('Failed to fetch'));
+      }
+      return real(input, init);
+    };
+    window.__release = () => {
+      const late = window.__late;
+      window.__late = null;
+      if (late) real(late.input, late.init).catch(() => {});
+    };
+  })();` });
+  await openBridge(page, bridge);
+  await observe(page);
+  await previewAndSend(page, question);
+
+  // The key's 404 unlocks the page; at that moment the server holds no record at all.
+  await waitFor(async () => (await page.evaluate("document.getElementById('codexSend').disabled")) === false,
+    "unlocked on the key's 404");
+  assert.equal(await status(page), "연결 끊김 · 잠시 후 다시 시도");
+  assert.equal(events.length, 0);
+  assert.equal(await page.evaluate("window.__late !== null"), true, "the create POST is still held");
+
+  // 300 other keys miss: far past the 64-entry bound, so the epoch has moved on and the set was cleared.
+  for (let i = 0; i < 300; i++) {
+    const minted = await httpCall(bridge.origin, "/codex/keys", bridge.token);
+    assert.equal(minted.status, 200);
+    assert.equal(typeof minted.json.key, "string");
+    const miss = await httpCall(bridge.origin, "/codex/requests?key=" + encodeURIComponent(minted.json.key), bridge.token);
+    assert.equal(miss.status, 404);
+  }
+  assert.equal(bridge.keyState().retired <= 64, true, "the key state stayed bounded");
+  assert.equal(bridge.keyState().epoch > 0, true, "the epoch advanced");
+
+  // The late POST now arrives carrying the key the page was told 404 about: refused, nothing created.
+  await page.evaluate("window.__release()");
+  await sleep(1200);
+  assert.equal(events.length, 0, "the late POST created no record");
+  assert.equal(asked, 0, "and nothing ran");
+  assert.equal(await status(page), "연결 끊김 · 잠시 후 다시 시도");
+  assert.equal(await page.evaluate("document.getElementById('codexSend').disabled"), false, "still unlocked");
+
+  // The next Send mints a fresh key and is the only record created.
+  await page.click("#codexSend");
+  await waitFor(() => events.some(event => event.type === "request"), "next create recorded");
+  await waitFor(async () => (await status(page)) === "답변 도착", "next answer");
+  assert.equal(await answer(page), answerText);
+  assert.equal(events.filter(event => event.type === "request").length, 1, "total created = 1");
+  assert.equal(asked, 1);
+});
+
+test("bridge: a failed key mint sends nothing and unlocks with the offline text", { skip, timeout: 120000 }, async t => {
+  const stub = await startStub();
+  const browser = await launch(chromium);
+  t.after(() => browser.close());
+  t.after(() => stub.close());
+  const page = await openPage(browser.cdp);
+  const state = scenario({
+    read(res, id) { send(res, 200, { id, state: "answered", answer: "답 " + id }); },
+  });
+  stub.use(state);
+  await openBridge(page, stub);
+  await observe(page);
+  await page.send("Network.enable");
+  await page.send("Network.setBlockedURLs", { urls: ["*codex/keys*"] });
+  await previewAndSend(page, question);
+
+  await waitFor(async () => (await status(page)) === "연결 끊김 · 잠시 후 다시 시도", "offline text");
+  assert.equal(state.counters.create, 0, "no create without a key");
+  assert.equal(state.counters.mint, 0);
+  assert.equal(await page.evaluate("document.getElementById('codexSend').disabled"), false, "unlocked");
+
+  // With the mint reachable again the same Send works, and it creates exactly one request.
+  await page.send("Network.setBlockedURLs", { urls: [] });
+  await page.click("#codexSend");
+  await waitFor(() => state.counters.create === 1, "next Send creates");
+  await waitFor(async () => (await status(page)) === "답변 도착", "answer after retry");
+  assert.equal(state.counters.mint, 1);
 });

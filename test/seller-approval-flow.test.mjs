@@ -96,6 +96,12 @@ test('refusal and withdrawal restore idle controls and preserve seven populated 
     location: { protocol: 'http:', hostname: '127.0.0.1', hash: '#bridge=' + 'x'.repeat(43) },
     history: { replaceState() {} },
     setTimeout(fn) { poll = fn; return 1; }, clearTimeout() { poll = null; },
+    // The page asks the bridge for each attempt's key (GET /codex/keys over XHR) before it creates.
+    XMLHttpRequest: class {
+      open(method, url) { this.url = url; }
+      setRequestHeader() {}
+      send() { this.status = 200; this.response = { key: 'k'.repeat(48) }; queueMicrotask(() => this.onload()); }
+    },
     async fetch(path) {
       if (path === '/codex/requests') return { status: 201, json: () => ({ id: 'fake' }) };
       if (path.endsWith('/cancel')) state = 'cancelled';
