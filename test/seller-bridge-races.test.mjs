@@ -364,3 +364,116 @@ test("bridge: a delayed poll racing a 409 cancel keeps one GET and shows the ans
   assert.equal(await answer(page), answerText, "the late 410 cannot hide the answer");
   assert.equal(await status(page), "답변 도착");
 });
+
+// Watch the status and answer nodes before a Send so a test can prove what was shown, and in which
+// order, rather than only the final text.
+async function observe(page) {
+  await page.evaluate(`(() => {
+    window.__statuses = [];
+    window.__answers = [];
+    const s = document.getElementById('codexStatus');
+    new MutationObserver(() => { window.__statuses.push(s.textContent); })
+      .observe(s, { childList: true, characterData: true, subtree: true });
+    const a = document.getElementById('codexAnswer');
+    new MutationObserver(() => { if (a.textContent) window.__answers.push(a.textContent); })
+      .observe(a, { childList: true, characterData: true, subtree: true });
+  })()`);
+}
+
+test("bridge: a cancel before the 201 on an already answered request collects the answer once", { skip, timeout: 120000 }, async t => {
+  const stub = await startStub();
+  const browser = await launch(chromium);
+  t.after(() => browser.close());
+  t.after(() => stub.close());
+  const page = await openPage(browser.cdp);
+  const created = deferred();
+  const answerText = "서버가 이미 만든 답변: 4입니다.";
+  const state = scenario({
+    create(res) {
+      // The first 201 is held so Cancel lands while the id is still unknown; the server has already
+      // finished that request by the time the id arrives.
+      if (state.counters.create === 1) {
+        return created.promise.then(() => send(res, 201, { id: "req-answered", state: "answered" }));
+      }
+      send(res, 201, { id: "req-next", state: "awaiting-approval" });
+    },
+    read(res, id) {
+      if (state.counters.read > 1) return send(res, 200, { id, state: "running" });
+      send(res, 200, { id, state: "answered", answer: answerText });
+    },
+    cancel(res, id) { send(res, 409, { error: "finished", state: "answered" }); },
+  });
+  stub.use(state);
+  await openBridge(page, stub);
+  await observe(page);
+  await previewAndSend(page, question);
+
+  await waitFor(() => state.counters.create === 1, "create POST in flight");
+  await page.click("#codexCancel");
+  await waitFor(async () => (await status(page)) === "취소 요청 중", "neutral cancel text");
+  created.resolve();
+
+  await waitFor(async () => (await status(page)) === "답변 도착", "answer delivered");
+  await sleep(600);
+  assert.equal(state.counters.cancel, 1, "exactly one cancel POST for the attempt");
+  assert.equal(state.counters.read, 1, "exactly one GET reads the finished outcome");
+  assert.equal(await answer(page), answerText);
+  assert.deepEqual(await page.evaluate("window.__answers.slice()"), [answerText], "answer displayed exactly once");
+  const statuses = await page.evaluate("window.__statuses.slice()");
+  assert.equal(statuses.includes("취소됨"), false, "cancelled is never claimed before a server 200");
+  assert.equal(await page.evaluate("document.getElementById('codexSend').disabled"), false, "the slot was freed");
+
+  // The delivery freed the server slot, so the next Send must be accepted rather than answered 409.
+  await page.click("#codexSend");
+  await waitFor(() => state.counters.create === 2, "second create POST");
+  await waitFor(() => state.readIds.includes("req-next"), "second attempt polls its own id");
+  assert.equal(await page.evaluate("document.getElementById('codexSend').disabled"), true, "second attempt locked");
+  await waitFor(async () => (await status(page)) === "Codex가 답변을 작성하고 있습니다", "second attempt running");
+  assert.deepEqual(await page.evaluate("window.__answers.slice()"), [answerText], "answer still shown once");
+});
+
+test("bridge: a cancel POST that fails at the network level keeps the slot locked until a re-check settles", { skip, timeout: 120000 }, async t => {
+  const stub = await startStub();
+  const browser = await launch(chromium);
+  t.after(() => browser.close());
+  t.after(() => stub.close());
+  const page = await openPage(browser.cdp);
+  const state = scenario({
+    create(res) { send(res, 201, { id: "req-" + state.counters.create, state: "running" }); },
+    read(res, id) {
+      // The request stays live through the first re-check; only the next poll reports it finished.
+      if (state.counters.read <= 2) return send(res, 200, { id, state: "running" });
+      send(res, 200, { id, state: "cancelled" });
+    },
+    // If the cancel ever reached the server it would succeed, so the counter proves it did not.
+    cancel(res, id) { send(res, 200, { id, state: "cancelled" }); },
+  });
+  stub.use(state);
+  await openBridge(page, stub);
+  await observe(page);
+  // The cancel POST dies in the browser's network stack: fetch rejects before any byte of a response,
+  // the server never sees the call, and the page cannot learn the outcome from it.
+  await page.send("Network.enable");
+  await page.send("Network.setBlockedURLs", { urls: ["*codex/requests/*/cancel*"] });
+  await previewAndSend(page, question);
+
+  await waitFor(() => state.counters.read === 1, "first GET");
+  await page.click("#codexCancel");
+  await waitFor(() => state.counters.read >= 2, "re-check GET for the same id");
+  assert.equal(state.counters.cancel, 0, "the failed cancel POST never reached the server");
+  assert.equal(state.counters.create, 1, "no second create POST while the outcome is unknown");
+  assert.equal(await page.evaluate("document.getElementById('codexSend').disabled"), true, "Send stays locked");
+  assert.equal(await status(page), "취소 요청 중", "no premature 취소됨");
+  assert.deepEqual([...new Set(state.readIds)], ["req-1"], "the re-check reuses the same id");
+
+  await waitFor(async () => (await status(page)) === "취소됨", "terminal state unlocks");
+  assert.equal(state.counters.create, 1, "still no second create before the terminal state");
+  assert.equal(await page.evaluate("document.getElementById('codexSend').disabled"), false, "Send unlocked by the truth");
+  assert.equal(state.maxInflightReads, 1, "never two GETs at the same time");
+
+  await page.click("#codexSend");
+  await waitFor(() => state.counters.create === 2, "next Send accepted");
+  await waitFor(() => state.readIds.includes("req-2"), "second attempt polls the new id");
+  assert.notEqual(await status(page), "이미 진행 중인 요청이 있습니다");
+  await waitFor(async () => (await status(page)) === "취소됨", "second attempt settled");
+});
