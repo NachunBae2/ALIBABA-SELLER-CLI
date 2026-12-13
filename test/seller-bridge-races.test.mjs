@@ -100,6 +100,8 @@ async function startStub() {
     if (pathname === "/codex/keys") {
       if (req.method !== "GET") return send(res, 404);
       state.counters.mint++;
+      // A scenario may hold the mint open, the way a bridge that never answers looks to the page.
+      if (state.mint) return state.mint(res, req);
       return send(res, 200, { key: randomBytes(36).toString("base64url") });
     }
     if (pathname === "/codex/requests") {
@@ -930,4 +932,42 @@ test("bridge: a failed key mint sends nothing and unlocks with the offline text"
   await waitFor(() => state.counters.create === 1, "next Send creates");
   await waitFor(async () => (await status(page)) === "답변 도착", "answer after retry");
   assert.equal(state.counters.mint, 1);
+});
+
+test("bridge: a mint held without an answer can be cancelled and its late key never creates", { skip, timeout: 120000 }, async t => {
+  const stub = await startStub();
+  const browser = await launch(chromium);
+  t.after(() => browser.close());
+  t.after(() => stub.close());
+  const page = await openPage(browser.cdp);
+  const mintReply = deferred();
+  const state = scenario({
+    // The key is minted on the server but its reply is only released when the test says so.
+    mint(res) { mintReply.promise.then(() => send(res, 200, { key: randomBytes(36).toString("base64url") })); },
+    read(res, id) { send(res, 200, { id, state: "answered", answer: "답 " + id }); },
+  });
+  stub.use(state);
+  await openBridge(page, stub);
+  await previewAndSend(page, question);
+
+  await waitFor(() => state.counters.mint === 1, "mint in flight");
+  await page.click("#codexCancel");
+  await waitFor(async () => (await status(page)) === "취소됨", "cancelled text during the mint");
+  assert.equal(state.counters.create, 0, "cancel during the mint sends nothing");
+  assert.equal(state.counters.cancel, 0, "and no cancel of a request that never existed");
+  assert.equal(await page.evaluate("document.getElementById('codexSend').disabled"), false, "unlocked");
+
+  // The minted key arrives after the cancel: it must not create anything or change the status.
+  mintReply.resolve();
+  await sleep(1200);
+  assert.equal(state.counters.create, 0, "the late key creates nothing");
+  assert.equal(await status(page), "취소됨");
+  assert.equal(state.counters.mint, 1);
+
+  // The next Send mints a fresh key and is the only create.
+  await page.click("#codexSend");
+  await waitFor(() => state.counters.create === 1, "next Send creates");
+  await waitFor(async () => (await status(page)) === "답변 도착", "answer after retry");
+  assert.equal(state.counters.create, 1, "total created = 1");
+  assert.equal(state.counters.mint, 2);
 });
