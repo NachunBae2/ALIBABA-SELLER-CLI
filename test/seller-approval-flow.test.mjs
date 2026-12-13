@@ -6,25 +6,66 @@ import { runInNewContext } from 'node:vm';
 import { setImmediate as flush } from 'node:timers/promises';
 import { terminalApprove } from '../lib/codex-local.mjs';
 
-test('late y, yes and old codes cannot approve after refusal, expiry or withdrawal', async () => {
-  for (const end of ['refusal', 'expired', 'cancelled']) {
-    for (const late of ['y', 'yes', 'ACDE']) {
+const issued = new Set();
+for (const end of ['refusal', 'expired', 'cancelled']) {
+  for (const late of ['y', 'yes', 'old code']) {
+    test(`${end}: reject buffered and late ${late}, then allow a fresh approval`, { timeout: 5000 }, async () => {
       const input = new PassThrough();
       input.isTTY = true;
+      input.isRaw = false;
+      input.setRawMode = mode => { input.isRaw = mode; };
       const output = new PassThrough();
+      let text = '';
+      output.on('data', chunk => { text += chunk; });
+      async function prompt(question, controller = new AbortController()) {
+        text = '';
+        const result = terminalApprove(question, controller.signal, { input, output });
+        // Resolve on actual display, not a guessed delay. Early refusal must fail the test.
+        const shown = new Promise(resolve => {
+          function check() {
+            const match = /확인 코드 ([A-Z0-9]{4})/.exec(text);
+            if (match) {
+              output.off('data', check);
+              resolve(match[1]);
+            }
+          }
+          output.on('data', check);
+          check();
+        });
+        const code = await Promise.race([shown, result.then(() => null)]);
+        assert.ok(code, `${question} ended before displaying its code`);
+        assert.equal(issued.has(code), false);
+        issued.add(code);
+        assert.equal(input.isRaw, true);
+        return { code, result };
+      }
       const controller = new AbortController();
-      const first = terminalApprove('First', controller.signal, { input, output, code: 'ACDE' });
+      const first = await prompt('First', controller);
       if (end === 'refusal') input.write('n\n');
-      else controller.abort(end); // Both bridge paths abort the pending prompt.
-      assert.equal(await first, false);
-      input.write(late + '\n');
-      const next = terminalApprove('Next', new AbortController().signal, { input, output, code: 'MNPR' });
-      await flush();
+      else controller.abort(end);
+      assert.equal(await first.result, false);
+      assert.equal(input.isRaw, false);
+
+      const stale = late === 'old code' ? first.code : late;
+      input.write(stale + '\n');
+      text = '';
+      assert.equal(await terminalApprove('Buffered', new AbortController().signal, { input, output }), false);
+      assert.match(text, /표시 전에 들어온 입력/);
+      assert.doesNotMatch(text, /확인 코드/);
+
+      const next = await prompt('Next');
+      input.write(stale + '\n');
+      assert.equal(await next.result, false);
+      assert.doesNotMatch(text, /표시 전에 들어온 입력/);
+      const fresh = await prompt('Recovery');
+      input.write(fresh.code + '\r');
+      assert.equal(await fresh.result, true);
+      assert.equal(input.isRaw, false);
+      assert.equal(input.listenerCount('data'), 0);
       input.end();
-      assert.equal(await next, false, end + ': ' + late);
-    }
+    });
   }
-});
+}
 
 const source = name => readFileSync(new URL('../workspace/' + name, import.meta.url), 'utf8');
 
@@ -68,6 +109,11 @@ test('refusal and withdrawal restore idle controls and preserve seven populated 
   runInNewContext(source('bridge.js'), context);
   await app.collect(tab => ({ complete: true, rows: [tab] }));
   const snapshot = () => JSON.stringify([app.view(), app.settings(), tabs.map(tab => app.collection(tab))]);
+  assert.equal(new Set(tabs).size, 7);
+  for (const tab of tabs) {
+    assert.equal(app.collection(tab).state, 'complete');
+    assert.deepEqual([...app.collection(tab).rows], [tab]);
+  }
   const before = snapshot();
   for (const outcome of ['rejected', 'cancelled']) {
     state = 'awaiting-approval';
