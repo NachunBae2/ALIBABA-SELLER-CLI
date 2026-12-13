@@ -291,3 +291,59 @@ test('Chat and Message Node share confirmed versions and rollback, not pending s
   assert.equal(workspace.settings().canRestoreFlow, false);
   assert.equal(workspace.settings().canRestore, true);
 });
+
+const tabs = ['chat', 'ops-data', 'buyer-list', 'message-node', 'product-data', 'ads-data', 'settings'];
+const complete = (...rows) => ({ complete: true, rows });
+
+test('only verified empty tabs display actual zero, even with empty partial pages', async () => {
+  const app = model.create();
+  for (const tab of tabs) assert.equal(app.collection(tab).label, '미수집');
+  await app.collect(tab => {
+    if (tab === 'chat') return { rows: [], complete: false };
+    if (tab === 'ops-data') return complete();
+    if (tab === 'buyer-list') return { complete: true };
+    return complete('sample');
+  });
+  assert.equal(app.collection('chat').label, '부분');
+  assert.equal(app.collection('ops-data').label, '실제 0건');
+  assert.equal(app.collection('buyer-list').label, '미수집');
+  assert.equal(app.collection('settings').label, '수집 완료 · 1건');
+});
+
+test('retry skips successes including zero and retains partial rows across failures', async () => {
+  const app = model.create();
+  await app.collect(tab => {
+    if (tab === 'ads-data') throw Error('offline');
+    if (tab === 'product-data') return { complete: false, rows: ['first'] };
+    return tab === 'chat' ? complete() : complete('saved');
+  });
+  const calls = [];
+  await app.collect(async tab => { calls.push(tab); throw Error('offline'); });
+  assert.deepEqual(calls.sort(), ['ads-data', 'product-data']);
+  assert.equal(app.collection('product-data').label, '부분 · 1건');
+  assert.equal(app.collection('ads-data').label, '미수집');
+  await app.collect(() => complete('first', 'second'));
+  assert.deepEqual([...app.collection('product-data').rows], ['first', 'second']);
+  assert.deepEqual([...app.collection('settings').rows], ['saved']);
+  await app.collect(tab => calls.push(tab));
+  assert.equal(calls.length, 2);
+});
+
+test('switch clears all seven tabs and ignores late results even after switching back', async () => {
+  const app = model.create();
+  await app.collect(tab => ({ complete: tab !== 'chat', rows: ['studio'] }));
+  for (const tab of tabs) assert.equal(app.collection(tab).rows[0], 'studio');
+  let finish;
+  const pending = app.collect(() => new Promise(resolve => { finish = resolve; }));
+  app.select('market');
+  for (const tab of tabs) {
+    assert.equal(app.collection(tab).label, '미수집');
+    assert.equal(app.collection(tab).rows.length, 0);
+  }
+  await app.collect(() => complete('market'));
+  for (const tab of tabs) assert.deepEqual([...app.collection(tab).rows], ['market']);
+  app.select('studio');
+  finish(complete('late'));
+  await pending;
+  for (const tab of tabs) assert.equal(app.collection(tab).label, '미수집');
+});
