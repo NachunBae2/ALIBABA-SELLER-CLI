@@ -1,0 +1,347 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer, request } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { Cdp } from "../engine/cdp_runner.mjs";
+import { createBridge } from "../lib/codex-bridge.mjs";
+
+const chromium = process.env.CHROMIUM_PATH;
+const skip = chromium ? false : "CHROMIUM_PATH is not set";
+const root = fileURLToPath(new URL("../workspace", import.meta.url));
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const unavailable = "로컬 브리지에서 열지 않아 사용할 수 없습니다 · 터미널에서 alibaba-seller codex-local serve";
+const typed = "2 더하기 2는? 자세히 알려줘";
+
+// Records every fetch the page makes, so the test can see the exact bridge calls and prove that an
+// inactive page makes none.
+const spy = `(() => {
+  const original = window.fetch;
+  window.__sellerFetch = [];
+  window.fetch = function (input, init) {
+    window.__sellerFetch.push(String(input));
+    return original.apply(this, arguments);
+  };
+})();`;
+
+async function launch(exe) {
+  const dir = mkdtempSync(join(tmpdir(), "seller-bridge-ui-"));
+  const proc = spawn(exe, [
+    "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${dir}`,
+    "--no-first-run", "--no-default-browser-check", "--disable-sync", "--mute-audio",
+    "--disable-features=Translate,MediaRouter", "--password-store=basic",
+    // Containers without unprivileged user namespaces and with a small /dev/shm.
+    "--no-sandbox", "--disable-dev-shm-usage",
+    "--window-size=1200,900", "about:blank",
+  ], { stdio: "ignore" });
+  const exited = new Promise(resolve => proc.once("exit", resolve));
+  let ws = null;
+  try {
+    const file = join(dir, "DevToolsActivePort");
+    let text = "";
+    const deadline = Date.now() + 30000;
+    while (Date.now() < deadline) {
+      if (proc.exitCode !== null) throw new Error("browser exited before opening a DevTools port");
+      try {
+        text = readFileSync(file, "utf8");
+        if (text.includes("\n")) break;
+      } catch { /* port file not written yet */ }
+      await sleep(100);
+    }
+    const [port, path] = text.trim().split("\n");
+    if (!port) throw new Error("browser did not open a DevTools port");
+    ws = new WebSocket(`ws://127.0.0.1:${port}${path}`);
+    await new Promise((resolve, reject) => {
+      ws.addEventListener("open", resolve, { once: true });
+      ws.addEventListener("error", () => reject(new Error("CDP websocket failed")), { once: true });
+    });
+  } catch (error) {
+    proc.kill("SIGKILL");
+    await exited;
+    rmSync(dir, { recursive: true, force: true });
+    throw error;
+  }
+  const cdp = new Cdp(ws);
+  return {
+    cdp,
+    ws,
+    async close() {
+      await Promise.race([cdp.send("Browser.close").catch(() => {}), sleep(3000)]);
+      try { ws.close(); } catch { /* already closed */ }
+      await Promise.race([exited, sleep(5000)]);
+      if (proc.exitCode === null) proc.kill("SIGKILL");
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+async function openPage(cdp) {
+  const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank" });
+  const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
+  const send = (method, params = {}) => cdp.send(method, params, sessionId);
+  await send("Page.enable");
+  await send("Runtime.enable");
+  await send("Log.enable");
+  // Input dispatch in a headless window can be dropped when Chrome does not consider the page focused.
+  await send("Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
+  await send("Page.addScriptToEvaluateOnNewDocument", { source: spy });
+  await send("Page.bringToFront").catch(() => {});
+  const evaluate = async expression => {
+    const result = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true, userGesture: true });
+    if (result.exceptionDetails) {
+      throw new Error("evaluate: " + String(result.exceptionDetails.exception?.description || result.exceptionDetails.text).slice(0, 300));
+    }
+    return result.result?.value;
+  };
+  const navigate = async url => {
+    const loaded = cdp.waitEvent("Page.loadEventFired", sessionId, 30000);
+    const nav = await send("Page.navigate", { url });
+    if (nav.errorText) {
+      loaded.catch(() => {});
+      throw new Error("navigate: " + nav.errorText);
+    }
+    await loaded;
+  };
+  const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  return { send, evaluate, navigate, click };
+}
+
+function httpGet(origin, path, token) {
+  const { hostname, port } = new URL(origin);
+  return new Promise((resolve, reject) => {
+    const req = request({ host: hostname, port, path, method: "GET",
+      headers: { "x-seller-bridge": token } }, res => {
+      let text = "";
+      res.setEncoding("utf8");
+      res.on("data", chunk => { text += chunk; });
+      res.on("end", () => resolve({ status: res.statusCode, text }));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+async function waitFor(check, label, ms = 15000) {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (await check()) return;
+    await sleep(50);
+  }
+  throw new Error("timed out: " + label);
+}
+
+// Type into the real textarea through the browser input pipeline; headless can drop a keystroke when
+// the machine is busy, so check the value and retry instead of assuming it landed.
+async function typeQuestion(page, text) {
+  for (let attempt = 0; attempt < 6; attempt++) {
+    await page.evaluate("document.getElementById('codexQuestion').focus()");
+    await page.evaluate("document.getElementById('codexQuestion').select()");
+    await page.send("Input.insertText", { text });
+    if (await page.evaluate("document.getElementById('codexQuestion').value") === text) return;
+    await sleep(100);
+  }
+  throw new Error("input never reached #codexQuestion");
+}
+
+test("the local bridge drives one approved Codex question from the real seller screen", { skip, timeout: 180000 }, async t => {
+  const events = [];
+  const seen = { approvePreview: null, approveAborts: 0, askCalls: 0, askAborts: 0, askQuestion: null };
+  const answerText = "모의 답변: 4입니다.";
+  let approveResolve = null;
+  let askMode = "answer";
+
+  const approve = (question, signal) => {
+    seen.approvePreview = question;
+    return new Promise(resolve => {
+      let settled = false;
+      const done = value => {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      };
+      if (signal.aborted) {
+        seen.approveAborts++;
+        return done(false);
+      }
+      signal.addEventListener("abort", () => {
+        seen.approveAborts++;
+        done(false);
+      }, { once: true });
+      approveResolve = done;
+    });
+  };
+  const ask = async (question, signal) => {
+    seen.askCalls++;
+    seen.askQuestion = question;
+    if (askMode === "pending") {
+      await new Promise(resolve => {
+        if (signal.aborted) return resolve();
+        signal.addEventListener("abort", resolve, { once: true });
+      });
+      if (signal.aborted) seen.askAborts++;
+      return { failure: "cancelled" };
+    }
+    assert.equal(signal.aborted, false);
+    return { answer: answerText };
+  };
+
+  const bridge = await createBridge({ root, approve, ask, notify: event => events.push(event), heartbeatMs: 10000 });
+  t.after(() => bridge.close());
+  const browser = await launch(chromium);
+  t.after(() => browser.close());
+  const errors = [];
+  let checkpoint = 0;
+  browser.ws.addEventListener("message", event => {
+    const message = JSON.parse(String(event.data));
+    if (message.method === "Runtime.exceptionThrown") {
+      errors.push(String(message.params.exceptionDetails?.exception?.description || message.params.exceptionDetails?.text));
+    }
+    if (message.method === "Log.entryAdded" && message.params.entry.level === "error") {
+      errors.push(String(message.params.entry.text));
+    }
+  });
+  const page = await openPage(browser.cdp);
+
+  await t.test("the one-time link is consumed and the block only exists on the local origin", async () => {
+    await page.navigate(bridge.url);
+    await waitFor(async () => (await page.evaluate("location.href")) === bridge.origin + "/", "hash removed");
+    assert.equal(await page.evaluate("location.hash"), "");
+    assert.equal(await page.evaluate("location.href.includes('bridge=')"), false);
+    assert.equal(await page.evaluate("document.querySelector('#codexRow dd').textContent"), "로컬 브리지 · 터미널 승인 필요");
+    assert.equal(await page.evaluate("document.getElementById('codexQuestion').disabled"), false);
+    assert.equal(await page.evaluate("document.getElementById('codexSend').disabled"), true);
+    assert.equal(await page.evaluate("window.__sellerFetch.length"), 0);
+  });
+
+  await t.test("preview, request, terminal approval and one delivered answer", async () => {
+    await page.evaluate("document.querySelector('a[href=\"#settings\"]').click()");
+    await waitFor(async () => await page.evaluate("!document.getElementById('settings').hidden"), "settings visible");
+    await typeQuestion(page, typed);
+    assert.equal(await page.evaluate("document.getElementById('codexQuestion').value"), typed);
+    assert.equal(await page.evaluate("document.getElementById('codexSend').disabled"), true);
+
+    await page.click("#codexPreview");
+    assert.equal(await page.evaluate("document.getElementById('codexPreviewText').textContent"), typed);
+    assert.equal(await page.evaluate("document.getElementById('codexSend').disabled"), false);
+
+    // editing the question throws the preview away and blocks sending again
+    await typeQuestion(page, typed + "!");
+    assert.equal(await page.evaluate("document.getElementById('codexSend').disabled"), true);
+    assert.equal(await page.evaluate("document.getElementById('codexPreviewText').textContent"), "");
+    await typeQuestion(page, typed);
+    await page.click("#codexPreview");
+    assert.equal(await page.evaluate("document.getElementById('codexSend').disabled"), false);
+
+    await page.click("#codexSend");
+    await waitFor(async () => (await page.evaluate("document.getElementById('codexStatus').textContent")) === "터미널에서 승인 대기 중",
+      "waiting status");
+    assert.equal(seen.approvePreview, typed);
+    assert.equal(seen.askCalls, 0);
+    // the poll keeps the request alive
+    await waitFor(async () => (await page.evaluate("window.__sellerFetch.length")) >= 2, "poll after create");
+    assert.match(await page.evaluate("window.__sellerFetch[0]"), /^\/codex\/requests$/);
+
+    approveResolve(true);
+    await waitFor(async () => (await page.evaluate("document.getElementById('codexAnswer').textContent")) === answerText, "answer shown");
+    assert.equal(seen.askCalls, 1);
+    assert.equal(seen.askQuestion, typed);
+    assert.equal(await page.evaluate("document.getElementById('codexStatus').textContent"), "답변 도착");
+    assert.equal(await page.evaluate("document.getElementById('codexCancel').disabled"), true);
+    assert.equal(await page.evaluate("document.getElementById('codexSend').disabled"), false);
+    assert.deepEqual(events.filter(event => event.type === "answered"), [{ type: "answered" }]);
+  });
+
+  await t.test("a replay of the delivered request is refused and never reaches the page twice", async () => {
+    const calls = await page.evaluate("window.__sellerFetch.slice()");
+    const polled = calls.filter(url => /^\/codex\/requests\/[^/]+$/.test(url));
+    assert.ok(polled.length >= 1);
+    const replay = await httpGet(bridge.origin, polled.at(-1), bridge.token);
+    assert.equal(replay.status, 410);
+    assert.equal(replay.text, "");
+    const before = await page.evaluate("window.__sellerFetch.length");
+    await sleep(1400);
+    assert.equal(await page.evaluate("window.__sellerFetch.length"), before);
+    assert.equal(await page.evaluate("document.getElementById('codexAnswer').textContent"), answerText);
+  });
+
+  await t.test("cancelling while the terminal decides shows 취소됨 and aborts the approval", async () => {
+    const aborts = seen.approveAborts;
+    const asks = seen.askCalls;
+    approveResolve = null;
+    await typeQuestion(page, "첫 번째 질문");
+    await page.click("#codexPreview");
+    await page.click("#codexSend");
+    await waitFor(async () => (await page.evaluate("document.getElementById('codexStatus').textContent")) === "터미널에서 승인 대기 중",
+      "second request waiting");
+    await page.click("#codexCancel");
+    await waitFor(async () => (await page.evaluate("document.getElementById('codexStatus').textContent")) === "취소됨", "cancelled status");
+    assert.equal(seen.approveAborts, aborts + 1);
+    assert.equal(seen.askCalls, asks);
+    assert.equal(await page.evaluate("document.getElementById('codexCancel').disabled"), true);
+  });
+
+  await t.test("cancelling a running question aborts Codex and shows 취소됨", async () => {
+    const aborts = seen.askAborts;
+    askMode = "pending";
+    await typeQuestion(page, "세 번째 질문");
+    await page.click("#codexPreview");
+    await page.click("#codexSend");
+    await waitFor(async () => (await page.evaluate("document.getElementById('codexStatus').textContent")) === "터미널에서 승인 대기 중",
+      "third request waiting");
+    approveResolve(true);
+    await waitFor(async () => (await page.evaluate("document.getElementById('codexStatus').textContent")) === "Codex가 답변을 작성하고 있습니다",
+      "running status");
+    await page.click("#codexCancel");
+    await waitFor(async () => (await page.evaluate("document.getElementById('codexStatus').textContent")) === "취소됨", "running cancel");
+    assert.equal(seen.askAborts, aborts + 1);
+    askMode = "answer";
+  });
+
+  await t.test("the same page opened from file:// is inert and makes no request", async () => {
+    const calls = seen.askCalls;
+    await page.navigate(pathToFileURL(join(root, "index.html")).href);
+    await waitFor(async () => (await page.evaluate("document.getElementById('codexStatus').textContent")) === unavailable, "file:// notice");
+    assert.equal(await page.evaluate("document.getElementById('codexQuestion').disabled"), true);
+    assert.equal(await page.evaluate("document.getElementById('codexPreview').disabled"), true);
+    assert.equal(await page.evaluate("document.getElementById('codexSend').disabled"), true);
+    assert.equal(await page.evaluate("document.getElementById('codexCancel').disabled"), true);
+    assert.equal(await page.evaluate("document.querySelector('#codexRow dd').textContent"), "미연결 · 사용 불가");
+    assert.deepEqual(await page.evaluate("window.__sellerFetch || []"), []);
+    await page.evaluate("document.querySelector('a[href=\"#settings\"]').click()");
+    await sleep(300);
+    assert.equal(await page.evaluate("document.getElementById('codexStatus').textContent"), unavailable);
+    assert.equal(seen.askCalls, calls);
+    checkpoint = errors.length; // everything logged so far belongs to the bridge page and its CSP
+  });
+
+  await t.test("another local origin cannot drive the bridge even with the token", async () => {
+    const asks = seen.askCalls;
+    const approves = seen.approvePreview;
+    const foreign = createServer((req, res) => {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html><meta charset="utf-8"><title>other</title><script>
+        window.__foreign = 'pending';
+        fetch(${JSON.stringify(bridge.origin + "/codex/requests")}, {
+          method: 'POST', credentials: 'omit',
+          headers: { 'content-type': 'application/json', 'x-seller-bridge': ${JSON.stringify(bridge.token)} },
+          body: JSON.stringify({ question: 'foreign question' }),
+        }).then(() => { window.__foreign = 'ok'; }, error => { window.__foreign = 'error:' + error.name; });
+      </script>`);
+    });
+    await new Promise(resolve => foreign.listen(0, "127.0.0.1", resolve));
+    t.after(() => new Promise(resolve => { foreign.closeAllConnections?.(); foreign.close(resolve); }));
+    await page.navigate(`http://127.0.0.1:${foreign.address().port}/`);
+    await waitFor(async () => (await page.evaluate("window.__foreign")) !== "pending", "foreign fetch settled");
+    assert.match(await page.evaluate("window.__foreign"), /^error:/);
+    assert.equal(seen.askCalls, asks);
+    assert.equal(seen.approvePreview, approves);
+  });
+
+  await t.test("the page stayed inside its own CSP and scripts", async () => {
+    const relevant = errors.slice(0, checkpoint).filter(text => !/favicon/i.test(text));
+    assert.deepEqual(relevant, []);
+  });
+});

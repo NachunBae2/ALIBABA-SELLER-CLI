@@ -66,7 +66,10 @@ test('unknown seller and topic are rejected without changing state', () => {
 test('offline surface blocks requests and forms, masks all credential inputs and avoids persistence', () => {
   const html = source('index.html');
   assert.match(html, /default-src 'none'/);
-  assert.match(html, /connect-src 'none'/);
+  // The only network target is the same-origin local bridge page (workspace/bridge.js). From file://
+  // there is no same origin, so 'self' allows nothing there.
+  assert.match(html, /connect-src 'self'/);
+  assert.match(html, /script-src 'self'/);
   assert.match(html, /form-action 'none'/);
   assert.doesNotMatch(html, /<form|(?:href|src)="https?:/);
   const inputs = html.match(/<input[^>]+>/g);

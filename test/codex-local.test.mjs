@@ -139,6 +139,15 @@ test("redirected seller CLI rejects login silently without a Codex executable", 
   assert.equal(result.stdout + result.stderr, "");
 });
 
+test("the local seller bridge refuses to start without a TTY", () => {
+  const entry = fileURLToPath(new URL("../bin/alibaba-seller.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, [entry, "codex-local", "serve"], {
+    env: fixtureEnv, encoding: "utf8", timeout: 20000,
+  });
+  assert.equal(result.status, 77);
+  assert.equal(result.stdout + result.stderr, "");
+});
+
 const cwd = "/synthetic/empty";
 const prompt = "What is 2 + 2?";
 const account = { type: "chatgpt", planType: "pro", email: "private@example.invalid" };
