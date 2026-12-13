@@ -148,18 +148,32 @@ test("the local seller bridge refuses to start without a TTY", () => {
   assert.equal(result.stdout + result.stderr, "");
 });
 
-// Terminal approval, driven through fake streams: no pty is needed because a PassThrough with
-// isTTY=true is decoded by readline in terminal mode, so "\x03" raises the interface's SIGINT.
+// Terminal approval, driven through fake streams: no pty is needed because the prompt is parsed
+// here, not by readline. Bytes that arrive inside a request's 150 ms arming window count as
+// residual input, so wait for the code to appear before typing.
 const approvalQuestion = "What is 2 + 2?";
-const approvalEvents = ["data", "keypress", "end", "close", "error"];
+const approvalEvents = ["data", "end", "close", "error"];
+const approvalBaseline = { data: 0, end: 0, close: 0, error: 0, abort: 0 };
+const KEY_DELAY_MS = 5;
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const promptCode = /확인 코드 ([A-Z0-9]{4})/;
+const approvalAlphabet = "ACDEFHJKMNPRTUVWXY3479";
 
-function approvalStreams() {
+function approvalStreams({ tty = false } = {}) {
   const input = new PassThrough();
-  input.isTTY = true;
+  input.isTTY = tty;
+  const raw = [];
+  if (tty) {
+    input.isRaw = false;
+    input.setRawMode = mode => {
+      raw.push(mode);
+      input.isRaw = mode;
+    };
+  }
   const output = new PassThrough();
   let text = "";
   output.on("data", chunk => { text += chunk; });
-  return { input, output, text: () => text };
+  return { input, output, raw, text: () => text };
 }
 
 function listenerCounts(input, signal) {
@@ -171,6 +185,29 @@ function listenerCounts(input, signal) {
 
 function occurrences(text, value) {
   return text.split(value).length - 1;
+}
+
+function matchCode(text) {
+  return promptCode.exec(text)?.[1] || "";
+}
+
+// A different code of the same shape, so a wrong line cannot accidentally be the printed one.
+function otherCode(code) {
+  const next = (approvalAlphabet.indexOf(code[0]) + 1) % approvalAlphabet.length;
+  return approvalAlphabet[next] + code.slice(1);
+}
+
+// Starts a request, waits for its prompt and reports the code the terminal shows for it.
+async function askApproval(streams, { signal = new AbortController().signal, question = approvalQuestion, code } = {}) {
+  const from = streams.text().length;
+  const promise = terminalApprove(question, signal, { input: streams.input, output: streams.output, code });
+  for (let attempt = 0; attempt < 100 && !matchCode(streams.text().slice(from)); attempt += 1) await sleep(5);
+  return { promise, code: matchCode(streams.text().slice(from)), signal };
+}
+
+async function answer(streams, bytes) {
+  await sleep(KEY_DELAY_MS);
+  streams.input.write(bytes);
 }
 
 // Resolves with the settled value, or null when the promise is still waiting after `ms`.
@@ -188,75 +225,137 @@ async function within(promise, ms) {
   }
 }
 
-test("terminal approval accepts only the code printed for that one question", { timeout: 5000 }, async () => {
-  const approved = approvalStreams();
-  const first = terminalApprove(approvalQuestion, new AbortController().signal, {
-    input: approved.input, output: approved.output, code: "ACDE",
-  });
-  approved.input.write(" acde \n");
-  assert.equal(await first, true);
-  assert.equal(occurrences(approved.text(), "ACDE"), 1);
-  assert.equal(occurrences(approved.text(), approvalQuestion), 1);
-  assert.equal(occurrences(approved.text(), "취소됨"), 0);
+test("a code queued before the prompt or typed inside the arming window is residual input", { timeout: 5000 }, async () => {
+  for (const tty of [false, true]) {
+    // 1. the code is already buffered on the stream before the request exists
+    const queued = approvalStreams({ tty });
+    const queuedSignal = new AbortController().signal;
+    const queuedCode = tty ? "K7MY" : "K7MX";
+    queued.input.write(queuedCode + "\n");
+    assert.equal(await within(terminalApprove(approvalQuestion, queuedSignal, {
+      input: queued.input, output: queued.output, code: queuedCode,
+    }), 1000), false, "queued (tty=" + tty + ")");
+    assert.equal(occurrences(queued.text(), "취소됨"), 1, "queued (tty=" + tty + ")");
+    assert.ok(queued.text().includes("표시 전에 들어온 입력"), "queued (tty=" + tty + ")");
+    assert.deepEqual(listenerCounts(queued.input, queuedSignal), approvalBaseline, "queued (tty=" + tty + ")");
 
-  // y, yes and anything else than the exact code are rejections, never approvals.
-  for (const answer of ["y", "yes", "YES", "ACDF", "ACDE extra", "acd", ""]) {
-    const streams = approvalStreams();
-    const pending = terminalApprove(approvalQuestion, new AbortController().signal, {
-      input: streams.input, output: streams.output, code: "ACDE",
-    });
-    streams.input.write(answer + "\n");
-    assert.equal(await pending, false, JSON.stringify(answer));
-    assert.equal(occurrences(streams.text(), "취소됨"), 1, JSON.stringify(answer));
-    assert.ok(streams.text().includes("ACDE"), JSON.stringify(answer));
+    // 2. bytes that arrive before the 150 ms window closes (here in the same tick as the prompt)
+    //    are residual too.
+    const fast = approvalStreams({ tty });
+    const fastSignal = new AbortController().signal;
+    const pending = terminalApprove(approvalQuestion, fastSignal, { input: fast.input, output: fast.output });
+    assert.equal(matchCode(fast.text()), "");
+    fast.input.write("yes\n");
+    assert.equal(await within(pending, 1000), false, "early (tty=" + tty + ")");
+    assert.equal(occurrences(fast.text(), "취소됨"), 1, "early (tty=" + tty + ")");
+    assert.ok(fast.text().includes("표시 전에 들어온 입력"), "early (tty=" + tty + ")");
+    assert.deepEqual(listenerCounts(fast.input, fastSignal), approvalBaseline, "early (tty=" + tty + ")");
   }
+});
 
-  // A code that approved an earlier question is not a wildcard for the next one.
-  const reused = approvalStreams();
-  const earlier = terminalApprove(approvalQuestion, new AbortController().signal, {
-    input: reused.input, output: reused.output, code: "ACDE",
-  });
-  reused.input.write("ACDE\n");
-  assert.equal(await earlier, true);
-  const later = terminalApprove("Second question", new AbortController().signal, {
-    input: reused.input, output: reused.output, code: "MNPR",
-  });
-  reused.input.write("ACDE\n");
-  assert.equal(await later, false);
-  assert.equal(occurrences(reused.text(), "취소됨"), 1);
+test("a code typed without Enter never approves when the stream ends", { timeout: 5000 }, async () => {
+  for (const tty of [false, true]) {
+    const streams = approvalStreams({ tty });
+    const started = await askApproval(streams);
+    await sleep(KEY_DELAY_MS);
+    streams.input.write(started.code); // the code is on the stream, but Enter never comes
+    await sleep(20);
+    streams.input.end();
+    assert.equal(await within(started.promise, 500), false, "no Enter (tty=" + tty + ")");
+    assert.equal(occurrences(streams.text(), "취소됨"), 1, "no Enter (tty=" + tty + ")");
+    assert.deepEqual(listenerCounts(streams.input, started.signal), approvalBaseline, "no Enter (tty=" + tty + ")");
+  }
+});
+
+test("only the exact fresh code submitted with Enter approves a request", { timeout: 10000 }, async () => {
+  for (const tty of [false, true]) {
+    const streams = approvalStreams({ tty });
+    const controller = new AbortController();
+
+    const first = await askApproval(streams, { signal: controller.signal });
+    await answer(streams, first.code + "\r");
+    assert.equal(await first.promise, true, "\\r (tty=" + tty + ")");
+    assert.equal(occurrences(streams.text(), "취소됨"), 0, "\\r (tty=" + tty + ")");
+    assert.equal(occurrences(streams.text(), approvalQuestion), 1);
+
+    // a second request on the same stream gets its own code and accepts "\n"
+    const second = await askApproval(streams, { signal: controller.signal, question: "Second question" });
+    assert.notEqual(second.code, first.code, "codes must differ (tty=" + tty + ")");
+    await answer(streams, " " + second.code.toLowerCase() + " \n"); // trimmed, case-insensitive
+    assert.equal(await second.promise, true, "\\n (tty=" + tty + ")");
+
+    // the code that approved the first request is dead, even when it is forced back in
+    const before = occurrences(streams.text(), "취소됨");
+    assert.equal(await terminalApprove("Third question", controller.signal, {
+      input: streams.input, output: streams.output, code: first.code,
+    }), false, "reused code (tty=" + tty + ")");
+    assert.equal(occurrences(streams.text(), "취소됨") - before, 1, "reused code (tty=" + tty + ")");
+    assert.equal(occurrences(streams.text(), "확인 코드 " + first.code), 1, "a refused code is not printed again");
+    assert.deepEqual(listenerCounts(streams.input, controller.signal), approvalBaseline);
+
+    // y, yes and a wrong code are rejections, never approvals
+    for (const reply of ["y", "yes", "YES", otherCode(second.code)]) {
+      const wrong = approvalStreams({ tty });
+      const wrongController = new AbortController();
+      const started = await askApproval(wrong, { signal: wrongController.signal });
+      await answer(wrong, reply + "\n");
+      assert.equal(await within(started.promise, 500), false, JSON.stringify(reply) + " (tty=" + tty + ")");
+      assert.equal(occurrences(wrong.text(), "취소됨"), 1, JSON.stringify(reply) + " (tty=" + tty + ")");
+      assert.ok(wrong.text().includes("확인 코드 " + started.code), JSON.stringify(reply));
+      assert.deepEqual(listenerCounts(wrong.input, wrongController.signal), approvalBaseline);
+    }
+  }
+});
+
+test("a forced code must be four characters of the alphabet and unused", { timeout: 5000 }, async () => {
+  for (const code of ["ACD1", "acde", "ACD", "ACDEF", "ACD ", "", 1234]) {
+    const streams = approvalStreams();
+    const signal = new AbortController().signal;
+    assert.equal(await terminalApprove(approvalQuestion, signal, {
+      input: streams.input, output: streams.output, code,
+    }), false, JSON.stringify(code));
+    assert.equal(occurrences(streams.text(), "취소됨"), 1, JSON.stringify(code));
+    assert.ok(streams.text().includes("Codex 질문 미리보기: " + approvalQuestion), JSON.stringify(code));
+    assert.equal(occurrences(streams.text(), "확인 코드 "), 0, "a refused code is never printed");
+    assert.deepEqual(listenerCounts(streams.input, signal), approvalBaseline, JSON.stringify(code));
+  }
 });
 
 test("control characters never reach the terminal through the preview", { timeout: 5000 }, async () => {
   const streams = approvalStreams();
-  const pending = terminalApprove("\u001b[31mSend\u0007 this\u0000?", new AbortController().signal, {
-    input: streams.input, output: streams.output, code: "HFJK",
-  });
-  streams.input.write("hfjk\n");
+  const { promise: pending, code } = await askApproval(streams, { question: "\u001b[31mSend\u0007 this\u0000?" });
+  await answer(streams, code.toLowerCase() + "\n");
   assert.equal(await pending, true);
-  assert.ok(!/[\u0000-\u001f\u007f]/.test(streams.text().replace(/\r?\n/g, "")));
+  assert.ok(!/[\u0000-\u001f\u007f]/.test(streams.text().split("\n")[0]));
   assert.ok(streams.text().includes("Codex 질문 미리보기: [31mSend this?"));
 });
 
-test("Ctrl-C, EOF, a stream error and an abort reject this request immediately", { timeout: 5000 }, async () => {
+test("Ctrl-C, Ctrl-D, EOF, a stream error, a close and an abort reject within 100 ms", { timeout: 10000 }, async () => {
   const triggers = [
     ["ctrl-c", ({ input }) => input.write("\u0003")],
+    ["ctrl-d", ({ input }) => input.write("\u0004")],
     ["eof", ({ input }) => input.end()],
     ["stream error", ({ input }) => input.destroy(new Error("fixture"))],
+    ["close", ({ input }) => input.destroy()],
     ["abort", ({ controller }) => controller.abort()],
   ];
-  for (const [name, trigger] of triggers) {
-    const streams = approvalStreams();
-    const controller = new AbortController();
-    const started = Date.now();
-    const pending = terminalApprove(approvalQuestion, controller.signal, {
-      input: streams.input, output: streams.output, code: "ACDE",
-    });
-    trigger({ ...streams, controller });
-    assert.equal(await within(pending, 100), false, name);
-    assert.ok(Date.now() - started < 100, name + " did not settle within 100 ms");
-    assert.equal(occurrences(streams.text(), "취소됨"), 1, name);
-    assert.deepEqual(listenerCounts(streams.input, controller.signal),
-      { data: 0, keypress: 0, end: 0, close: 0, error: 0, abort: 0 }, name);
+  for (const tty of [false, true]) {
+    for (const [name, trigger] of triggers) {
+      const label = name + " (tty=" + tty + ")";
+      const streams = approvalStreams({ tty });
+      const controller = new AbortController();
+      const started = await askApproval(streams, { signal: controller.signal });
+      await sleep(KEY_DELAY_MS);
+      const rawBefore = streams.raw.length;
+      const before = occurrences(streams.text(), "취소됨");
+      const startedAt = Date.now();
+      trigger({ ...streams, controller });
+      assert.equal(await within(started.promise, 100), false, label);
+      assert.ok(Date.now() - startedAt < 100, label + " did not settle within 100 ms");
+      assert.equal(occurrences(streams.text(), "취소됨") - before, 1, label);
+      assert.deepEqual(listenerCounts(streams.input, controller.signal), approvalBaseline, label);
+      if (tty) assert.deepEqual(streams.raw.slice(rawBefore), [false], label + " raw mode restored");
+    }
   }
 
   // An already-aborted signal rejects without waiting for a prompt at all.
@@ -264,33 +363,30 @@ test("Ctrl-C, EOF, a stream error and an abort reject this request immediately",
   const controller = new AbortController();
   controller.abort();
   assert.equal(await terminalApprove(approvalQuestion, controller.signal, {
-    input: streams.input, output: streams.output, code: "ACDE",
+    input: streams.input, output: streams.output,
   }), false);
   assert.equal(occurrences(streams.text(), "취소됨"), 1);
+  assert.equal(occurrences(streams.text(), "Codex 질문 미리보기"), 1);
+  assert.deepEqual(listenerCounts(streams.input, controller.signal), approvalBaseline);
 });
 
 test("a line typed after Ctrl-C can never approve the next request", { timeout: 5000 }, async () => {
   const streams = approvalStreams();
   const controller = new AbortController();
-  const first = terminalApprove(approvalQuestion, controller.signal, {
-    input: streams.input, output: streams.output, code: "ACDE",
-  });
-  streams.input.write("\u0003");
-  assert.equal(await first, false);
+  const first = await askApproval(streams, { signal: controller.signal });
+  await answer(streams, "\u0003");
+  assert.equal(await first.promise, false);
   assert.equal(occurrences(streams.text(), "취소됨"), 1); // exactly one rejection for one Ctrl-C
 
   // Late keystrokes stay in the stream: a "yes" and the old code, typed after the prompt closed.
-  streams.input.write("yes\nACDE\n");
-  const second = terminalApprove("Second question", controller.signal, {
-    input: streams.input, output: streams.output, code: "MNPR",
-  });
-  let outcome = "waiting";
-  void second.then(value => { outcome = value; });
-  await new Promise(resolve => setTimeout(resolve, 50));
+  streams.input.write("yes\n" + first.code + "\n");
+  const second = await askApproval(streams, { signal: controller.signal, question: "Second question" });
+  const outcome = await within(second.promise, 150);
   assert.notEqual(outcome, true, "buffered input approved a new request");
-  if (outcome === "waiting") {
-    streams.input.write("MNPR\n"); // it still answers to its own code only
-    assert.equal(await second, true);
+  if (outcome === null) {
+    await sleep(KEY_DELAY_MS);
+    streams.input.write(second.code + "\n"); // it still answers to its own code only
+    assert.equal(await second.promise, true);
     assert.equal(occurrences(streams.text(), "취소됨"), 1);
   } else {
     assert.equal(outcome, false);
@@ -299,53 +395,93 @@ test("a line typed after Ctrl-C can never approve the next request", { timeout: 
   assert.equal(occurrences(streams.text(), approvalQuestion), 1);
 });
 
-test("every prompt leaves the input stream and the signal exactly as it found them", { timeout: 5000 }, async () => {
+test("a duplicate Enter or a pasted second line is judged once and never leaks forward", { timeout: 5000 }, async () => {
   const streams = approvalStreams();
-  const baseline = { data: 0, keypress: 0, end: 0, close: 0, error: 0, abort: 0 };
-  assert.deepEqual(listenerCounts(streams.input), baseline);
+  const controller = new AbortController();
+  const first = await askApproval(streams, { signal: controller.signal });
+  await answer(streams, first.code + "\n\n"); // Enter twice in one chunk
+  assert.equal(await first.promise, true);
+  assert.equal(occurrences(streams.text(), "취소됨"), 0);
+  assert.equal(occurrences(streams.text(), "확인 코드 " + first.code), 1);
 
-  const steps = [
-    ["approve", async ({ input, controller }) => {
-      const pending = terminalApprove(approvalQuestion, controller.signal, {
-        input, output: streams.output, code: "ACDE",
-      });
-      input.write("ACDE\n");
-      assert.equal(await pending, true);
-    }],
-    ["reject", async ({ input, controller }) => {
-      const pending = terminalApprove(approvalQuestion, controller.signal, {
-        input, output: streams.output, code: "ACDE",
-      });
-      input.write("no\n");
-      assert.equal(await pending, false);
-    }],
-    ["ctrl-c", async ({ input, controller }) => {
-      const pending = terminalApprove(approvalQuestion, controller.signal, {
-        input, output: streams.output, code: "ACDE",
-      });
-      input.write("\u0003");
-      assert.equal(await pending, false);
-    }],
-    ["abort", async ({ input, controller }) => {
-      const pending = terminalApprove(approvalQuestion, controller.signal, {
-        input, output: streams.output, code: "ACDE",
-      });
-      controller.abort();
-      assert.equal(await pending, false);
-    }],
-    ["eof", async ({ input, controller }) => {
-      const pending = terminalApprove(approvalQuestion, controller.signal, {
-        input, output: streams.output, code: "ACDE",
-      });
-      input.end();
-      assert.equal(await pending, false);
-    }],
-  ];
-  for (const [index, [name, step]] of steps.entries()) {
+  // The extra newline neither answers the next request nor rejects it.
+  const second = await askApproval(streams, { signal: controller.signal, question: "Second question" });
+  assert.equal(await within(second.promise, 120), null, "the extra newline reached the next request");
+  await sleep(KEY_DELAY_MS);
+  streams.input.write(second.code + "\r");
+  assert.equal(await second.promise, true);
+
+  // "yes\nCODE\n" pasted at once is rejected on its first line.
+  const pasted = approvalStreams();
+  const third = await askApproval(pasted);
+  await answer(pasted, "yes\n" + third.code + "\n");
+  assert.equal(await third.promise, false);
+  assert.equal(occurrences(pasted.text(), "취소됨"), 1);
+});
+
+test("backspace corrects a typo while escapes, long lines and non-ASCII reject", { timeout: 5000 }, async () => {
+  for (const tty of [false, true]) {
+    const streams = approvalStreams({ tty });
+    const started = await askApproval(streams);
+    await sleep(KEY_DELAY_MS);
+    streams.input.write(started.code.slice(0, 3) + "X\u007f" + started.code.slice(3) + "\r");
+    assert.equal(await started.promise, true, "backspace (tty=" + tty + ")");
+    if (tty) assert.ok(streams.text().includes("\b \b"), "the erased character is rubbed out");
+  }
+
+  for (const [name, bytes] of [
+    ["escape", "\u001b[D\n"],
+    ["non-ascii", "가나다\n"],
+    ["overlong", "X".repeat(17)],
+  ]) {
+    const streams = approvalStreams();
+    const started = await askApproval(streams);
+    await sleep(KEY_DELAY_MS);
+    streams.input.write(bytes);
+    assert.equal(await within(started.promise, 500), false, name);
+    assert.equal(occurrences(streams.text(), "취소됨"), 1, name);
+  }
+});
+
+test("every prompt leaves the input stream, raw mode and the signal exactly as it found them", { timeout: 10000 }, async () => {
+  for (const tty of [false, true]) {
+    const streams = approvalStreams({ tty });
     const controller = new AbortController();
-    await step({ input: streams.input, controller });
-    assert.deepEqual(listenerCounts(streams.input, controller.signal), baseline, name);
-    assert.equal(occurrences(streams.text(), approvalQuestion), index + 1, name);
+    assert.deepEqual(listenerCounts(streams.input, controller.signal), approvalBaseline, "tty=" + tty);
+
+    let issued = "";
+    const steps = [
+      ["approve", started => started.code + "\n", true],
+      ["reject", () => "no\n", false],
+      ["ctrl-c", () => "\u0003", false],
+      ["abort", null, false],
+      ["end", null, false],
+    ];
+    for (const [name, typed, approved] of steps) {
+      const label = name + " (tty=" + tty + ")";
+      const rawBefore = streams.raw.length;
+      const before = occurrences(streams.text(), "취소됨");
+      const step = new AbortController(); // an abort is permanent, so each call gets its own signal
+      const started = await askApproval(streams, { signal: step.signal, question: name + " question" });
+      await sleep(KEY_DELAY_MS);
+      if (name === "abort") step.abort();
+      else if (name === "end") streams.input.end();
+      else streams.input.write(typed(started));
+      assert.equal(await within(started.promise, 500), approved, label);
+      // exactly one "취소됨" per rejected call, never one for an approval
+      assert.equal(occurrences(streams.text(), "취소됨") - before, approved ? 0 : 1, label);
+      assert.deepEqual(listenerCounts(streams.input, step.signal), approvalBaseline, label);
+      if (tty) assert.deepEqual(streams.raw.slice(rawBefore), [true, false], label + " raw mode round trip");
+      if (name === "approve") issued = started.code;
+    }
+
+    // A refused forced code rejects before the terminal is touched at all.
+    const rawBefore = streams.raw.length;
+    assert.equal(await terminalApprove(approvalQuestion, controller.signal, {
+      input: streams.input, output: streams.output, code: issued,
+    }), false);
+    assert.equal(streams.raw.length, rawBefore, "no raw mode for a refused code");
+    assert.deepEqual(listenerCounts(streams.input, controller.signal), approvalBaseline);
   }
 });
 

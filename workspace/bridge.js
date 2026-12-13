@@ -32,7 +32,7 @@
   previewButton.disabled = false;
 
   const messages = {
-    'awaiting-approval': '터미널에서 승인 대기 중',
+    'awaiting-approval': '터미널 승인 대기 중 · 이 기기 터미널에 표시된 4자리 확인 코드를 입력하고 Enter를 누르면 보냅니다. 다른 입력·Ctrl-C·Ctrl-D는 거절합니다.',
     running: 'Codex가 답변을 작성하고 있습니다',
     answered: '답변 도착',
     rejected: '거절됨',
