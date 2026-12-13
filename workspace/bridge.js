@@ -328,15 +328,17 @@
       body = null;
     }
     if (!owns(attempt, null)) return;
-    if ((response.status === 201 || response.status === 200) && body && typeof body.id === 'string' && body.id) {
+    const ok = response.status >= 200 && response.status < 300;
+    if (ok && body && typeof body.id === 'string' && body.id) {
       // 200 is the idempotent replay of this same key: the very same record, nothing was re-run.
       attempt.id = body.id;
       if (attempt.abandoned) return cancelRequest(attempt);
       return poll();
     }
     if (response.status === 409) return settle('이미 진행 중인 요청이 있습니다');
-    // A reply without an id (5xx, torn body) says nothing about whether the POST was recorded.
-    if (response.status >= 500 || response.status === 200) return unconfirmedCreate(attempt);
+    // A success without a usable id — torn body, invalid JSON, no string id — says nothing about
+    // whether the POST was recorded, exactly like a 5xx. Only the key may unlock the slot.
+    if (ok || response.status >= 500) return unconfirmedCreate(attempt);
     return settle(offline);
   }
 

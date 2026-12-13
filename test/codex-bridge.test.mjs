@@ -367,3 +367,35 @@ async function waitEvent(events, predicate, ms = 5000) {
   }
   throw new Error("timed out; events " + JSON.stringify(events));
 }
+
+test("a key lookup that misses retires the key, so a late create with it is refused", async t => {
+  let asked = 0;
+  const { bridge, events } = await setup(t, {
+    approve: yes,
+    ask: async () => { asked++; return { answer: "4" }; },
+  });
+  const key = "R".repeat(22);
+  // No record owns this key, so the page is told so — and the key is retired in the same breath.
+  const miss = await call(bridge.origin, `/codex/requests?key=${key}`, { token: bridge.token });
+  assert.equal(miss.status, 404);
+
+  // The create POST that was still in flight now arrives: nothing may be created or run.
+  const late = await post(bridge.origin, "/codex/requests", bridge.token, { question, clientKey: key });
+  assert.equal(late.status, 409);
+  assert.deepEqual(late.json, { error: "key-retired" });
+  assert.deepEqual(events, [], "no request event and no run");
+  assert.equal(asked, 0);
+  // Still no record behind that key, and the single-request slot was never taken.
+  assert.equal((await call(bridge.origin, `/codex/requests?key=${key}`, { token: bridge.token })).status, 404);
+
+  // An unrelated key is unaffected and creates normally.
+  const next = await post(bridge.origin, "/codex/requests", bridge.token, { question, clientKey: "S".repeat(22) });
+  assert.equal(next.status, 201);
+  assert.equal(events.filter(event => event.type === "request").length, 1);
+  await waitEvent(events, event => event.type === "answered");
+  assert.equal(asked, 1);
+  // A key-less create still works as before.
+  assert.equal((await call(bridge.origin, `/codex/requests/${next.json.id}`, { token: bridge.token })).status, 200);
+  assert.equal((await call(bridge.origin, `/codex/requests/${next.json.id}`, { token: bridge.token })).status, 410);
+  assert.equal((await post(bridge.origin, "/codex/requests", bridge.token, { question })).status, 201);
+});

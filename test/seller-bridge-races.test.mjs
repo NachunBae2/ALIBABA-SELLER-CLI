@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Cdp } from "../engine/cdp_runner.mjs";
+import { createBridge } from "../lib/codex-bridge.mjs";
 
 const chromium = process.env.CHROMIUM_PATH;
 const skip = chromium ? false : "CHROMIUM_PATH is not set";
@@ -151,6 +152,18 @@ async function startStub() {
       server.close(resolve);
     }),
   };
+}
+
+// A 201 whose body is not a usable create reply, the way a torn or id-less success looks to the page.
+function badCreate(res, kind) {
+  const body = kind === "truncated" ? '{"id":"req-torn","state":"awaiting-appr"'
+    : kind === "invalid" ? "not json at all"
+    : '{"state":"awaiting-approval"}'; // valid JSON, but no string id
+  res.writeHead(201, headers({
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": Buffer.byteLength(body),
+  }));
+  res.end(body);
 }
 
 // A scenario defaults to an immediately created, still-awaiting request; each test overrides the
@@ -636,4 +649,156 @@ test("bridge: the normal path answers once and the next request works", { skip, 
   assert.deepEqual(await page.evaluate("window.__answers.slice()"), ["답 req-1", "답 req-2"], "one display per answer");
   assert.equal(state.maxInflightReads, 1, "never two GETs at the same time");
   assert.equal(state.counters.cancel, 0);
+});
+
+// Defect 1: a 2xx create reply without a usable id (torn body, invalid JSON, no id) says nothing about
+// whether the POST was recorded, so it must be verified by key exactly like a 5xx — never unlock.
+const unusable201 = [
+  ["truncated body", "truncated"],
+  ["invalid JSON", "invalid"],
+  ["no id", "missing"],
+];
+
+for (const [label, kind] of unusable201) {
+  test(`bridge: a 201 with a ${label} is verified by key and never unlocks the slot`, { skip, timeout: 120000 }, async t => {
+    const stub = await startStub();
+    const browser = await launch(chromium);
+    t.after(() => browser.close());
+    t.after(() => stub.close());
+    const page = await openPage(browser.cdp);
+    const id = "req-" + kind;
+    const answerText = "확인 뒤 받은 답변: 4입니다.";
+    const lookupHeld = deferred();
+    const state = scenario({
+      create(res, body) {
+        state.keys.set(body.clientKey, id); // recorded server-side; only the reply was unusable
+        badCreate(res, kind);
+      },
+      lookup(res, lookedUp) {
+        lookupHeld.promise.then(() => send(res, 200, { id: lookedUp, state: "awaiting-approval" }));
+      },
+      read(res, readId) { send(res, 200, { id: readId, state: "answered", answer: answerText }); },
+    });
+    stub.use(state);
+    await openBridge(page, stub);
+    await observe(page);
+    await previewAndSend(page, question);
+
+    // The create answered without an id: the page must ask for the key instead of unlocking.
+    await waitFor(() => state.counters.lookup >= 1, "key verification");
+    assert.equal(await page.evaluate("document.getElementById('codexSend').disabled"), true, "Send stays locked");
+    assert.equal(await status(page), "접수 확인 중");
+    assert.equal(state.counters.read, 0, "no poll before the id is known");
+    assert.equal(await answer(page), "", "no answer is shown before the request is resolved");
+
+    lookupHeld.resolve();
+    await waitFor(() => state.readIds.includes(id), "re-attached to the recorded id");
+    await waitFor(async () => (await status(page)) === "답변 도착", "answer delivered");
+    assert.equal(await answer(page), answerText);
+    assert.deepEqual(await page.evaluate("window.__answers.slice()"), [answerText], "answer displayed exactly once");
+    assert.equal(state.counters.create, 1, "no extra create POST");
+    assert.equal(state.counters.cancel, 0);
+  });
+}
+
+test("bridge: an early cancel of a 201 without a usable id sends one cancel and reports the truth", { skip, timeout: 120000 }, async t => {
+  const stub = await startStub();
+  const browser = await launch(chromium);
+  t.after(() => browser.close());
+  t.after(() => stub.close());
+  const page = await openPage(browser.cdp);
+  const answerText = "이미 나온 답변: 4입니다.";
+  const lookupHeld = deferred();
+  const state = scenario({
+    create(res, body) {
+      state.keys.set(body.clientKey, "req-torn");
+      badCreate(res, "truncated");
+    },
+    lookup(res, lookedUp) {
+      lookupHeld.promise.then(() => send(res, 200, { id: lookedUp, state: "answered" }));
+    },
+    read(res, readId) { send(res, 200, { id: readId, state: "answered", answer: answerText }); },
+    cancel(res) { send(res, 409, { error: "finished", state: "answered" }); },
+  });
+  stub.use(state);
+  await openBridge(page, stub);
+  await observe(page);
+  await previewAndSend(page, question);
+
+  // Cancel lands while the id is still unknown: the intent is kept and no cancel is sent yet.
+  await waitFor(() => state.counters.lookup >= 1, "key verification");
+  await page.click("#codexCancel");
+  await waitFor(async () => (await status(page)) === "취소 요청 중", "neutral cancel text");
+  assert.equal(state.counters.cancel, 0, "no cancel POST before the id is known");
+
+  lookupHeld.resolve();
+  await waitFor(async () => (await status(page)) === "답변 도착", "truthful outcome");
+  await sleep(400);
+  assert.equal(state.counters.cancel, 1, "exactly one cancel POST once the key resolved the id");
+  assert.equal(state.counters.read, 1, "the 409 is resolved by the single poll");
+  assert.equal(state.counters.create, 1, "no extra create POST");
+  assert.equal(await answer(page), answerText);
+  assert.deepEqual(await page.evaluate("window.__answers.slice()"), [answerText], "answer displayed exactly once");
+  const statuses = await page.evaluate("window.__statuses.slice()");
+  assert.equal(statuses.includes("취소됨"), false, "cancelled is never claimed without a server 200");
+});
+
+// Defect 2: the key lookup can be answered 404 before the original POST reaches the server. The page
+// may unlock on that 404 only because the server retired the key, so the late POST is refused. This
+// runs against the real bridge so the refusal (not a stub) is what the page is relying on.
+test("bridge: a lookup miss that beats the late create POST creates nothing and unlocks once", { skip, timeout: 120000 }, async t => {
+  const events = [];
+  let asked = 0;
+  const answerText = "다음 요청의 답: 4입니다.";
+  const bridge = await createBridge({
+    root,
+    approve: async () => true,
+    ask: async () => { asked++; return { answer: answerText }; },
+    notify: event => events.push(event),
+  });
+  t.after(() => bridge.close());
+  const browser = await launch(chromium);
+  t.after(() => browser.close());
+  const page = await openPage(browser.cdp);
+  // The first create POST is held in the page for 600ms and only then sent for real, so the key
+  // lookup is answered before the server has seen it. Its late reply is never read by the page.
+  await page.send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
+    const real = window.fetch;
+    let held = false;
+    window.fetch = (input, init) => {
+      if (!held && init && init.method === 'POST' && /\\/codex\\/requests$/.test(String(input))) {
+        held = true;
+        setTimeout(() => { real(input, init).catch(() => {}); }, 600);
+        return Promise.reject(new TypeError('Failed to fetch'));
+      }
+      return real(input, init);
+    };
+  })();` });
+  await openBridge(page, bridge);
+  await observe(page);
+  await previewAndSend(page, question);
+
+  // The key lookup is answered 404 while the POST is still on its way: the page unlocks, truthfully.
+  await waitFor(async () => (await page.evaluate("document.getElementById('codexSend').disabled")) === false,
+    "unlocked on the key's 404");
+  assert.equal(await status(page), "연결 끊김 · 잠시 후 다시 시도");
+  assert.equal(events.length, 0, "the lookup created nothing");
+
+  // The delayed POST now arrives carrying the retired key: it is refused, so nothing exists or runs.
+  await sleep(1500);
+  assert.equal(events.length, 0, "the late POST created no record");
+  assert.equal(asked, 0, "and nothing ran");
+  assert.equal(await status(page), "연결 끊김 · 잠시 후 다시 시도");
+  assert.equal(await page.evaluate("document.getElementById('codexSend').disabled"), false, "still unlocked");
+  const unlockedOnce = (await page.evaluate("window.__statuses.slice()"))
+    .filter(text => text === "연결 끊김 · 잠시 후 다시 시도");
+  assert.equal(unlockedOnce.length, 1, "unlocked exactly once");
+
+  // The next Send is the only record created, and it is accepted rather than answered 409.
+  await page.click("#codexSend");
+  await waitFor(() => events.some(event => event.type === "request"), "next create recorded");
+  await waitFor(async () => (await status(page)) === "답변 도착", "second answer");
+  assert.equal(await answer(page), answerText);
+  assert.equal(events.filter(event => event.type === "request").length, 1, "total created = 1");
+  assert.equal(asked, 1);
 });
