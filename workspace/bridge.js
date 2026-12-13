@@ -61,23 +61,25 @@
   let active = null;
   let generation = 0;
 
-  // One fresh key per attempt: the server records it with the request, so a create whose reply was lost
-  // resolves to the id it may already have produced instead of posting the question a second time.
-  // 18 random bytes -> 24 base64url characters with no padding. WebCrypto is optional so the same file
-  // also runs in a bare sandbox, and a key only has to be unique per attempt inside this token's session.
-  const KEY_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
-  function newClientKey() {
-    const bytes = typeof crypto !== 'undefined' && crypto && typeof crypto.getRandomValues === 'function'
-      ? crypto.getRandomValues(new Uint8Array(18))
-      : Array.from({ length: 18 }, () => Math.floor(Math.random() * 256));
-    let key = '';
-    for (let i = 0; i < 18; i += 3) {
-      key += KEY_ALPHABET[bytes[i] >> 2] +
-        KEY_ALPHABET[((bytes[i] & 3) << 4) | (bytes[i + 1] >> 4)] +
-        KEY_ALPHABET[((bytes[i + 1] & 15) << 2) | (bytes[i + 2] >> 6)] +
-        KEY_ALPHABET[bytes[i + 2] & 63];
-    }
-    return key;
+  // One server-minted key per attempt: the server records it with the request, so a create whose reply
+  // was lost resolves to the id it may already have produced instead of posting the question a second
+  // time. The page never invents a key: only the bridge can mint one, and only a minted key can be
+  // traced back to the epoch that decides whether it may still create.
+  function fetchKey() {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('GET', '/codex/keys', true);
+      xhr.responseType = 'json';
+      xhr.setRequestHeader('x-seller-bridge', token);
+      xhr.onload = () => {
+        const body = xhr.response;
+        if (xhr.status === 200 && body && typeof body.key === 'string' && body.key) resolve(body.key);
+        else reject(new Error('key'));
+      };
+      xhr.onerror = () => reject(new Error('key'));
+      xhr.onabort = () => reject(new Error('key'));
+      xhr.send();
+    });
   }
 
   function syncSend() {
@@ -296,7 +298,7 @@
     const attempt = {
       generation: ++generation,
       id: null,
-      key: newClientKey(),
+      key: null,
       timer: null,
       poll: null,
       keyPoll: null,
@@ -308,14 +310,27 @@
     };
     active = attempt;
     answer.textContent = '';
-    status.textContent = messages['awaiting-approval'];
+    // Nothing is claimed before it exists: the status only says a terminal approval is pending once the
+    // server has actually recorded this attempt.
+    status.textContent = checking;
     cancelButton.textContent = cancelLabel;
     cancelButton.disabled = false;
     syncSend();
+    // No key, no create: a request this page cannot later resolve by key must never be recorded, so a
+    // failed mint sends nothing and unlocks with the plain offline text.
+    let key;
+    try {
+      key = await fetchKey();
+    } catch {
+      if (ownsKey(attempt)) settle(offline);
+      return;
+    }
+    if (!ownsKey(attempt)) return;
+    attempt.key = key;
     let response;
     try {
       response = await request('/codex/requests',
-        { method: 'POST', body: JSON.stringify({ question: value, clientKey: attempt.key }) });
+        { method: 'POST', body: JSON.stringify({ question: value, clientKey: key }) });
     } catch {
       // The POST may have been recorded before its reply was lost. Never create again: verify the key and
       // re-attach to the id it already produced, or unlock only when the server knows no such record.
@@ -335,7 +350,12 @@
       if (attempt.abandoned) return cancelRequest(attempt);
       return poll();
     }
-    if (response.status === 409) return settle('이미 진행 중인 요청이 있습니다');
+    if (response.status === 409) {
+      // The key was refused because its lookup already answered 404 or its epoch passed: the server
+      // recorded nothing, so this is a plain lost attempt. The next Send mints a fresh key on its own.
+      if (body && body.error === 'key-retired') return settle(offline);
+      return settle('이미 진행 중인 요청이 있습니다');
+    }
     // A success without a usable id — torn body, invalid JSON, no string id — says nothing about
     // whether the POST was recorded, exactly like a 5xx. Only the key may unlock the slot.
     if (ok || response.status >= 500) return unconfirmedCreate(attempt);

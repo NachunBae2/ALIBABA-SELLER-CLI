@@ -50,6 +50,16 @@ async function setup(t, { approve, ask, ttlMs = 60000, heartbeatMs = 60000, cloc
 const yes = async () => true;
 const no = async () => false;
 const answerWith = value => async () => ({ answer: value });
+
+// A key is only ever minted by the bridge itself; tests fetch one the way the page does.
+async function mint(bridge) {
+  const res = await call(bridge.origin, "/codex/keys", { token: bridge.token });
+  assert.equal(res.status, 200);
+  assert.equal(typeof res.json.key, "string");
+  assert.ok(res.json.key.length >= 16);
+  return res.json.key;
+}
+const lookup = (bridge, key) => call(bridge.origin, "/codex/requests?key=" + key, { token: bridge.token });
 // approve that never answers on its own: resolves false when the bridge aborts it.
 function gatedApprove() {
   const seen = { preview: null, aborted: 0, resolve: null };
@@ -284,7 +294,7 @@ test("a client key resolves a lost create reply without creating or running the 
     approve: seen.approve,
     ask: async () => { asked++; return { answer: "4" }; },
   });
-  const key = "K".repeat(22);
+  const key = await mint(bridge);
   const created = await post(bridge.origin, "/codex/requests", bridge.token, { question, clientKey: key });
   assert.equal(created.status, 201);
   assert.equal(created.json.id.length, 22);
@@ -294,7 +304,7 @@ test("a client key resolves a lost create reply without creating or running the 
   assert.equal(replay.status, 200);
   assert.deepEqual(replay.json, { id: created.json.id, state: "awaiting-approval", expiresAt: created.json.expiresAt });
   // A different key still meets the single-request rule, and the key is scoped to this session's token.
-  assert.equal((await post(bridge.origin, "/codex/requests", bridge.token, { question, clientKey: "L".repeat(22) })).status, 409);
+  assert.equal((await post(bridge.origin, "/codex/requests", bridge.token, { question, clientKey: await mint(bridge) })).status, 409);
   assert.equal((await post(bridge.origin, "/codex/requests", null, { question, clientKey: key })).status, 403);
   assert.deepEqual(events, [{ type: "request", preview: question }]);
   assert.equal(asked, 0);
@@ -327,11 +337,18 @@ test("a client key resolves a lost create reply without creating or running the 
 
 test("client keys are validated and an unknown key is a plain miss", async t => {
   const { bridge, events } = await setup(t, { approve: no, ask: yes });
-  for (const bad of ["", "short", "K".repeat(65), "k".repeat(15) + "!", 5, null, { key: "K".repeat(22) }]) {
+  for (const bad of ["", "short", "K".repeat(65), "k".repeat(15) + "!", 5, null, { key: "K".repeat(22) },
+    "K".repeat(48), "Z".repeat(48), (await mint(bridge)).slice(0, 40)]) {
     const res = await post(bridge.origin, "/codex/requests", bridge.token, { question, clientKey: bad });
     assert.equal(res.status, 400, JSON.stringify(bad));
     assert.deepEqual(res.json, { error: "clientKey" });
   }
+  // A key this bridge never minted is refused on lookup too — and that miss retires no state.
+  const before = bridge.keyState();
+  for (const forged of ["F".repeat(48), "Z".repeat(48), (await mint(bridge)) + "A"]) {
+    assert.equal((await lookup(bridge, forged)).status, 404, forged);
+  }
+  assert.deepEqual(bridge.keyState(), before, "an unverifiable key never retires anything");
   for (const path of ["/codex/requests?key=" + "U".repeat(22), "/codex/requests?key=short",
     "/codex/requests?key=" + "U".repeat(22) + "&x=1", "/codex/requests?key", "/codex/requests?key[]=1"]) {
     const res = await call(bridge.origin, path, { token: bridge.token });
@@ -374,7 +391,7 @@ test("a key lookup that misses retires the key, so a late create with it is refu
     approve: yes,
     ask: async () => { asked++; return { answer: "4" }; },
   });
-  const key = "R".repeat(22);
+  const key = await mint(bridge);
   // No record owns this key, so the page is told so — and the key is retired in the same breath.
   const miss = await call(bridge.origin, `/codex/requests?key=${key}`, { token: bridge.token });
   assert.equal(miss.status, 404);
@@ -389,7 +406,7 @@ test("a key lookup that misses retires the key, so a late create with it is refu
   assert.equal((await call(bridge.origin, `/codex/requests?key=${key}`, { token: bridge.token })).status, 404);
 
   // An unrelated key is unaffected and creates normally.
-  const next = await post(bridge.origin, "/codex/requests", bridge.token, { question, clientKey: "S".repeat(22) });
+  const next = await post(bridge.origin, "/codex/requests", bridge.token, { question, clientKey: await mint(bridge) });
   assert.equal(next.status, 201);
   assert.equal(events.filter(event => event.type === "request").length, 1);
   await waitEvent(events, event => event.type === "answered");
@@ -398,4 +415,145 @@ test("a key lookup that misses retires the key, so a late create with it is refu
   assert.equal((await call(bridge.origin, `/codex/requests/${next.json.id}`, { token: bridge.token })).status, 200);
   assert.equal((await call(bridge.origin, `/codex/requests/${next.json.id}`, { token: bridge.token })).status, 410);
   assert.equal((await post(bridge.origin, "/codex/requests", bridge.token, { question })).status, 201);
+});
+
+// The retired set is bounded, so an evicted key must still be refused: the epoch it carries is what
+// keeps the promise after the set has been cleared, without any unbounded list or clock.
+test("a key whose lookup answered 404 never creates, past 64, 65 and 300 other misses", async t => {
+  let asked = 0;
+  const { bridge, events } = await setup(t, {
+    approve: yes,
+    ask: async () => { asked++; return { answer: "4" }; },
+  });
+  const a = await mint(bridge);
+  assert.equal((await lookup(bridge, a)).status, 404);
+  assert.deepEqual(bridge.keyState(), { epoch: 0, retired: 1 }, "the miss is remembered");
+
+  // 64 other fresh keys miss: the set would overflow, so the epoch advances and the set is cleared.
+  for (let i = 0; i < 64; i++) assert.equal((await lookup(bridge, await mint(bridge))).status, 404);
+  assert.equal(bridge.keyState().epoch, 1, "the epoch advanced instead of growing the set");
+  assert.ok(bridge.keyState().retired <= 64, "the retired set stayed bounded");
+
+  // The key the page was told 404 about is refused even though it is no longer in any set.
+  const after64 = await post(bridge.origin, "/codex/requests", bridge.token, { question, clientKey: a });
+  assert.equal(after64.status, 409);
+  assert.deepEqual(after64.json, { error: "key-retired" });
+  assert.deepEqual(events, [], "nothing created and nothing run");
+  assert.equal(asked, 0);
+
+  // 65 and then 300 more misses change nothing: old epochs stay refused with no state at all.
+  for (let i = 0; i < 365; i++) assert.equal((await lookup(bridge, await mint(bridge))).status, 404);
+  assert.ok(bridge.keyState().retired <= 64, "still bounded after hundreds of misses");
+  const late = await post(bridge.origin, "/codex/requests", bridge.token, { question, clientKey: a });
+  assert.equal(late.status, 409);
+  assert.deepEqual(late.json, { error: "key-retired" });
+  assert.deepEqual(events, []);
+  assert.equal((await call(bridge.origin, `/codex/requests?key=${a}`, { token: bridge.token })).status, 404);
+  assert.equal(asked, 0);
+
+  // A fresh key from the same server still creates normally.
+  const created = await post(bridge.origin, "/codex/requests", bridge.token, { question, clientKey: await mint(bridge) });
+  assert.equal(created.status, 201);
+  assert.equal(events.filter(event => event.type === "request").length, 1);
+  await waitEvent(events, event => event.type === "answered");
+  assert.equal(asked, 1);
+});
+
+test("an existing record re-attaches by its key across epoch advances and forged keys never create", async t => {
+  let asked = 0;
+  const { bridge, events } = await setup(t, {
+    approve: yes,
+    ask: async () => { asked++; return { answer: "4" }; },
+  });
+  const key = await mint(bridge);
+  const created = await post(bridge.origin, "/codex/requests", bridge.token, { question, clientKey: key });
+  assert.equal(created.status, 201);
+  await waitEvent(events, event => event.type === "answered");
+  for (let i = 0; i < 300; i++) assert.equal((await lookup(bridge, await mint(bridge))).status, 404);
+  assert.ok(bridge.keyState().epoch > 0, "the session moved on");
+
+  // The record still answers to the old key: re-attach is not a create.
+  const reattach = await post(bridge.origin, "/codex/requests", bridge.token, { question, clientKey: key });
+  assert.equal(reattach.status, 200);
+  assert.equal(reattach.json.id, created.json.id);
+  assert.equal(asked, 1);
+
+  // Garbled or forged keys of the right shape are refused outright and retire no state.
+  const valid = await mint(bridge);
+  const forged = valid.slice(0, 47) + (valid[47] === "A" ? "B" : "A");
+  const before = bridge.keyState();
+  for (const bad of [forged, valid.slice(0, 40), valid + "A", "Z".repeat(48)]) {
+    const res = await post(bridge.origin, "/codex/requests", bridge.token, { question, clientKey: bad });
+    assert.equal(res.status, 400, String(bad));
+    assert.deepEqual(res.json, { error: "clientKey" });
+    assert.equal((await lookup(bridge, bad)).status, 404, String(bad));
+  }
+  assert.deepEqual(bridge.keyState(), before, "an invalid key never retires anything");
+  assert.equal(events.filter(event => event.type === "request").length, 1, "no record was created");
+  assert.equal(asked, 1);
+});
+
+// 보충 기준(후속31): 지난 회차라도 접수된 키의 조회는 기존 기록, 미접수 지연 건만 생성 0.
+test("an accepted key still looks up its record after epoch advances; only the unaccepted late key is refused", async t => {
+  let asked = 0;
+  const { bridge, events } = await setup(t, { approve: yes, ask: async () => { asked++; return { answer: "4" }; } });
+  const accepted = await mint(bridge);
+  const created = await post(bridge.origin, "/codex/requests", bridge.token, { question, clientKey: accepted });
+  assert.equal(created.status, 201);
+  await waitEvent(events, event => event.type === "answered");
+  const unaccepted = await mint(bridge);
+  assert.equal((await lookup(bridge, unaccepted)).status, 404);
+  for (let i = 0; i < 300; i++) assert.equal((await lookup(bridge, await mint(bridge))).status, 404);
+  assert.ok(bridge.keyState().epoch > 0);
+  const found = await lookup(bridge, accepted);
+  assert.equal(found.status, 200, "an old-epoch key that owns a record is answered by that record");
+  assert.equal(found.json.id, created.json.id);
+  const before = bridge.keyState();
+  assert.equal((await lookup(bridge, accepted)).status, 200);
+  assert.deepEqual(bridge.keyState(), before, "a hit retires nothing");
+  const late = await post(bridge.origin, "/codex/requests", bridge.token, { question, clientKey: unaccepted });
+  assert.equal(late.status, 409);
+  assert.equal(events.filter(event => event.type === "request").length, 1, "exactly one record");
+  assert.equal(asked, 1);
+});
+
+// 발급 응답 유실: 서버가 발급했지만 응답을 못 받은 경우에도 생성 0, 다음 시도는 한 번만 생성.
+test("a minted key whose reply was lost leaves no record or state and the retry creates once", async t => {
+  let asked = 0;
+  const { bridge, events } = await setup(t, { approve: yes, ask: async () => { asked++; return { answer: "4" }; } });
+  const before = bridge.keyState();
+  for (let i = 0; i < 100; i++) await mint(bridge); // replies thrown away
+  assert.deepEqual(bridge.keyState(), before, "minting holds no state");
+  assert.deepEqual(events, [], "minting creates nothing");
+  const retry = await post(bridge.origin, "/codex/requests", bridge.token, { question, clientKey: await mint(bridge) });
+  assert.equal(retry.status, 201);
+  await waitEvent(events, event => event.type === "answered");
+  assert.equal(events.filter(event => event.type === "request").length, 1);
+  assert.equal(asked, 1);
+});
+
+// 이전 화면/서버 혼용: 옛 화면의 무작위 키, 다른(재시작 전) 서버가 발급한 키는 어느 쪽에서도 생성 0.
+test("old-page random keys and keys from another bridge session never create or duplicate", async t => {
+  let askedA = 0, askedB = 0;
+  const a = await setup(t, { approve: yes, ask: async () => { askedA++; return { answer: "4" }; } });
+  const b = await setup(t, { approve: yes, ask: async () => { askedB++; return { answer: "4" }; } });
+  const keyA = await mint(a.bridge);
+  const createdA = await post(a.bridge.origin, "/codex/requests", a.bridge.token, { question, clientKey: keyA });
+  assert.equal(createdA.status, 201);
+  await waitEvent(a.events, event => event.type === "answered");
+  const stateB = b.bridge.keyState();
+  // The old page's key (random 22 chars) and A's key sent to B (a restarted bridge) are both refused.
+  for (const stale of ["K".repeat(22), "abcDEF0123456789_-xyzQ", keyA]) {
+    const res = await post(b.bridge.origin, "/codex/requests", b.bridge.token, { question, clientKey: stale });
+    assert.equal(res.status, 400, stale);
+    assert.equal((await lookup(b.bridge, stale)).status, 404, stale);
+    const again = await post(a.bridge.origin, "/codex/requests", a.bridge.token, { question, clientKey: stale });
+    if (stale === keyA) { assert.equal(again.status, 200); assert.equal(again.json.id, createdA.json.id); }
+    else assert.equal(again.status, 400, stale);
+  }
+  assert.deepEqual(b.bridge.keyState(), stateB, "foreign keys retire nothing on B");
+  assert.deepEqual(b.events, [], "B created nothing");
+  assert.equal(a.events.filter(event => event.type === "request").length, 1, "A has exactly one record");
+  assert.equal(askedA, 1);
+  assert.equal(askedB, 0);
 });
