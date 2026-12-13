@@ -41,7 +41,11 @@
   };
   const lost = '브리지 연결 끊김';
   let previewed = null;
+  // The attempt lives from the first Send click: it is the lock, the cancel target and the poll owner
+  // even before the create POST has returned an id. `generation` marks which attempt a response belongs
+  // to, so a slow reply from an older attempt can never touch the current one.
   let active = null;
+  let generation = 0;
 
   function syncSend() {
     sendButton.disabled = !!active || previewed === null || previewed !== question.value || !question.value.trim();
@@ -71,49 +75,95 @@
     });
   }
 
-  async function poll() {
-    if (!active) return;
-    const id = active.id;
+  function owns(attempt, id) {
+    return active === attempt && attempt.generation === generation && attempt.id === id;
+  }
+
+  // A cancelled-before-id attempt still owns its cancel call, but never owns a poll or an answer.
+  function belongs(attempt, id) {
+    return owns(attempt, id) && !attempt.abandoned;
+  }
+
+  // One GET at a time per attempt: a second call reuses the request already in flight instead of
+  // racing it, so a late 410 cannot overtake the answer.
+  function poll() {
+    const attempt = active;
+    if (!attempt || attempt.id === null || attempt.abandoned) return Promise.resolve();
+    if (attempt.poll) return attempt.poll;
+    const id = attempt.id;
+    const run = (async () => {
+      let response;
+      try {
+        response = await request('/codex/requests/' + id, { method: 'GET' });
+      } catch {
+        if (belongs(attempt, id)) settle(lost);
+        return;
+      }
+      if (!belongs(attempt, id)) return;
+      if (response.status === 410) return settle('이미 전달된 요청입니다');
+      if (response.status !== 200) return settle(lost);
+      let body;
+      try {
+        body = await response.json();
+      } catch {
+        if (belongs(attempt, id)) settle(lost);
+        return;
+      }
+      if (!belongs(attempt, id)) return;
+      if (body.state === 'answered') {
+        answer.textContent = typeof body.answer === 'string' ? body.answer : '';
+        return settle(messages.answered);
+      }
+      if (body.state === 'failed') return settle(typeof body.message === 'string' && body.message ? body.message : lost);
+      if (messages[body.state] && body.state !== 'awaiting-approval' && body.state !== 'running') {
+        return settle(messages[body.state]);
+      }
+      status.textContent = messages[body.state] || messages['awaiting-approval'];
+      attempt.timer = setTimeout(poll, 1000);
+    })();
+    attempt.poll = run;
+    const release = () => {
+      if (attempt.poll === run) attempt.poll = null;
+    };
+    run.then(release, release);
+    return run;
+  }
+
+  async function cancelRequest(attempt) {
+    const id = attempt.id;
     let response;
     try {
-      response = await request('/codex/requests/' + id, { method: 'GET' });
+      response = await request('/codex/requests/' + id + '/cancel', { method: 'POST', body: '{}' });
     } catch {
-      settle(lost);
+      if (owns(attempt, id)) settle(lost);
       return;
     }
-    if (response.status === 410) return settle('이미 전달된 요청입니다');
-    if (response.status !== 200) return settle(lost);
-    let body;
-    try {
-      body = await response.json();
-    } catch {
-      settle(lost);
-      return;
+    if (!owns(attempt, id)) return;
+    if (response.status === 200) return settle(messages.cancelled);
+    if (response.status === 409) {
+      // Already finished on the server. A cancel asked for before the id existed must stay cancelled
+      // and never reveal the answer; otherwise read the real outcome through the poll already running.
+      if (attempt.abandoned) return settle(messages.cancelled);
+      return poll();
     }
-    if (!active || active.id !== id) return;
-    if (body.state === 'answered') {
-      answer.textContent = typeof body.answer === 'string' ? body.answer : '';
-      return settle(messages.answered);
-    }
-    if (body.state === 'failed') return settle(typeof body.message === 'string' && body.message ? body.message : lost);
-    if (messages[body.state] && body.state !== 'awaiting-approval' && body.state !== 'running') {
-      return settle(messages[body.state]);
-    }
-    status.textContent = messages[body.state] || messages['awaiting-approval'];
-    active.timer = setTimeout(poll, 1000);
+    settle(lost);
   }
 
   async function create() {
+    if (active) return;
     const value = question.value;
+    const attempt = { generation: ++generation, id: null, timer: null, poll: null, cancelled: false, abandoned: false };
+    active = attempt;
     answer.textContent = '';
     status.textContent = messages['awaiting-approval'];
-    sendButton.disabled = true;
     cancelButton.disabled = false;
+    syncSend();
     let response;
     try {
       response = await request('/codex/requests', { method: 'POST', body: JSON.stringify({ question: value }) });
     } catch {
-      return settle(lost);
+      if (owns(attempt, null)) settle(lost);
+      return;
     }
     let body = null;
     try {
@@ -121,10 +171,12 @@
     } catch {
       body = null;
     }
+    if (active !== attempt || attempt.generation !== generation) return;
     if (response.status !== 201 || !body || typeof body.id !== 'string' || !body.id) {
       return settle(response.status === 409 ? '이미 진행 중인 요청이 있습니다' : lost);
     }
-    active = { id: body.id, timer: null };
+    attempt.id = body.id;
+    if (attempt.abandoned) return cancelRequest(attempt);
     poll();
   }
 
@@ -155,18 +207,19 @@
   });
 
   cancelButton.addEventListener('click', async () => {
-    if (!active) return;
-    const id = active.id;
+    const attempt = active;
+    if (!attempt || cancelButton.disabled) return;
     cancelButton.disabled = true;
-    let response;
-    try {
-      response = await request('/codex/requests/' + id + '/cancel', { method: 'POST', body: '{}' });
-    } catch {
-      return settle(lost);
+    if (attempt.cancelled) return;
+    attempt.cancelled = true;
+    if (attempt.id === null) {
+      // The create POST is still in flight. Record the intent and keep the slot locked; create() sends
+      // the single cancel call once the id exists, so no poll or answer can appear for this attempt.
+      attempt.abandoned = true;
+      status.textContent = messages.cancelled;
+      return;
     }
-    if (response.status === 200) return settle(messages.cancelled);
-    if (response.status === 409) return poll();
-    settle(lost);
+    await cancelRequest(attempt);
   });
 
   syncSend();

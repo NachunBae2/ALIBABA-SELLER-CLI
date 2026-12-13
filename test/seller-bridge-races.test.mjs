@@ -1,0 +1,366 @@
+// Race tests for workspace/bridge.js against a stub bridge server whose POST/GET/cancel timing the
+// test releases by hand. One test per defect: cancel before the create POST answers, a second Send
+// while the create POST is pending, and a delayed poll racing a 409 cancel.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Cdp } from "../engine/cdp_runner.mjs";
+
+const chromium = process.env.CHROMIUM_PATH;
+const skip = chromium ? false : "CHROMIUM_PATH is not set";
+const root = fileURLToPath(new URL("../workspace", import.meta.url));
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+// Same shape as lib/codex-bridge.mjs: the page is static and only talks to this origin with the token.
+const CSP = "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self'; " +
+  "script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+const FILES = new Map([
+  ["/", ["index.html", "text/html; charset=utf-8"]],
+  ["/index.html", ["index.html", "text/html; charset=utf-8"]],
+  ["/app.js", ["app.js", "text/javascript; charset=utf-8"]],
+  ["/model.js", ["model.js", "text/javascript; charset=utf-8"]],
+  ["/bridge.js", ["bridge.js", "text/javascript; charset=utf-8"]],
+  ["/style.css", ["style.css", "text/css; charset=utf-8"]],
+]);
+
+function deferred() {
+  let resolve;
+  const promise = new Promise(r => { resolve = r; });
+  return { promise, resolve };
+}
+
+function headers(extra = {}) {
+  return {
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+    ...extra,
+  };
+}
+
+function send(res, status, payload) {
+  const body = payload === undefined ? "" : JSON.stringify(payload);
+  res.writeHead(status, headers({
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": Buffer.byteLength(body),
+  }));
+  res.end(body);
+}
+
+function readBody(req) {
+  return new Promise(resolve => {
+    const chunks = [];
+    req.on("data", chunk => chunks.push(chunk));
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", () => resolve(""));
+  });
+}
+
+// The stub records the exact bridge traffic and exposes gates the tests release on demand. `scenario`
+// is swapped before each test so the counts always belong to that test alone.
+async function startStub() {
+  const token = randomBytes(32).toString("base64url");
+  let scenario = null;
+  let port = 0;
+  const server = createServer(async (req, res) => {
+    try {
+      if (req.headers.host !== `127.0.0.1:${port}`) return send(res, 421, { error: "host" });
+      const pathname = (req.url || "").split("?")[0];
+      if (pathname.startsWith("/codex/")) return await api(req, res, pathname);
+      if (req.method !== "GET") return send(res, 404);
+      const entry = FILES.get(pathname);
+      if (!entry) return send(res, 404);
+      const data = readFileSync(join(root, entry[0]));
+      res.writeHead(200, headers({
+        "Content-Type": entry[1],
+        "Content-Length": data.length,
+        ...(entry[0].endsWith(".html") ? { "Content-Security-Policy": CSP } : {}),
+      }));
+      res.end(data);
+    } catch {
+      if (!res.headersSent) send(res, 400, { error: "request" });
+      else res.end();
+    }
+  });
+
+  async function api(req, res, pathname) {
+    if (req.headers["x-seller-bridge"] !== token) return send(res, 403, { error: "token" });
+    const state = scenario;
+    if (pathname === "/codex/requests") {
+      if (req.method !== "POST") return send(res, 404);
+      state.counters.create++;
+      await readBody(req);
+      return state.create(res);
+    }
+    const cancel = /^\/codex\/requests\/([^/]+)\/cancel$/.exec(pathname);
+    if (cancel) {
+      if (req.method !== "POST") return send(res, 404);
+      state.counters.cancel++;
+      await readBody(req);
+      return state.cancel(res, cancel[1]);
+    }
+    const single = /^\/codex\/requests\/([^/]+)$/.exec(pathname);
+    if (single) {
+      if (req.method !== "GET") return send(res, 404);
+      state.counters.read++;
+      state.readIds.push(single[1]);
+      state.inflightReads++;
+      state.maxInflightReads = Math.max(state.maxInflightReads, state.inflightReads);
+      res.on("finish", () => { state.inflightReads--; });
+      return state.read(res, single[1]);
+    }
+    return send(res, 404);
+  }
+
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  port = server.address().port;
+  return {
+    token,
+    origin: `http://127.0.0.1:${port}`,
+    url: `http://127.0.0.1:${port}/#bridge=${token}`,
+    use(next) { scenario = next; },
+    state: () => scenario,
+    close: () => new Promise(resolve => {
+      server.closeAllConnections?.();
+      server.close(resolve);
+    }),
+  };
+}
+
+// A scenario defaults to an immediately created, still-awaiting request; each test overrides the
+// handlers it needs to delay.
+function scenario(overrides = {}) {
+  return {
+    counters: { create: 0, read: 0, cancel: 0 },
+    readIds: [],
+    inflightReads: 0,
+    maxInflightReads: 0,
+    create(res) { send(res, 201, { id: "req-1", state: "awaiting-approval" }); },
+    read(res, id) { send(res, 200, { id, state: "awaiting-approval", expiresAt: Date.now() + 60000 }); },
+    cancel(res, id) { send(res, 200, { id, state: "cancelled" }); },
+    ...overrides,
+  };
+}
+
+async function launch(exe) {
+  const dir = mkdtempSync(join(tmpdir(), "seller-bridge-races-"));
+  const proc = spawn(exe, [
+    "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${dir}`,
+    "--no-first-run", "--no-default-browser-check", "--disable-sync", "--mute-audio",
+    "--disable-features=Translate,MediaRouter", "--password-store=basic",
+    "--no-sandbox", "--disable-dev-shm-usage",
+    "--window-size=1200,900", "about:blank",
+  ], { stdio: "ignore" });
+  const exited = new Promise(resolve => proc.once("exit", resolve));
+  let ws = null;
+  try {
+    const file = join(dir, "DevToolsActivePort");
+    let text = "";
+    const deadline = Date.now() + 30000;
+    while (Date.now() < deadline) {
+      if (proc.exitCode !== null) throw new Error("browser exited before opening a DevTools port");
+      try {
+        text = readFileSync(file, "utf8");
+        if (text.includes("\n")) break;
+      } catch { /* port file not written yet */ }
+      await sleep(100);
+    }
+    const [port, path] = text.trim().split("\n");
+    if (!port) throw new Error("browser did not open a DevTools port");
+    ws = new WebSocket(`ws://127.0.0.1:${port}${path}`);
+    await new Promise((resolve, reject) => {
+      ws.addEventListener("open", resolve, { once: true });
+      ws.addEventListener("error", () => reject(new Error("CDP websocket failed")), { once: true });
+    });
+  } catch (error) {
+    proc.kill("SIGKILL");
+    await exited;
+    rmSync(dir, { recursive: true, force: true });
+    throw error;
+  }
+  const cdp = new Cdp(ws);
+  return {
+    cdp,
+    ws,
+    async close() {
+      await Promise.race([cdp.send("Browser.close").catch(() => {}), sleep(3000)]);
+      try { ws.close(); } catch { /* already closed */ }
+      await Promise.race([exited, sleep(5000)]);
+      if (proc.exitCode === null) proc.kill("SIGKILL");
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+async function openPage(cdp) {
+  const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank" });
+  const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
+  const send = (method, params = {}) => cdp.send(method, params, sessionId);
+  await send("Page.enable");
+  await send("Runtime.enable");
+  await send("Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
+  await send("Page.bringToFront").catch(() => {});
+  const evaluate = async expression => {
+    const result = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true, userGesture: true });
+    if (result.exceptionDetails) {
+      throw new Error("evaluate: " + String(result.exceptionDetails.exception?.description || result.exceptionDetails.text).slice(0, 300));
+    }
+    return result.result?.value;
+  };
+  const navigate = async url => {
+    const loaded = cdp.waitEvent("Page.loadEventFired", sessionId, 30000);
+    const nav = await send("Page.navigate", { url });
+    if (nav.errorText) {
+      loaded.catch(() => {});
+      throw new Error("navigate: " + nav.errorText);
+    }
+    await loaded;
+  };
+  const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  return { send, evaluate, navigate, click };
+}
+
+async function waitFor(check, label, ms = 15000) {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (await check()) return;
+    await sleep(25);
+  }
+  throw new Error("timed out: " + label);
+}
+
+async function openBridge(page, stub) {
+  await page.navigate(stub.url);
+  await waitFor(async () => (await page.evaluate("document.getElementById('codexQuestion').disabled")) === false,
+    "bridge ready");
+  await page.evaluate("document.querySelector('a[href=\"#settings\"]').click()");
+  await waitFor(async () => await page.evaluate("!document.getElementById('settings').hidden"), "settings visible");
+}
+
+async function previewAndSend(page, text) {
+  await page.evaluate(`(() => {
+    const el = document.getElementById('codexQuestion');
+    el.focus();
+    el.value = ${JSON.stringify(text)};
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await page.click("#codexPreview");
+  await page.click("#codexSend");
+}
+
+const status = page => page.evaluate("document.getElementById('codexStatus').textContent");
+const answer = page => page.evaluate("document.getElementById('codexAnswer').textContent");
+const question = "2 더하기 2는?";
+
+test("bridge: cancel clicked before the create POST answers is honoured once and hides the answer", { skip, timeout: 120000 }, async t => {
+  const stub = await startStub();
+  const browser = await launch(chromium);
+  t.after(() => browser.close());
+  t.after(() => stub.close());
+  const page = await openPage(browser.cdp);
+  const created = deferred();
+  const lateAnswer = "늦게 도착한 답변";
+  const state = scenario({
+    create(res) { created.promise.then(() => send(res, 201, { id: "req-late", state: "awaiting-approval" })); },
+    read(res, id) { send(res, 200, { id, state: "answered", answer: lateAnswer }); },
+    cancel(res, id) { send(res, 200, { id, state: "cancelled" }); },
+  });
+  stub.use(state);
+  await openBridge(page, stub);
+  await previewAndSend(page, question);
+
+  // The POST has reached the server but its 201 is still held.
+  await waitFor(() => state.counters.create === 1, "create POST in flight");
+  await page.click("#codexCancel");
+  created.resolve();
+
+  await waitFor(async () => (await status(page)) === "취소됨", "cancelled status");
+  await sleep(700);
+  assert.equal(state.counters.cancel, 1, "exactly one cancel POST after the id arrived");
+  assert.equal(state.counters.read, 0, "a cancelled-before-id request is never polled");
+  assert.equal(await answer(page), "", "no answer is ever shown");
+  assert.equal(await status(page), "취소됨");
+});
+
+test("bridge: a second Send while the create POST is pending does not create another request", { skip, timeout: 120000 }, async t => {
+  const stub = await startStub();
+  const browser = await launch(chromium);
+  t.after(() => browser.close());
+  t.after(() => stub.close());
+  const page = await openPage(browser.cdp);
+  const created = deferred();
+  const state = scenario({
+    create(res) { created.promise.then(() => send(res, 201, { id: "req-one", state: "awaiting-approval" })); },
+  });
+  stub.use(state);
+  await openBridge(page, stub);
+  await previewAndSend(page, question);
+  await waitFor(() => state.counters.create === 1, "first create POST");
+
+  // Re-preview and press Send again before the first 201 lands; the slot must stay locked.
+  await page.click("#codexPreview");
+  assert.equal(await page.evaluate("document.getElementById('codexSend').disabled"), true, "Send locked while creating");
+  await page.click("#codexSend");
+  await sleep(400);
+  assert.equal(state.counters.create, 1, "only one POST /codex/requests");
+
+  created.resolve();
+  await waitFor(async () => (await status(page)).includes("승인 대기"), "poll after create");
+  assert.equal(state.counters.create, 1);
+});
+
+test("bridge: a delayed poll racing a 409 cancel keeps one GET and shows the answer once", { skip, timeout: 120000 }, async t => {
+  const stub = await startStub();
+  const browser = await launch(chromium);
+  t.after(() => browser.close());
+  t.after(() => stub.close());
+  const page = await openPage(browser.cdp);
+  const held = deferred();
+  const answerText = "모의 답변: 4입니다.";
+  const state = scenario({
+    create(res) { send(res, 201, { id: "req-slow", state: "running" }); },
+    read(res, id) {
+      if (state.counters.read > 1) return send(res, 410); // a second, redundant GET
+      held.promise.then(() => send(res, 200, { id, state: "answered", answer: answerText }));
+    },
+    cancel(res, id) { send(res, 409, { error: "finished", state: "answered" }); },
+  });
+  stub.use(state);
+  await openBridge(page, stub);
+  await page.evaluate(`(() => {
+    window.__answers = [];
+    const el = document.getElementById('codexAnswer');
+    new MutationObserver(() => { if (el.textContent) window.__answers.push(el.textContent); })
+      .observe(el, { childList: true, characterData: true, subtree: true });
+  })()`);
+  await previewAndSend(page, question);
+
+  await waitFor(() => state.counters.read === 1, "first GET held");
+  await page.click("#codexCancel"); // server answers 409: the request already finished
+  await sleep(300);
+  assert.equal(state.counters.read, 1, "the 409 cancel reuses the GET already in flight");
+
+  held.resolve();
+  await waitFor(async () => (await status(page)) === "답변 도착", "answer delivered");
+  assert.equal(await answer(page), answerText);
+  assert.deepEqual(await page.evaluate("window.__answers.slice()"), [answerText], "answer displayed exactly once");
+  assert.equal(state.counters.read, 1);
+  assert.equal(state.maxInflightReads, 1, "never two GETs at the same time");
+
+  await sleep(1500);
+  assert.equal(await answer(page), answerText, "the late 410 cannot hide the answer");
+  assert.equal(await status(page), "답변 도착");
+});
