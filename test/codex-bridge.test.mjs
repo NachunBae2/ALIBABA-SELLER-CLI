@@ -277,6 +277,73 @@ test("unknown ids, replays and malformed paths never leak detail", async t => {
   assert.equal((await call(bridge.origin, "/codex/requests/unknown", { method: "DELETE", token: bridge.token })).status, 404);
 });
 
+test("a client key resolves a lost create reply without creating or running the question again", async t => {
+  const seen = gatedApprove();
+  let asked = 0;
+  const { bridge, events } = await setup(t, {
+    approve: seen.approve,
+    ask: async () => { asked++; return { answer: "4" }; },
+  });
+  const key = "K".repeat(22);
+  const created = await post(bridge.origin, "/codex/requests", bridge.token, { question, clientKey: key });
+  assert.equal(created.status, 201);
+  assert.equal(created.json.id.length, 22);
+
+  // The same key while its own request holds the slot: the same record, never a 409 and never a re-run.
+  const replay = await post(bridge.origin, "/codex/requests", bridge.token, { question, clientKey: key });
+  assert.equal(replay.status, 200);
+  assert.deepEqual(replay.json, { id: created.json.id, state: "awaiting-approval", expiresAt: created.json.expiresAt });
+  // A different key still meets the single-request rule, and the key is scoped to this session's token.
+  assert.equal((await post(bridge.origin, "/codex/requests", bridge.token, { question, clientKey: "L".repeat(22) })).status, 409);
+  assert.equal((await post(bridge.origin, "/codex/requests", null, { question, clientKey: key })).status, 403);
+  assert.deepEqual(events, [{ type: "request", preview: question }]);
+  assert.equal(asked, 0);
+
+  // The lookup names the record and its state, never the answer, and is not a delivery.
+  const waiting = await call(bridge.origin, `/codex/requests?key=${key}`, { token: bridge.token });
+  assert.equal(waiting.status, 200);
+  assert.deepEqual(waiting.json, { id: created.json.id, state: "awaiting-approval", expiresAt: created.json.expiresAt });
+
+  seen.resolve(true);
+  await waitEvent(events, event => event.type === "answered");
+  const answered = await call(bridge.origin, `/codex/requests?key=${key}`, { token: bridge.token });
+  assert.equal(answered.status, 200);
+  assert.deepEqual(answered.json, { id: created.json.id, state: "answered", expiresAt: created.json.expiresAt });
+  assert.equal("answer" in answered.json, false, "the lookup never re-exposes an answer");
+
+  // The answer is still deliverable exactly once by id, so the lookup did not consume it.
+  const delivered = await call(bridge.origin, `/codex/requests/${created.json.id}`, { token: bridge.token });
+  assert.equal(delivered.status, 200);
+  assert.equal(delivered.json.answer, "4");
+  assert.equal((await call(bridge.origin, `/codex/requests/${created.json.id}`, { token: bridge.token })).status, 410);
+  // After delivery the key still names the record's state, and a replay never re-runs it.
+  assert.equal((await call(bridge.origin, `/codex/requests?key=${key}`, { token: bridge.token })).json.state, "answered");
+  const replayFinished = await post(bridge.origin, "/codex/requests", bridge.token, { question, clientKey: key });
+  assert.equal(replayFinished.status, 200);
+  assert.equal(replayFinished.json.id, created.json.id);
+  assert.equal("answer" in replayFinished.json, false);
+  assert.equal(asked, 1);
+});
+
+test("client keys are validated and an unknown key is a plain miss", async t => {
+  const { bridge, events } = await setup(t, { approve: no, ask: yes });
+  for (const bad of ["", "short", "K".repeat(65), "k".repeat(15) + "!", 5, null, { key: "K".repeat(22) }]) {
+    const res = await post(bridge.origin, "/codex/requests", bridge.token, { question, clientKey: bad });
+    assert.equal(res.status, 400, JSON.stringify(bad));
+    assert.deepEqual(res.json, { error: "clientKey" });
+  }
+  for (const path of ["/codex/requests?key=" + "U".repeat(22), "/codex/requests?key=short",
+    "/codex/requests?key=" + "U".repeat(22) + "&x=1", "/codex/requests?key", "/codex/requests?key[]=1"]) {
+    const res = await call(bridge.origin, path, { token: bridge.token });
+    assert.equal(res.status, 404, path);
+    assert.equal(res.text, "");
+  }
+  assert.equal((await call(bridge.origin, "/codex/requests?key=" + "U".repeat(22))).status, 403);
+  assert.deepEqual(events, []);
+  // A key-less create still works exactly as before.
+  assert.equal((await post(bridge.origin, "/codex/requests", bridge.token, { question })).status, 201);
+});
+
 // Poll the bridge until predicate(body) is true.
 async function waitFor(fetchBody, predicate, ms = 5000) {
   const end = Date.now() + ms;
