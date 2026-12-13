@@ -869,11 +869,26 @@ L1+ 클릭, 문의 1건 비용, 바이어 품질부터 보여 줘. raw 없는 �
 
 ## 업데이트 방법
 
-Git으로 받았다면 받은 폴더 안에서 실행합니다.
+Git으로 받았다면 받은 폴더 안에서 업데이트한 뒤 새 명령도 연결합니다.
 
 ```sh
-git pull
+git pull && npm link
 ```
+
+이전 버전(`18e3e14`)으로 돌아갈 때는 새 명령의 연결이 남지 않도록 **먼저 연결을 해제**합니다.
+
+```sh
+npm unlink -g alibaba-seller-cli && git switch --detach 18e3e14 && npm link
+```
+
+두 버전 모두 `0.3.0`입니다. 맥에서는 실제로 실행되는 명령의 폴더에서 확인합니다.
+
+```sh
+root=$(node -p 'require("path").resolve(require("fs").realpathSync(process.argv[1]), "../..")' "$(command -v alibaba-seller)") &&
+if test -f "$root/workspace/app.js"; then shasum -a 256 "$root/workspace/app.js"; else echo ABSENT; fi
+```
+
+이전 버전은 `ABSENT`, 7개 탭이 있는 통합 버전은 `db1e80ef691643cd8bdc1fc920a334c464ba352785749421c3ca17f739b5a284`가 나옵니다.
 
 ZIP으로 받았다면 GitHub에서 **Code → Download ZIP**으로 다시 받습니다. 새 폴더를 연 뒤 `npm link`를 다시 실행합니다.
 스킬도 연결했다면 새 폴더 안에서 위 연결 명령을 다시 실행합니다. 계정 파일과 비밀번호는 레포 밖에 있어 그대로 남습니다.
