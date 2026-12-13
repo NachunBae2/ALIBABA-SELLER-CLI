@@ -131,6 +131,18 @@ Aside와 같은 사용자별 직접 로그인 경험이 목표다. [Aside 구독
 
 두 경로 모두 인증·갱신은 공식 본체만 담당한다. 공식 본체는 해당 공급자와 직접 통신한다. 판매자 앱은 인증정보, 질문, 답변을 자체 서버로 보내거나 기록하지 않는다. 한도 초과 시 자동 재시도·대체 인증·유료 전환 없이 중단한다.
 
+**U-7 화면 연결: 로컬 브리지 (이 기기 전용).** 판매자 화면은 서버·빌드 없는 정적 페이지다. 그래서 앱이 요청을 만들고, 터미널 사용자가 직접 승인하고, 같은 앱 세션이 답변을 받는 세 단계만 연결한다. `alibaba-seller codex-local serve`가 127.0.0.1의 임의 포트에 `workspace/`의 다섯 파일(index.html, app.js, model.js, style.css, bridge.js)과 `/codex/` API만 제공하고, 일회용 링크 `<origin>/#bridge=<token>`을 터미널에 한 번만 출력한다. 링크는 공유 금지다.
+
+1. **링크 소비.** 화면은 `http:` + `127.0.0.1` + 조각의 43자 토큰이 모두 맞을 때만 활성화하고, 곧바로 `history.replaceState`로 조각을 지운다. 토큰은 클로저에만 두며 저장소·로그·마크업에 남기지 않는다. 그 밖(file://, 다른 호스트)에서는 블록을 비활성으로 두고 터미널 명령만 안내한다.
+2. **요청 만들기.** 질문은 미리보기 후 내용이 바뀌지 않았을 때만 보낼 수 있다. 서버가 `allowedQuestion`과 1건 제한을 다시 검사하고 상태 `awaiting-approval`, 2분 만료로 만든다.
+3. **터미널 승인.** 터미널에 통제 문자를 제거한 미리보기를 표시하고 `이 질문을 Codex에 보낼까요? [y/N]`에 `y`/`yes`로 답한 경우에만 기존 격리 실행기 `runIsolatedAsk`(임시 폴더·읽기 전용·도구 차단·기존 ChatGPT 로그인 확인)를 실행한다. 화면은 승인할 수단이 없다.
+4. **답변 회수.** 화면은 1초마다 GET 하나를 폴링하고, 답변은 GET 한 번으로만 전달되며 이후에는 410이다. 승인 2분·답변 2분·30초 무폴링이면 취소·만료된다. 거절·취소·만료·실패는 즉시 다음 질문을 받는다.
+5. **가드.** 모든 응답에 `no-store`, `nosniff`, `no-referrer`, `X-Frame-Options: DENY`를 붙이고 `Access-Control-*` 헤더는 절대 보내지 않는다. Host가 `127.0.0.1:<port>`와 정확히 같아야 하고(아니면 421), OPTIONS는 403, API는 `x-seller-bridge` 토큰을 `timingSafeEqual`로 비교하며, Origin이 있으면 같은 origin이어야 한다. POST는 `application/json` 4KB 이하만 받는다. 정적 경로는 허용 목록 밖(인코딩·상대 경로 포함)이면 404다. HTML/JS의 CSP는 `default-src 'self'; connect-src 'self'; frame-ancestors 'none'`이다.
+6. **원격 웹은 아무것도 실행할 수 없다.** 토큰이 없으면 403, 다른 origin에서 호출하면 CORS로 막히고 서버도 403으로 거절한다. 설령 토큰이 새어도 승인은 이 기기 터미널에서만 이뤄지므로 Codex는 실행되지 않는다.
+7. **표시와 기록.** 질문·답변·토큰을 파일이나 로그에 쓰지 않고, 화면은 `textContent`로만 답변을 표시한다. index.html에는 인라인 스타일·스크립트가 없고(심볼 SVG는 인라인 요소라 CSP 대상이 아님) 메타 CSP의 `connect-src`만 `'none'` → `'self'`로 넓혔다. 같은 origin 밖에서는 여전히 아무 요청도 보낼 수 없고, file://에는 같은 origin이 없어 그대로 차단된다.
+
+검증: `node --test test/codex-bridge.test.mjs test/codex-local.test.mjs test/seller-workspace.test.mjs`, 그리고 실제 Chromium으로 화면 왕복을 확인하는 `CHROMIUM_PATH=<chrome> node --test test/seller-workspace-bridge-ui.test.mjs`(모두 주입한 가짜 ask/approve만 사용).
+
 ### 로컬 Codex 인증 확인 (기본 비활성)
 
 로그인할 본인의 기기에 공식 Codex 실행 파일이 필요하다. 사용자가 직접 로컬 터미널에서 아래 둘 중 하나를 실행할 때만 동작한다. 파이프·출력 리디렉션·CI·SSH에서는 실행하지 않는다. 이 명령은 개인 Codex 인증만 확인하며 판매자 데이터 접근, 모델 요청, SaaS 또는 정적 화면 연결을 열지 않는다.

@@ -119,6 +119,20 @@ select, input { width: 100%; padding: 10px 12px; border: 1px solid #bcc8c4; back
 .actions { flex-wrap: wrap; }
 #notice { font-weight: 600; }
 h3 { font-size: 16px; margin: 32px 0 0; }
+#codexBridge { margin: 20px 0; display: grid; gap: 10px; }
+#codexBridge h4 { font-size: 14px; margin: 0; }
+#codexQuestion {
+  min-height: 84px; padding: 10px 12px; border: 1px solid #bcc8c4; border-radius: 6px;
+  background: white; resize: vertical;
+}
+#codexQuestion:disabled { background: #f1f4f3; color: var(--muted); }
+#codexPreviewText { padding: 10px 12px; background: #f6f8f7; border-radius: 6px; word-break: keep-all; overflow-wrap: anywhere; }
+#codexStatus { font-weight: 600; }
+#codexAnswer {
+  margin: 0; padding: 12px; background: #f6f8f7; border-radius: 6px;
+  white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere;
+}
+#codexPreviewText:empty, #codexStatus:empty, #codexAnswer:empty { display: none; }
 dl { margin: 8px 0; }
 dl div { display: flex; justify-content: space-between; gap: 8px; border-top: 1px solid var(--line); padding: 12px 0; }
 dd { margin: 0; color: var(--muted); }
