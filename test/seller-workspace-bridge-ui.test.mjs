@@ -15,6 +15,8 @@ const root = fileURLToPath(new URL("../workspace", import.meta.url));
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const unavailable = "로컬 브리지에서 열지 않아 사용할 수 없습니다 · 터미널에서 alibaba-seller codex-local serve";
 const typed = "2 더하기 2는? 자세히 알려줘";
+// The page only explains how to approve; the four-character code itself exists only in the terminal.
+const awaitingApproval = "터미널 승인 대기 중 · 이 기기 터미널에 표시된 4자리 확인 코드를 입력하고 Enter를 누르면 보냅니다. 다른 입력·Ctrl-C·Ctrl-D는 거절합니다.";
 
 // Records every fetch the page makes, so the test can see the exact bridge calls and prove that an
 // inactive page makes none.
@@ -236,8 +238,12 @@ test("the local bridge drives one approved Codex question from the real seller s
     assert.equal(await page.evaluate("document.getElementById('codexSend').disabled"), false);
 
     await page.click("#codexSend");
-    await waitFor(async () => (await page.evaluate("document.getElementById('codexStatus').textContent")) === "터미널에서 승인 대기 중",
+    await waitFor(async () => (await page.evaluate("document.getElementById('codexStatus').textContent")) === awaitingApproval,
       "waiting status");
+    // The guidance is the whole story on screen: the page never shows or asks for the code itself.
+    assert.equal(await page.evaluate("document.getElementById('codexStatus').textContent"), awaitingApproval);
+    assert.ok(await page.evaluate("document.body.innerText.includes('4자리 확인 코드')"));
+    assert.equal(await page.evaluate("/확인 코드\\s*[A-Z0-9]{4}/.test(document.body.innerText)"), false);
     assert.equal(seen.approvePreview, typed);
     assert.equal(seen.askCalls, 0);
     // the poll keeps the request alive
@@ -274,7 +280,7 @@ test("the local bridge drives one approved Codex question from the real seller s
     await typeQuestion(page, "첫 번째 질문");
     await page.click("#codexPreview");
     await page.click("#codexSend");
-    await waitFor(async () => (await page.evaluate("document.getElementById('codexStatus').textContent")) === "터미널에서 승인 대기 중",
+    await waitFor(async () => (await page.evaluate("document.getElementById('codexStatus').textContent")) === awaitingApproval,
       "second request waiting");
     await page.click("#codexCancel");
     await waitFor(async () => (await page.evaluate("document.getElementById('codexStatus').textContent")) === "취소됨", "cancelled status");
@@ -289,7 +295,7 @@ test("the local bridge drives one approved Codex question from the real seller s
     await typeQuestion(page, "세 번째 질문");
     await page.click("#codexPreview");
     await page.click("#codexSend");
-    await waitFor(async () => (await page.evaluate("document.getElementById('codexStatus').textContent")) === "터미널에서 승인 대기 중",
+    await waitFor(async () => (await page.evaluate("document.getElementById('codexStatus').textContent")) === awaitingApproval,
       "third request waiting");
     approveResolve(true);
     await waitFor(async () => (await page.evaluate("document.getElementById('codexStatus').textContent")) === "Codex가 답변을 작성하고 있습니다",
