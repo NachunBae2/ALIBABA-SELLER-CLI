@@ -285,20 +285,18 @@ async function openBridge(page, stub) {
   await waitFor(async () => await page.evaluate("!document.getElementById('settings').hidden"), "settings visible");
 }
 
-async function previewAndSend(page, text) {
-  await page.evaluate(`(() => {
-    const el = document.getElementById('codexQuestion');
-    el.focus();
-    el.value = ${JSON.stringify(text)};
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-  })()`);
+// The page holds the fixed question read-only; Send is still the user's click, so only the two
+// buttons are driven here. Nothing is typed and nothing else can be sent.
+async function previewAndSend(page) {
   await page.click("#codexPreview");
   await page.click("#codexSend");
 }
 
 const status = page => page.evaluate("document.getElementById('codexStatus').textContent");
 const answer = page => page.evaluate("document.getElementById('codexAnswer').textContent");
-const question = "2 더하기 2는?";
+// The success text names the same request by the first 8 characters of its id.
+const succeeded = id => "성공 · 답변 도착 (요청 " + id.slice(0, 8) + ")";
+const failed = reason => "실패 · " + reason;
 
 test("bridge: cancel clicked before the create POST answers is honoured once and hides the answer", { skip, timeout: 120000 }, async t => {
   const stub = await startStub();
@@ -315,19 +313,19 @@ test("bridge: cancel clicked before the create POST answers is honoured once and
   });
   stub.use(state);
   await openBridge(page, stub);
-  await previewAndSend(page, question);
+  await previewAndSend(page);
 
   // The POST has reached the server but its 201 is still held.
   await waitFor(() => state.counters.create === 1, "create POST in flight");
   await page.click("#codexCancel");
   created.resolve();
 
-  await waitFor(async () => (await status(page)) === "취소됨", "cancelled status");
+  await waitFor(async () => (await status(page)) === failed("취소됨"), "cancelled status");
   await sleep(700);
   assert.equal(state.counters.cancel, 1, "exactly one cancel POST after the id arrived");
   assert.equal(state.counters.read, 0, "a cancelled-before-id request is never polled");
   assert.equal(await answer(page), "", "no answer is ever shown");
-  assert.equal(await status(page), "취소됨");
+  assert.equal(await status(page), failed("취소됨"));
 });
 
 test("bridge: a second Send while the create POST is pending does not create another request", { skip, timeout: 120000 }, async t => {
@@ -342,7 +340,7 @@ test("bridge: a second Send while the create POST is pending does not create ano
   });
   stub.use(state);
   await openBridge(page, stub);
-  await previewAndSend(page, question);
+  await previewAndSend(page);
   await waitFor(() => state.counters.create === 1, "first create POST");
 
   // Re-preview and press Send again before the first 201 lands; the slot must stay locked.
@@ -381,7 +379,7 @@ test("bridge: a delayed poll racing a 409 cancel keeps one GET and shows the ans
     new MutationObserver(() => { if (el.textContent) window.__answers.push(el.textContent); })
       .observe(el, { childList: true, characterData: true, subtree: true });
   })()`);
-  await previewAndSend(page, question);
+  await previewAndSend(page);
 
   await waitFor(() => state.counters.read === 1, "first GET held");
   await page.click("#codexCancel"); // server answers 409: the request already finished
@@ -389,7 +387,7 @@ test("bridge: a delayed poll racing a 409 cancel keeps one GET and shows the ans
   assert.equal(state.counters.read, 1, "the 409 cancel reuses the GET already in flight");
 
   held.resolve();
-  await waitFor(async () => (await status(page)) === "답변 도착", "answer delivered");
+  await waitFor(async () => (await status(page)) === succeeded("req-slow"), "answer delivered");
   assert.equal(await answer(page), answerText);
   assert.deepEqual(await page.evaluate("window.__answers.slice()"), [answerText], "answer displayed exactly once");
   assert.equal(state.counters.read, 1);
@@ -397,7 +395,7 @@ test("bridge: a delayed poll racing a 409 cancel keeps one GET and shows the ans
 
   await sleep(1500);
   assert.equal(await answer(page), answerText, "the late 410 cannot hide the answer");
-  assert.equal(await status(page), "답변 도착");
+  assert.equal(await status(page), succeeded("req-slow"));
 });
 
 // Watch the status and answer nodes before a Send so a test can prove what was shown, and in which
@@ -441,21 +439,21 @@ test("bridge: a cancel before the 201 on an already answered request collects th
   stub.use(state);
   await openBridge(page, stub);
   await observe(page);
-  await previewAndSend(page, question);
+  await previewAndSend(page);
 
   await waitFor(() => state.counters.create === 1, "create POST in flight");
   await page.click("#codexCancel");
   await waitFor(async () => (await status(page)) === "취소 요청 중", "neutral cancel text");
   created.resolve();
 
-  await waitFor(async () => (await status(page)) === "답변 도착", "answer delivered");
+  await waitFor(async () => (await status(page)) === succeeded("req-answered"), "answer delivered");
   await sleep(600);
   assert.equal(state.counters.cancel, 1, "exactly one cancel POST for the attempt");
   assert.equal(state.counters.read, 1, "exactly one GET reads the finished outcome");
   assert.equal(await answer(page), answerText);
   assert.deepEqual(await page.evaluate("window.__answers.slice()"), [answerText], "answer displayed exactly once");
   const statuses = await page.evaluate("window.__statuses.slice()");
-  assert.equal(statuses.includes("취소됨"), false, "cancelled is never claimed before a server 200");
+  assert.equal(statuses.includes(failed("취소됨")), false, "cancelled is never claimed before a server 200");
   assert.equal(await page.evaluate("document.getElementById('codexSend').disabled"), false, "the slot was freed");
 
   // The delivery freed the server slot, so the next Send must be accepted rather than answered 409.
@@ -490,7 +488,7 @@ test("bridge: a cancel POST that fails at the network level keeps the slot locke
   // the server never sees the call, and the page cannot learn the outcome from it.
   await page.send("Network.enable");
   await page.send("Network.setBlockedURLs", { urls: ["*codex/requests/*/cancel*"] });
-  await previewAndSend(page, question);
+  await previewAndSend(page);
 
   await waitFor(() => state.counters.read === 1, "first GET");
   await page.click("#codexCancel");
@@ -501,7 +499,7 @@ test("bridge: a cancel POST that fails at the network level keeps the slot locke
   assert.equal(await status(page), "취소 요청 중", "no premature 취소됨");
   assert.deepEqual([...new Set(state.readIds)], ["req-1"], "the re-check reuses the same id");
 
-  await waitFor(async () => (await status(page)) === "취소됨", "terminal state unlocks");
+  await waitFor(async () => (await status(page)) === failed("취소됨"), "terminal state unlocks");
   assert.equal(state.counters.create, 1, "still no second create before the terminal state");
   assert.equal(await page.evaluate("document.getElementById('codexSend').disabled"), false, "Send unlocked by the truth");
   assert.equal(state.maxInflightReads, 1, "never two GETs at the same time");
@@ -509,8 +507,8 @@ test("bridge: a cancel POST that fails at the network level keeps the slot locke
   await page.click("#codexSend");
   await waitFor(() => state.counters.create === 2, "next Send accepted");
   await waitFor(() => state.readIds.includes("req-2"), "second attempt polls the new id");
-  assert.notEqual(await status(page), "이미 진행 중인 요청이 있습니다");
-  await waitFor(async () => (await status(page)) === "취소됨", "second attempt settled");
+  assert.notEqual(await status(page), failed("이미 진행 중인 요청이 있습니다"));
+  await waitFor(async () => (await status(page)) === failed("취소됨"), "second attempt settled");
 });
 
 test("bridge: a create whose reply is lost re-attaches to the same request and never posts again", { skip, timeout: 120000 }, async t => {
@@ -534,14 +532,14 @@ test("bridge: a create whose reply is lost re-attaches to the same request and n
   stub.use(state);
   await openBridge(page, stub);
   await observe(page);
-  await previewAndSend(page, question);
+  await previewAndSend(page);
 
   await waitFor(() => state.counters.create === 1, "create POST reached the server");
   assert.equal(typeof (await page.evaluate("document.getElementById('codexSend').disabled")), "boolean");
   // The key lookup resolves the recorded request; that same attempt then polls its id.
   await waitFor(() => state.counters.lookup >= 1, "key re-check");
   await waitFor(() => state.readIds.includes("req-lost"), "re-attached to the existing id");
-  await waitFor(async () => (await status(page)) === "답변 도착", "answer delivered after re-attach");
+  await waitFor(async () => (await status(page)) === succeeded("req-lost"), "answer delivered after re-attach");
   assert.equal(await answer(page), answerText);
   assert.deepEqual(await page.evaluate("window.__answers.slice()"), [answerText], "answer displayed exactly once");
   assert.equal(state.counters.create, 1, "no second create POST while the outcome was unknown");
@@ -551,7 +549,7 @@ test("bridge: a create whose reply is lost re-attaches to the same request and n
   await page.click("#codexSend");
   await waitFor(() => state.counters.create === 2, "next Send accepted");
   await waitFor(() => state.readIds.includes("req-second"), "next attempt polls its own id");
-  assert.notEqual(await status(page), "이미 진행 중인 요청이 있습니다");
+  assert.notEqual(await status(page), failed("이미 진행 중인 요청이 있습니다"));
 });
 
 test("bridge: a create that never reached the server unlocks only after the key says no record", { skip, timeout: 120000 }, async t => {
@@ -579,13 +577,13 @@ test("bridge: a create that never reached the server unlocks only after the key 
   })();` });
   await openBridge(page, stub);
   await observe(page);
-  await previewAndSend(page, question);
+  await previewAndSend(page);
 
   await waitFor(() => state.counters.lookup >= 1, "key re-check");
   await waitFor(async () => (await page.evaluate("document.getElementById('codexSend').disabled")) === false, "unlocked");
   assert.equal(state.counters.create, 0, "the dropped POST never reached the server");
   assert.equal(state.counters.lookup, 1, "one re-check answered the question");
-  assert.equal(await status(page), "연결 끊김 · 잠시 후 다시 시도");
+  assert.equal(await status(page), failed("연결 끊김 · 잠시 후 다시 시도"));
   await page.click("#codexSend");
   await waitFor(() => state.counters.create === 1, "next Send accepted");
   await sleep(500);
@@ -618,14 +616,14 @@ test("bridge: an answered GET lost in transit is reported as unread, never as al
   stub.use(state);
   await openBridge(page, stub);
   await observe(page);
-  await previewAndSend(page, question);
+  await previewAndSend(page);
 
   await waitFor(() => state.counters.read >= 2, "re-read after the lost answer");
-  await waitFor(async () => (await status(page)).includes("답 수령 미확인"), "unread text");
+  await waitFor(async () => (await status(page)).includes(failed("답 수령 미확인")), "unread text");
   const statuses = await page.evaluate("window.__statuses.slice()");
-  assert.equal(statuses.includes("이미 전달된 요청입니다"), false, "never claims the request was received");
+  assert.equal(statuses.includes(failed("이미 전달된 요청입니다")), false, "never claims the request was received");
   assert.equal(await status(page),
-    "답 수령 미확인 · 답이 전달됐지만 이 화면에서 받지 못했을 수 있습니다");
+    failed("답 수령 미확인 · 답이 전달됐지만 이 화면에서 받지 못했을 수 있습니다"));
   assert.equal(await answer(page), "");
   assert.deepEqual(await page.evaluate("window.__answers.slice()"), []);
   assert.equal(state.counters.create, 1, "no new POST after the lost answer");
@@ -645,9 +643,9 @@ test("bridge: the normal path answers once and the next request works", { skip, 
   stub.use(state);
   await openBridge(page, stub);
   await observe(page);
-  await previewAndSend(page, question);
+  await previewAndSend(page);
 
-  await waitFor(async () => (await status(page)) === "답변 도착", "first answer");
+  await waitFor(async () => (await status(page)) === succeeded("req-1"), "first answer");
   assert.equal(await answer(page), "답 req-1");
   await waitFor(async () => (await page.evaluate("document.getElementById('codexSend').disabled")) === false, "slot freed");
   await page.click("#codexSend");
@@ -689,7 +687,7 @@ for (const [label, kind] of unusable201) {
     stub.use(state);
     await openBridge(page, stub);
     await observe(page);
-    await previewAndSend(page, question);
+    await previewAndSend(page);
 
     // The create answered without an id: the page must ask for the key instead of unlocking.
     await waitFor(() => state.counters.lookup >= 1, "key verification");
@@ -700,7 +698,7 @@ for (const [label, kind] of unusable201) {
 
     lookupHeld.resolve();
     await waitFor(() => state.readIds.includes(id), "re-attached to the recorded id");
-    await waitFor(async () => (await status(page)) === "답변 도착", "answer delivered");
+    await waitFor(async () => (await status(page)) === succeeded(id), "answer delivered");
     assert.equal(await answer(page), answerText);
     assert.deepEqual(await page.evaluate("window.__answers.slice()"), [answerText], "answer displayed exactly once");
     assert.equal(state.counters.create, 1, "no extra create POST");
@@ -730,7 +728,7 @@ test("bridge: an early cancel of a 201 without a usable id sends one cancel and 
   stub.use(state);
   await openBridge(page, stub);
   await observe(page);
-  await previewAndSend(page, question);
+  await previewAndSend(page);
 
   // Cancel lands while the id is still unknown: the intent is kept and no cancel is sent yet.
   await waitFor(() => state.counters.lookup >= 1, "key verification");
@@ -739,7 +737,7 @@ test("bridge: an early cancel of a 201 without a usable id sends one cancel and 
   assert.equal(state.counters.cancel, 0, "no cancel POST before the id is known");
 
   lookupHeld.resolve();
-  await waitFor(async () => (await status(page)) === "답변 도착", "truthful outcome");
+  await waitFor(async () => (await status(page)) === succeeded("req-torn"), "truthful outcome");
   await sleep(400);
   assert.equal(state.counters.cancel, 1, "exactly one cancel POST once the key resolved the id");
   assert.equal(state.counters.read, 1, "the 409 is resolved by the single poll");
@@ -747,7 +745,7 @@ test("bridge: an early cancel of a 201 without a usable id sends one cancel and 
   assert.equal(await answer(page), answerText);
   assert.deepEqual(await page.evaluate("window.__answers.slice()"), [answerText], "answer displayed exactly once");
   const statuses = await page.evaluate("window.__statuses.slice()");
-  assert.equal(statuses.includes("취소됨"), false, "cancelled is never claimed without a server 200");
+  assert.equal(statuses.includes(failed("취소됨")), false, "cancelled is never claimed without a server 200");
 });
 
 // Defect 2: the key lookup can be answered 404 before the original POST reaches the server. The page
@@ -783,28 +781,29 @@ test("bridge: a lookup miss that beats the late create POST creates nothing and 
   })();` });
   await openBridge(page, bridge);
   await observe(page);
-  await previewAndSend(page, question);
+  await previewAndSend(page);
 
   // The key lookup is answered 404 while the POST is still on its way: the page unlocks, truthfully.
   await waitFor(async () => (await page.evaluate("document.getElementById('codexSend').disabled")) === false,
     "unlocked on the key's 404");
-  assert.equal(await status(page), "연결 끊김 · 잠시 후 다시 시도");
+  assert.equal(await status(page), failed("연결 끊김 · 잠시 후 다시 시도"));
   assert.equal(events.length, 0, "the lookup created nothing");
 
   // The delayed POST now arrives carrying the retired key: it is refused, so nothing exists or runs.
   await sleep(1500);
   assert.equal(events.length, 0, "the late POST created no record");
   assert.equal(asked, 0, "and nothing ran");
-  assert.equal(await status(page), "연결 끊김 · 잠시 후 다시 시도");
+  assert.equal(await status(page), failed("연결 끊김 · 잠시 후 다시 시도"));
   assert.equal(await page.evaluate("document.getElementById('codexSend').disabled"), false, "still unlocked");
   const unlockedOnce = (await page.evaluate("window.__statuses.slice()"))
-    .filter(text => text === "연결 끊김 · 잠시 후 다시 시도");
+    .filter(text => text === failed("연결 끊김 · 잠시 후 다시 시도"));
   assert.equal(unlockedOnce.length, 1, "unlocked exactly once");
 
   // The next Send is the only record created, and it is accepted rather than answered 409.
   await page.click("#codexSend");
   await waitFor(() => events.some(event => event.type === "request"), "next create recorded");
-  await waitFor(async () => (await status(page)) === "답변 도착", "second answer");
+  await waitFor(async () => (await status(page)).startsWith("성공 · 답변 도착 (요청 "), "second answer");
+  assert.match(await status(page), /^성공 · 답변 도착 \(요청 [A-Za-z0-9_-]{8}\)$/);
   assert.equal(await answer(page), answerText);
   assert.equal(events.filter(event => event.type === "request").length, 1, "total created = 1");
   assert.equal(asked, 1);
@@ -868,12 +867,12 @@ test("bridge: a late create is refused after 300 later misses and the next Send 
   })();` });
   await openBridge(page, bridge);
   await observe(page);
-  await previewAndSend(page, question);
+  await previewAndSend(page);
 
   // The key's 404 unlocks the page; at that moment the server holds no record at all.
   await waitFor(async () => (await page.evaluate("document.getElementById('codexSend').disabled")) === false,
     "unlocked on the key's 404");
-  assert.equal(await status(page), "연결 끊김 · 잠시 후 다시 시도");
+  assert.equal(await status(page), failed("연결 끊김 · 잠시 후 다시 시도"));
   assert.equal(events.length, 0);
   assert.equal(await page.evaluate("window.__late !== null"), true, "the create POST is still held");
 
@@ -893,13 +892,14 @@ test("bridge: a late create is refused after 300 later misses and the next Send 
   await sleep(1200);
   assert.equal(events.length, 0, "the late POST created no record");
   assert.equal(asked, 0, "and nothing ran");
-  assert.equal(await status(page), "연결 끊김 · 잠시 후 다시 시도");
+  assert.equal(await status(page), failed("연결 끊김 · 잠시 후 다시 시도"));
   assert.equal(await page.evaluate("document.getElementById('codexSend').disabled"), false, "still unlocked");
 
   // The next Send mints a fresh key and is the only record created.
   await page.click("#codexSend");
   await waitFor(() => events.some(event => event.type === "request"), "next create recorded");
-  await waitFor(async () => (await status(page)) === "답변 도착", "next answer");
+  await waitFor(async () => (await status(page)).startsWith("성공 · 답변 도착 (요청 "), "next answer");
+  assert.match(await status(page), /^성공 · 답변 도착 \(요청 [A-Za-z0-9_-]{8}\)$/);
   assert.equal(await answer(page), answerText);
   assert.equal(events.filter(event => event.type === "request").length, 1, "total created = 1");
   assert.equal(asked, 1);
@@ -919,9 +919,9 @@ test("bridge: a failed key mint sends nothing and unlocks with the offline text"
   await observe(page);
   await page.send("Network.enable");
   await page.send("Network.setBlockedURLs", { urls: ["*codex/keys*"] });
-  await previewAndSend(page, question);
+  await previewAndSend(page);
 
-  await waitFor(async () => (await status(page)) === "연결 끊김 · 잠시 후 다시 시도", "offline text");
+  await waitFor(async () => (await status(page)) === failed("연결 끊김 · 잠시 후 다시 시도"), "offline text");
   assert.equal(state.counters.create, 0, "no create without a key");
   assert.equal(state.counters.mint, 0);
   assert.equal(await page.evaluate("document.getElementById('codexSend').disabled"), false, "unlocked");
@@ -930,7 +930,7 @@ test("bridge: a failed key mint sends nothing and unlocks with the offline text"
   await page.send("Network.setBlockedURLs", { urls: [] });
   await page.click("#codexSend");
   await waitFor(() => state.counters.create === 1, "next Send creates");
-  await waitFor(async () => (await status(page)) === "답변 도착", "answer after retry");
+  await waitFor(async () => (await status(page)) === succeeded("req-1"), "answer after retry");
   assert.equal(state.counters.mint, 1);
 });
 
@@ -948,11 +948,11 @@ test("bridge: a mint held without an answer can be cancelled and its late key ne
   });
   stub.use(state);
   await openBridge(page, stub);
-  await previewAndSend(page, question);
+  await previewAndSend(page);
 
   await waitFor(() => state.counters.mint === 1, "mint in flight");
   await page.click("#codexCancel");
-  await waitFor(async () => (await status(page)) === "취소됨", "cancelled text during the mint");
+  await waitFor(async () => (await status(page)) === failed("취소됨"), "cancelled text during the mint");
   assert.equal(state.counters.create, 0, "cancel during the mint sends nothing");
   assert.equal(state.counters.cancel, 0, "and no cancel of a request that never existed");
   assert.equal(await page.evaluate("document.getElementById('codexSend').disabled"), false, "unlocked");
@@ -961,13 +961,13 @@ test("bridge: a mint held without an answer can be cancelled and its late key ne
   mintReply.resolve();
   await sleep(1200);
   assert.equal(state.counters.create, 0, "the late key creates nothing");
-  assert.equal(await status(page), "취소됨");
+  assert.equal(await status(page), failed("취소됨"));
   assert.equal(state.counters.mint, 1);
 
   // The next Send mints a fresh key and is the only create.
   await page.click("#codexSend");
   await waitFor(() => state.counters.create === 1, "next Send creates");
-  await waitFor(async () => (await status(page)) === "답변 도착", "answer after retry");
+  await waitFor(async () => (await status(page)) === succeeded("req-1"), "answer after retry");
   assert.equal(state.counters.create, 1, "total created = 1");
   assert.equal(state.counters.mint, 2);
 });

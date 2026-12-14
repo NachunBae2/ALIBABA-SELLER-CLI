@@ -42,6 +42,9 @@ async function setup(t, { approve, ask, ttlMs = 60000, heartbeatMs = 60000, cloc
   const events = [];
   const bridge = await createBridge({
     root, approve, ask, notify: event => events.push(event), ttlMs, heartbeatMs, now: () => clock.at,
+    // These tests exercise the bridge mechanics with arbitrary questions, so they opt out of the
+    // production fixed-question policy here; test/codex-fixed-question.test.mjs covers that policy.
+    allowQuestion: () => true,
   });
   t.after(() => bridge.close());
   return { bridge, events, clock };

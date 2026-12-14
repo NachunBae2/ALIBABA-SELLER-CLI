@@ -141,6 +141,8 @@ Aside와 같은 사용자별 직접 로그인 경험이 목표다. [Aside 구독
 6. **원격 웹은 아무것도 실행할 수 없다.** 토큰이 없으면 403, 다른 origin에서 호출하면 CORS로 막히고 서버도 403으로 거절한다. 설령 토큰이 새어도 승인은 이 기기 터미널에서만 이뤄지므로 Codex는 실행되지 않는다.
 7. **표시와 기록.** 질문·답변·토큰을 파일이나 로그에 쓰지 않고, 화면은 `textContent`로만 답변을 표시한다. index.html에는 인라인 스타일·스크립트가 없고(심볼 SVG는 인라인 요소라 CSP 대상이 아님) 메타 CSP의 `connect-src`만 `'none'` → `'self'`로 넓혔다. 같은 origin 밖에서는 여전히 아무 요청도 보낼 수 없고, file://에는 같은 origin이 없어 그대로 차단된다.
 
+**고정 시험 질문.** 이 화면은 사용자가 쓴 문장을 보내지 않는다. 패널의 읽기 전용 입력란에는 고정 시험 질문(`FIXED_QUESTION`, "Add 1729 and 3614 …")만 표시되고, 브리지는 `allowedQuestion`과 `isFixedQuestion`을 모두 통과한 그 한 문장만 받는다(그 밖의 문장·공백/대소문자 변형·빈 본문은 400 `question`이며 승인도 실행도 하지 않는다). 목적은 화면 경로가 실제로 답을 받아오는지 확인하는 것이지 자유 질문을 여는 것이 아니므로, 페이지가 임의 문장을 보낼 수 있는 경로 자체를 없앤다. 성공은 같은 요청의 답변이 화면에 도착했을 때만 `성공 · 답변 도착 (요청 <id 앞 8자>)`로 표시하고 답변은 실행기 결과 그대로 보여 주며, 거절·취소·만료·연결 끊김·실패는 `실패 · <이유>`로 표시하고 답변란을 비워 둔다. 미리보기와 전송은 사용자가 직접 눌러야 하며 화면 로드만으로는 아무것도 실행되지 않는다.
+
 검증: `node --test test/codex-bridge.test.mjs test/codex-local.test.mjs test/seller-workspace.test.mjs`, 그리고 실제 Chromium으로 화면 왕복을 확인하는 `CHROMIUM_PATH=<chrome> node --test test/seller-workspace-bridge-ui.test.mjs`(모두 주입한 가짜 ask/approve만 사용).
 
 ### 로컬 Codex 인증 확인 (기본 비활성)

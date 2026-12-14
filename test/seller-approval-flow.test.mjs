@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { setImmediate as flush } from 'node:timers/promises';
 import { terminalApprove } from '../lib/codex-local.mjs';
+import { FIXED_QUESTION } from '../lib/codex-ask.mjs';
 
 const issued = new Set();
 for (const end of ['refusal', 'expired', 'cancelled']) {
@@ -132,7 +133,7 @@ test('refusal and withdrawal restore idle controls and preserve seven populated 
     assert.equal(typeof poll, 'function');
     if (outcome === 'cancelled') await e.codexCancel.click();
     else { state = outcome; await poll(); }
-    assert.equal(e.codexStatus.textContent, outcome === 'cancelled' ? '취소됨' : '거절됨');
+    assert.equal(e.codexStatus.textContent, outcome === 'cancelled' ? '실패 · 취소됨' : '실패 · 거절됨');
     assert.equal(e.codexAnswer.textContent, '');
     assert.equal(e.codexCancel.disabled, true);
     assert.equal(e.codexSend.disabled, false);
@@ -202,7 +203,7 @@ function mintHarness() {
     clearTimeout: clearTimeoutFake,
     XMLHttpRequest: FakeXhr,
     async fetch(path, options = {}) {
-      calls.push({ path, method: options.method });
+      calls.push({ path, method: options.method, body: options.body });
       if (path === '/codex/requests') return { status: 201, json: () => ({ id: 'fake' }) };
       return { status: 200, json: () => ({ state: 'awaiting-approval' }) };
     },
@@ -230,7 +231,7 @@ test('a mint that never answers times out offline, and its late key can never cr
   assert.equal(e.codexStatus.textContent, '접수 확인 중', 'still waiting just under the bound');
   await advance(1);
 
-  assert.equal(e.codexStatus.textContent, '연결 끊김 · 잠시 후 다시 시도', 'timeout reports offline');
+  assert.equal(e.codexStatus.textContent, '실패 · 연결 끊김 · 잠시 후 다시 시도', 'timeout reports offline');
   assert.equal(minted[0].aborted, true, 'the mint XHR was aborted');
   assert.equal(posts(), 0, 'no POST on timeout');
   assert.equal(e.codexSend.disabled, false, 'Send unlocked');
@@ -240,7 +241,7 @@ test('a mint that never answers times out offline, and its late key can never cr
   minted[0].answer('k'.repeat(48));
   await advance(6000);
   assert.equal(posts(), 0, 'a late reply causes no POST');
-  assert.equal(e.codexStatus.textContent, '연결 끊김 · 잠시 후 다시 시도', 'late reply changes no state');
+  assert.equal(e.codexStatus.textContent, '실패 · 연결 끊김 · 잠시 후 다시 시도', 'late reply changes no state');
   assert.equal(minted.length, 1, 'the late reply starts no new mint');
 
   // A manual retry is a fresh attempt: one mint, one create.
@@ -259,7 +260,7 @@ test('cancel during the mint aborts it, sends nothing, and ignores a late key', 
   assert.equal(minted.length, 1);
   await e.codexCancel.click();
 
-  assert.equal(e.codexStatus.textContent, '취소됨', 'cancelled text without a server call');
+  assert.equal(e.codexStatus.textContent, '실패 · 취소됨', 'cancelled text without a server call');
   assert.equal(minted[0].aborted, true, 'the mint XHR was aborted');
   assert.equal(calls.length, 0, 'no request of any kind');
   assert.equal(e.codexSend.disabled, false, 'Send unlocked');
@@ -268,6 +269,49 @@ test('cancel during the mint aborts it, sends nothing, and ignores a late key', 
   minted[0].answer('k'.repeat(48));
   await advance(6000);
   assert.equal(calls.length, 0, 'the late key creates nothing');
-  assert.equal(e.codexStatus.textContent, '취소됨', 'the late key changes no state');
+  assert.equal(e.codexStatus.textContent, '실패 · 취소됨', 'the late key changes no state');
   assert.equal(minted.length, 1, 'the late key starts no new mint');
+});
+
+test('the panel shows the fixed question read-only and sends only that text', async () => {
+  const html = source('index.html');
+  assert.ok(html.includes('고정 시험 질문 (이것만 보낼 수 있습니다)'), 'the fixed-question label is shown');
+  const textarea = /<textarea id="codexQuestion"[^>]*>/.exec(html)[0];
+  assert.match(textarea, /\breadonly\b/, 'the textarea is read-only');
+  assert.equal(/placeholder=/.test(textarea), false, 'nothing invites typing');
+  // The page's copy of the text must be the module's constant, character for character.
+  assert.ok(source('bridge.js').includes(`const FIXED_QUESTION = '${FIXED_QUESTION}';`),
+    'bridge.js holds the same constant');
+
+  const { e, minted, calls, advance } = mintHarness();
+  await flush();
+  // Loading the page claims nothing and requests nothing: the user must preview, then send.
+  assert.equal(e.codexQuestion.value, FIXED_QUESTION);
+  assert.equal(e.codexSend.disabled, true, 'Send is shut before a preview');
+  assert.equal(calls.length, 0, 'nothing is requested before the user clicks');
+
+  e.codexPreview.click();
+  await flush();
+  assert.equal(e.codexPreviewText.textContent, FIXED_QUESTION);
+  assert.equal(e.codexSend.disabled, false, 'preview unlocks Send');
+  assert.equal(calls.length, 0, 'preview alone sends nothing');
+
+  // A changed textarea value cannot become the question: the value and the body are the constant.
+  e.codexQuestion.value = 'What is 2 + 2?';
+  e.codexQuestion.input();
+  assert.equal(e.codexQuestion.value, FIXED_QUESTION, 'the panel snaps back to the fixed question');
+  e.codexQuestion.value = 'What is 2 + 2?';
+  e.codexPreview.click();
+  assert.equal(e.codexPreviewText.textContent, FIXED_QUESTION);
+  e.codexSend.click();
+  await flush();
+  assert.equal(minted.length, 1, 'one key for the attempt');
+  assert.equal(calls.length, 0, 'no POST before the key');
+  minted[0].answer('k'.repeat(48));
+  await flush();
+  const posts = calls.filter(call => call.method === 'POST');
+  assert.equal(posts.length, 1);
+  assert.equal(JSON.parse(posts[0].body).question, FIXED_QUESTION, 'the body is the fixed question');
+  await advance(6000);
+  assert.equal(e.codexStatus.textContent.includes('성공'), false, 'awaiting approval is not a success');
 });
