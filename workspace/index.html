@@ -3,11 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'">
   <title>Seller Ops | 판매자 운영</title>
   <link rel="stylesheet" href="style.css">
   <script defer src="model.js"></script>
   <script defer src="app.js"></script>
+  <script defer src="bridge.js"></script>
 </head>
 <body>
   <!-- Lucide 1.16.0, see LICENSE.lucide. Inline symbols also work on file://. -->
@@ -54,6 +55,10 @@
       <span id="status">Alibaba 미연결</span>
       <button id="reset" title="새 대화" aria-label="새 대화"><svg aria-hidden="true"><use href="#i-circle-plus"/></svg></button>
     </header>
+    <div class="collection">
+      <span id="collectionState" role="status"></span>
+      <button id="collect">전체 모의 수집</button>
+    </div>
     <section id="chat" aria-label="운영 채팅">
       <div id="intro">
         <svg aria-hidden="true"><use href="#i-sparkles"/></svg>
@@ -80,10 +85,10 @@
         <button aria-pressed="true" data-period="week">최근 7일</button>
         <button aria-pressed="false" data-period="month">최근 30일</button>
       </div>
-      <div class="empty"><svg aria-hidden="true"><use href="#i-chart-no-axes-combined"/></svg><h2>집계할 운영 지표가 없습니다</h2><p>최근 7일 · 수집 전</p></div>
+      <div class="empty"><svg aria-hidden="true"><use href="#i-chart-no-axes-combined"/></svg><h2>운영 지표</h2><p>최근 7일</p></div>
     </section>
     <section id="buyer-list" hidden aria-label="바이어 목록">
-      <div class="empty"><svg aria-hidden="true"><use href="#i-users-round"/></svg><h2>불러온 바이어가 없습니다</h2><p>문의와 연결된 바이어 · 수집 전</p></div>
+      <div class="empty"><svg aria-hidden="true"><use href="#i-users-round"/></svg><h2>바이어 목록</h2><p>문의와 연결된 바이어</p></div>
     </section>
     <section id="message-node" hidden aria-label="메시지 흐름과 목록">
       <div class="filters" aria-label="메시지 보기" role="group">
@@ -110,10 +115,10 @@
       <div class="empty"><svg aria-hidden="true"><use href="#i-inbox"/></svg><h2>설정된 메시지 흐름이 없습니다</h2><p>등록된 노드와 연결 없음</p></div>
     </section>
     <section id="product-data" hidden aria-label="제품 데이터">
-      <div class="empty"><svg aria-hidden="true"><use href="#i-package"/></svg><h2>조회할 제품이 없습니다</h2><p>제품별 노출·클릭·문의 · 수집 전</p></div>
+      <div class="empty"><svg aria-hidden="true"><use href="#i-package"/></svg><h2>제품 현황</h2><p>제품별 노출·클릭·문의</p></div>
     </section>
     <section id="ads-data" hidden aria-label="광고 데이터">
-      <div class="empty"><svg aria-hidden="true"><use href="#i-megaphone"/></svg><h2>광고 성과를 수집하지 않았습니다</h2><p>캠페인별 비용·전환 · 읽기 전용</p></div>
+      <div class="empty"><svg aria-hidden="true"><use href="#i-megaphone"/></svg><h2>광고 성과</h2><p>캠페인별 비용·전환 · 읽기 전용</p></div>
     </section>
     <section id="settings" hidden aria-label="연결 설정">
       <h2><svg aria-hidden="true"><use href="#i-key-round"/></svg>연결 설정</h2>
@@ -130,11 +135,26 @@
       <p id="notice" role="status"></p>
       <h3>화면 표시</h3>
       <dl><div><dt>공통 시간대</dt><dd id="timezone"></dd></div></dl>
-      <h3>개인 모델 연결</h3>
+      <h3>이 화면의 개인 모델 연결</h3>
       <dl>
-        <div><dt>Codex</dt><dd>미연결 · 사용 불가</dd></div>
+        <div id="codexRow"><dt>Codex</dt><dd>미연결 · 사용 불가</dd></div>
         <div><dt>Claude</dt><dd>미연결 · 사용 불가</dd></div>
       </dl>
+      <p>Codex 기기 로그인: 로컬 CLI의 브라우저 또는 기기 코드 방식. 이 화면에서는 기기 인증 상태를 조회하지 않습니다.</p>
+      <div id="codexBridge">
+        <h4>Codex 단건 질문 (이 기기 전용)</h4>
+        <label for="codexQuestion">고정 시험 질문 (이것만 보낼 수 있습니다)</label>
+        <textarea id="codexQuestion" rows="3" maxlength="2000" autocomplete="off" spellcheck="false" readonly disabled></textarea>
+        <p id="codexPreviewText"></p>
+        <div class="actions">
+          <button id="codexPreview" disabled>미리보기</button>
+          <button id="codexSend" class="primary" disabled>요청 만들기</button>
+          <button id="codexCancel" disabled>취소</button>
+        </div>
+        <p id="codexStatus" role="status"></p>
+        <pre id="codexAnswer"></pre>
+      </div>
+      <p>Claude Code: 개인 기기의 claude-local 명령에서만 기존 구독으로 질문할 수 있습니다. 이 화면과 대화나 인증 상태를 공유하지 않습니다.</p>
     </section>
   </main>
   <dialog id="editor" aria-labelledby="draftTitle">

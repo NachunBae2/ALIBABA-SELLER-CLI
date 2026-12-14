@@ -74,12 +74,53 @@ const SellerDemo = (() => {
     };
   }
 
+  // Each load returns a page of stable demo row IDs and an explicit completion flag.
+  function collectionSession() {
+    const pages = new Map();
+    let busy = false;
+    function collection(tab) {
+      const page = pages.get(tab);
+      const rows = [...(page?.rows || [])];
+      const state = !page ? 'uncollected' : !page.complete ? 'partial' : rows.length ? 'complete' : 'zero';
+      const label = {
+        uncollected: '미수집', partial: rows.length ? '부분 · ' + rows.length + '건' : '부분',
+        complete: '수집 완료 · ' + rows.length + '건', zero: '실제 0건',
+      }[state];
+      return { state, label, rows };
+    }
+    async function collect(load) {
+      if (busy) return;
+      busy = true;
+      try {
+        await Promise.all(routes.map(async tab => {
+          const prior = pages.get(tab);
+          if (prior?.complete) return;
+          if (!prior) pages.set(tab, null);
+          try {
+            const { rows, complete } = await load(tab, prior !== undefined);
+            if (!Array.isArray(rows) || typeof complete !== 'boolean' ||
+                !rows.every(id => typeof id === 'string' && id.length)) return;
+            pages.set(tab, { complete, rows: new Set([...(prior?.rows || []), ...rows]) });
+          } catch {
+            // An unavailable page cannot establish zero or invalidate earlier rows.
+          }
+        }));
+      } finally {
+        busy = false;
+      }
+    }
+    return { collection, collect, status: () => ({
+      busy, started: pages.size > 0, done: routes.every(tab => pages.get(tab)?.complete),
+    }) };
+  }
+
   function create() {
     const sellers = new Map(['studio', 'market'].map(id => [id, {
       history: [], checked: false, version: 0, previous: null,
       values: { period: 'week', buyer: 'all', flow: 'none', product: 'all', ads: 'both', timezone: 'seoul' },
     }]));
     let current = sellers.get('studio');
+    let session = collectionSession();
     let pending = null;
     function preview(field, value, restore = false) {
       pending = null;
@@ -93,8 +134,13 @@ const SellerDemo = (() => {
       select(id) {
         pending = null;
         if (!sellers.has(id)) throw new Error('등록되지 않은 데모 판매자');
+        // Late promises can only update their detached session, even on A → B → A.
+        if (current !== sellers.get(id)) session = collectionSession();
         current = sellers.get(id);
       },
+      collection(tab) { return session.collection(tab); },
+      collect(load) { return session.collect(load); },
+      collectionStatus() { return session.status(); },
       view() {
         return { checked: current.checked, history: current.history.map(id => [...topics[id]]) };
       },

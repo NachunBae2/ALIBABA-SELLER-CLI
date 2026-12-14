@@ -1,4 +1,5 @@
 import contextlib
+import datetime as dt
 import io
 import json
 from pathlib import Path
@@ -225,7 +226,10 @@ class AuthReasons(unittest.TestCase):
                 self.assertNotIn("Traceback", stderr)
                 self.assertEqual(manifest["pages"], [retained, summary])
 
-    def test_malformed_manifest_page_schema_is_dropped_and_rerunnable(self):
+    @patch.object(raw, "dt", wraps=dt)
+    def test_malformed_manifest_page_schema_is_dropped_and_rerunnable(self, clock):
+        # Compare complete pages even if the two captures cross a second boundary.
+        clock.datetime.now.return_value = dt.datetime(2026, 12, 13, tzinfo=dt.timezone.utc)
         page = {"key": "fresh", "url": "https://invalid.test"}
         malformed = [
             {"key": "bad"},

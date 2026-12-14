@@ -30,7 +30,27 @@
     $('notice').textContent = '';
   }
 
+  function renderCollection() {
+    const tab = SellerDemo.route(location.hash);
+    const { busy, started, done } = workspace.collectionStatus();
+    $('collectionState').textContent = '모의 데이터 · ' + workspace.collection(tab).label;
+    $('collect').disabled = busy || done;
+    $('collect').textContent = busy ? '수집 중' : done ? '전체 완료' : started ? '미완료 탭 재시도' : '전체 모의 수집';
+  }
+
+  $('collect').addEventListener('click', async () => {
+    const round = workspace.collect((tab, retry) => {
+      if (tab === 'ads-data' && !retry) throw Error('모의 수집 실패');
+      if (tab === 'product-data') return { complete: retry, rows: [retry ? 'second' : 'first'] };
+      return { complete: true, rows: [] };
+    });
+    renderCollection();
+    await round;
+    renderCollection();
+  });
+
   function render() {
+    renderCollection();
     const state = workspace.view();
     $('status').textContent = state.checked ? 'Alibaba 모의 확인' : 'Alibaba 미연결';
     $('context').textContent = seller.selectedOptions[0].textContent + ' · 판매 운영 데모';
@@ -141,8 +161,8 @@
     const { values } = workspace.settings();
     const timezone = label('timezone', values.timezone);
     $('timezone').textContent = timezone;
-    $('buyer-list').querySelector('p').textContent = label('buyer', values.buyer) + ' · 수집 전';
-    $('product-data').querySelector('p').textContent = label('product', values.product) + ' · 노출·클릭·문의 수집 전';
+    $('buyer-list').querySelector('p').textContent = label('buyer', values.buyer);
+    $('product-data').querySelector('p').textContent = label('product', values.product) + ' · 노출·클릭·문의';
     $('ads-data').querySelector('p').textContent = '캠페인별 ' + label('ads', values.ads) + ' · ' + timezone + ' · 읽기 전용';
     document.querySelector('[data-period="' + values.period + '"]').click();
     $('message-node').querySelector('.filters button').click();
@@ -230,11 +250,11 @@
           $('flowPanel').hidden = button !== filters.firstElementChild;
           if (!$('flowPanel').hidden) return renderFlow();
           flowEmpty.hidden = false;
-          flowEmpty.querySelector('h2').textContent = button.textContent + ' · 수집 전';
-          flowEmpty.querySelector('p').textContent = '대화 내역 미연결';
+          flowEmpty.querySelector('h2').textContent = button.textContent;
+          flowEmpty.querySelector('p').textContent = '모의 대화 내역';
         } else {
           const timezone = label('timezone', workspace.settings().values.timezone);
-          $('ops-data').querySelector('p').textContent = button.textContent + ' · ' + timezone + ' · 수집 전';
+          $('ops-data').querySelector('p').textContent = button.textContent + ' · ' + timezone;
         }
       });
     }
@@ -242,6 +262,9 @@
   function switchSeller() {
     scrub();
     workspace.select(seller.value);
+    $('draftSeller').textContent = '';
+    field.value = '';
+    loadChoices();
     applySettings();
     render();
   }

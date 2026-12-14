@@ -50,7 +50,11 @@ h1:focus { outline: none; }
 #status { font-size: 13px; color: var(--muted); }
 #reset { border: 0; }
 section { margin: auto; width: min(100%, 780px); padding: 32px; }
-#chat { height: calc(100dvh - 72px); min-height: 420px; display: flex; flex-direction: column; gap: 32px; justify-content: center; }
+.collection {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  padding: 0 16px; min-height: 48px; border-bottom: 1px solid var(--line); font-size: 13px;
+}
+#chat { height: calc(100dvh - 120px); min-height: 420px; display: flex; flex-direction: column; gap: 32px; justify-content: center; }
 #intro, .empty { text-align: center; }
 #intro > svg, .empty svg { color: var(--accent); width: 36px; height: 36px; }
 h2 { font-size: 22px; line-height: 1.35; margin: 12px 0 6px; word-break: keep-all; }
@@ -119,6 +123,20 @@ select, input { width: 100%; padding: 10px 12px; border: 1px solid #bcc8c4; back
 .actions { flex-wrap: wrap; }
 #notice { font-weight: 600; }
 h3 { font-size: 16px; margin: 32px 0 0; }
+#codexBridge { margin: 20px 0; display: grid; gap: 10px; }
+#codexBridge h4 { font-size: 14px; margin: 0; }
+#codexQuestion {
+  min-height: 84px; padding: 10px 12px; border: 1px solid #bcc8c4; border-radius: 6px;
+  background: white; resize: vertical;
+}
+#codexQuestion:disabled { background: #f1f4f3; color: var(--muted); }
+#codexPreviewText { padding: 10px 12px; background: #f6f8f7; border-radius: 6px; word-break: keep-all; overflow-wrap: anywhere; }
+#codexStatus { font-weight: 600; }
+#codexAnswer {
+  margin: 0; padding: 12px; background: #f6f8f7; border-radius: 6px;
+  white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere;
+}
+#codexPreviewText:empty, #codexStatus:empty, #codexAnswer:empty { display: none; }
 dl { margin: 8px 0; }
 dl div { display: flex; justify-content: space-between; gap: 8px; border-top: 1px solid var(--line); padding: 12px 0; }
 dd { margin: 0; color: var(--muted); }
@@ -134,7 +152,7 @@ dd { margin: 0; color: var(--muted); }
   small { display: none; }
   header { height: 50px; padding: 0 16px; }
   section { padding: 20px 16px; }
-  #chat { height: calc(100dvh - 116px); gap: 22px; min-height: 370px; }
+  #chat { height: calc(100dvh - 164px); gap: 22px; min-height: 370px; }
   #intro h2 { font-size: 23px; }
   .shortcuts { gap: 5px; }
   .shortcuts button { font-size: 13px; padding: 6px 8px; gap: 4px; }
