@@ -2,6 +2,10 @@
 // `alibaba-seller codex-local serve` on 127.0.0.1. The token lives in this closure only: no storage,
 // no markup, no logs, and every request goes to the same origin with credentials omitted.
 (() => {
+  // This panel may send exactly one synthetic trial question. The page holds its own copy of the text,
+  // identical to FIXED_QUESTION in lib/codex-ask.mjs, and always sends this constant — never the
+  // textarea value, which is read-only and only there to show what will be sent.
+  const FIXED_QUESTION = 'Add 1729 and 3614. Reply only in the format SELLER_CODEX_<sum> using digits. Do not use tools.';
   const question = document.getElementById('codexQuestion');
   const previewButton = document.getElementById('codexPreview');
   const sendButton = document.getElementById('codexSend');
@@ -11,6 +15,7 @@
   const answer = document.getElementById('codexAnswer');
   const codexRow = document.getElementById('codexRow');
   if (!question || !previewButton || !sendButton || !cancelButton) return;
+  question.value = FIXED_QUESTION;
 
   const unavailable = '로컬 브리지에서 열지 않아 사용할 수 없습니다 · 터미널에서 alibaba-seller codex-local serve';
   function disable() {
@@ -102,7 +107,7 @@
   }
 
   function syncSend() {
-    sendButton.disabled = !!active || previewed === null || previewed !== question.value || !question.value.trim();
+    sendButton.disabled = !!active || previewed !== FIXED_QUESTION;
   }
 
   function stop() {
@@ -116,6 +121,17 @@
   function settle(message) {
     stop();
     if (message !== null) status.textContent = message;
+  }
+
+  // A terminal outcome is always spelled out for the same request: 성공 only for the answer the runner
+  // returned for this id, 실패 with the reason for everything else. The page never invents an answer.
+  function failed(message) {
+    settle('실패 · ' + message);
+  }
+
+  function succeeded(id) {
+    stop();
+    status.textContent = '성공 · ' + messages.answered + ' (요청 ' + id.slice(0, 8) + ')';
   }
 
   async function request(path, options) {
@@ -159,7 +175,7 @@
       return;
     }
     attempt.exhausted = true;
-    status.textContent = attempt.cancelled ? unverified : lost;
+    status.textContent = '실패 · ' + (attempt.cancelled ? unverified : lost);
     cancelButton.textContent = recheckLabel;
     cancelButton.disabled = false;
   }
@@ -178,8 +194,8 @@
       }
       if (!ownsKey(attempt)) return;
       // No record for this key: the POST was never recorded, so the same question may be sent again.
-      if (response.status === 404) return settle(offline);
-      if (response.status === 410) return settle('이미 전달된 요청입니다');
+      if (response.status === 404) return failed(offline);
+      if (response.status === 410) return failed('이미 전달된 요청입니다');
       if (response.status !== 200) return keyUnreachable(attempt);
       let body;
       try {
@@ -213,7 +229,7 @@
       return;
     }
     attempt.exhausted = true;
-    status.textContent = unknownCreate;
+    status.textContent = '실패 · ' + unknownCreate;
     cancelButton.textContent = recheckLabel;
     cancelButton.disabled = false;
   }
@@ -243,8 +259,8 @@
       if (!owns(attempt, id)) return;
       // 410 after this attempt lost a read means the server already handed the answer to a response this
       // page never saw: report that honestly instead of claiming the request was received.
-      if (response.status === 410) return settle(attempt.lostRead ? unread : '이미 전달된 요청입니다');
-      if (response.status === 404) return settle('요청을 찾을 수 없습니다');
+      if (response.status === 410) return failed(attempt.lostRead ? unread : '이미 전달된 요청입니다');
+      if (response.status === 404) return failed('요청을 찾을 수 없습니다');
       if (response.status !== 200) return unreachable(attempt, id);
       let body;
       try {
@@ -259,11 +275,11 @@
       attempt.checks = 0;
       if (body.state === 'answered') {
         answer.textContent = typeof body.answer === 'string' ? body.answer : '';
-        return settle(messages.answered);
+        return succeeded(id);
       }
-      if (body.state === 'failed') return settle(typeof body.message === 'string' && body.message ? body.message : lost);
+      if (body.state === 'failed') return failed(typeof body.message === 'string' && body.message ? body.message : lost);
       if (body.state !== 'awaiting-approval' && body.state !== 'running') {
-        return settle(messages[body.state] || lost);
+        return failed(messages[body.state] || lost);
       }
       // Still live: keep the attempt locked and poll again. An unconfirmed cancel keeps its neutral text
       // and keeps the cancel button shut until the attempt settles or a re-check runs out of retries.
@@ -292,7 +308,7 @@
       return unconfirmed(attempt, id);
     }
     if (!owns(attempt, id)) return;
-    if (response.status === 200) return settle(messages.cancelled);
+    if (response.status === 200) return failed(messages.cancelled);
     // 409 means the server already finished. Read the outcome through the same single-flight poll: if
     // the request was answered, its undelivered answer must be collected exactly once (which also frees
     // the server slot); otherwise report failed/expired/cancelled truthfully. This holds for a cancel
@@ -313,7 +329,9 @@
 
   async function create() {
     if (active) return;
-    const value = question.value;
+    // The body is the fixed constant, never the textarea: a changed value cannot become a question.
+    const value = FIXED_QUESTION;
+    question.value = FIXED_QUESTION;
     const attempt = {
       generation: ++generation,
       id: null,
@@ -343,7 +361,7 @@
     try {
       key = await fetchKey(attempt);
     } catch {
-      if (ownsKey(attempt)) settle(attempt.cancelled ? messages.cancelled : offline);
+      if (ownsKey(attempt)) failed(attempt.cancelled ? messages.cancelled : offline);
       return;
     }
     if (!ownsKey(attempt)) return;
@@ -374,32 +392,29 @@
     if (response.status === 409) {
       // The key was refused because its lookup already answered 404 or its epoch passed: the server
       // recorded nothing, so this is a plain lost attempt. The next Send mints a fresh key on its own.
-      if (body && body.error === 'key-retired') return settle(offline);
-      return settle('이미 진행 중인 요청이 있습니다');
+      if (body && body.error === 'key-retired') return failed(offline);
+      return failed('이미 진행 중인 요청이 있습니다');
     }
     // A success without a usable id — torn body, invalid JSON, no string id — says nothing about
     // whether the POST was recorded, exactly like a 5xx. Only the key may unlock the slot.
     if (ok || response.status >= 500) return unconfirmedCreate(attempt);
-    return settle(offline);
+    return failed(offline);
   }
 
   question.addEventListener('input', () => {
-    if (previewed !== question.value) {
-      previewed = null;
-      previewText.textContent = '';
-    }
+    // Read-only in the markup, so this only fires for a script. The value is reset to the fixed
+    // question and the preview is thrown away: nothing shown as previewed survives a change, and the
+    // next Send still carries only the fixed question.
+    question.value = FIXED_QUESTION;
+    previewed = null;
+    previewText.textContent = '';
     syncSend();
   });
 
   previewButton.addEventListener('click', () => {
-    if (!question.value.trim()) {
-      previewed = null;
-      previewText.textContent = '';
-      status.textContent = '질문을 입력하세요';
-      return syncSend();
-    }
-    previewed = question.value;
-    previewText.textContent = previewed;
+    previewed = FIXED_QUESTION;
+    question.value = FIXED_QUESTION;
+    previewText.textContent = FIXED_QUESTION;
     status.textContent = '미리보기 · 아직 전송하지 않았습니다';
     syncSend();
   });
@@ -435,7 +450,7 @@
         const mint = attempt.mint;
         attempt.mint = null;
         try { mint.abort(); } catch { /* already finished */ }
-        if (ownsKey(attempt)) settle(messages.cancelled);
+        if (ownsKey(attempt)) failed(messages.cancelled);
         return;
       }
       // The create POST is still in flight. Record the intent and keep the slot locked; create() sends
