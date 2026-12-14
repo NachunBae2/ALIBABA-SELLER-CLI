@@ -144,7 +144,7 @@ test('refusal and withdrawal restore idle controls and preserve seven populated 
 
 // A bridge boot with a controllable clock and XHRs: a mint is only answered when the test says so, so
 // the page's own deadline can be advanced without real time passing.
-function mintHarness() {
+function mintHarness(protocol = 'http:') {
   const html = source('index.html');
   const elements = {};
   for (const [, id] of html.matchAll(/\bid="([^"]+)"/g)) {
@@ -197,7 +197,7 @@ function mintHarness() {
       querySelector: () => ({ click() {}, focus() {} }), addEventListener() {},
     },
     window: { addEventListener() {}, scrollTo() {} },
-    location: { protocol: 'http:', hostname: '127.0.0.1', hash: '#bridge=' + 'x'.repeat(43) },
+    location: { protocol, hostname: '127.0.0.1', hash: '#bridge=' + 'x'.repeat(43) },
     history: { replaceState() {} },
     setTimeout: setTimeoutFake,
     clearTimeout: clearTimeoutFake,
@@ -219,6 +219,18 @@ function mintHarness() {
   }
   return { e: elements, minted, calls, posts, advance, send };
 }
+
+test('file:// keeps the bridge inert even with a loopback host and a well-formed fragment', () => {
+  const { e, minted, calls } = mintHarness('file:');
+  assert.equal(e.codexQuestion.value, FIXED_QUESTION);
+  assert.match(e.codexStatus.textContent, /사용할 수 없습니다/);
+  for (const control of [e.codexQuestion, e.codexPreview, e.codexSend, e.codexCancel]) {
+    assert.equal(control.disabled, true);
+    assert.equal(control.click, undefined);
+  }
+  assert.equal(minted.length, 0);
+  assert.equal(calls.length, 0);
+});
 
 test('a mint that never answers times out offline, and its late key can never create', async () => {
   const { e, minted, calls, posts, advance, send } = mintHarness();

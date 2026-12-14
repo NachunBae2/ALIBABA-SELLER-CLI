@@ -317,9 +317,14 @@ test("the local bridge drives one approved Codex question from the real seller s
     askMode = "answer";
   });
 
-  await t.test("the same page opened from file:// is inert and makes no request", async () => {
+  await t.test("the same page opened from file:// is inert and makes no request", async fileTest => {
     const calls = seen.askCalls;
-    await page.navigate(pathToFileURL(join(root, "index.html")).href);
+    try {
+      await page.navigate(pathToFileURL(join(root, "index.html")).href);
+    } catch (error) {
+      if (error.message !== "navigate: net::ERR_BLOCKED_BY_ADMINISTRATOR") throw error;
+      return fileTest.skip("Chromium policy blocks file:// navigation");
+    }
     await waitFor(async () => (await page.evaluate("document.getElementById('codexStatus').textContent")) === unavailable, "file:// notice");
     assert.equal(await page.evaluate("document.getElementById('codexQuestion').disabled"), true);
     assert.equal(await page.evaluate("document.getElementById('codexQuestion').value"), fixed, "the fixed text is still shown");
