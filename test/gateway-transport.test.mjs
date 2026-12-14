@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { readPath, parseArgs } from "../lib/cli.mjs";
-import { read, gatewayInfo, gatewayPassword, SERVER_NAME, RUN_LIMIT_MS } from "../lib/accio_data.mjs";
+import { toolNames, read, gatewayInfo, gatewayPassword, SERVER_NAME, RUN_LIMIT_MS } from "../lib/accio_data.mjs";
 
 // The sleeps and the clock belong to the test: nothing here waits out a real 30 minutes.
 let nowMs = 0;
@@ -186,4 +186,38 @@ test("gateway password comes from the app's own runtime file when the store has 
   assert.equal(got.password, "from-app");
   assert.equal(got.source, "app file");
   assert.equal(gatewayInfo({ ACCIO_HOME: "/nonexistent-account-dir" }), null);
+});
+
+test("a completed gateway failure without rc exits nonzero without retry", async () => {
+  const fetchImpl = fakeFetch({
+    "/mcp/custom/servers": () => registered,
+    "/mcp/proxy": () => toolResult({ state: "done", success: false, stderr: "조회 실패" }),
+  });
+  const got = await read({ command: "ads report", account: "acct", fetchImpl, env: fakeEnv() });
+  const h = harness(() => got);
+  assert.equal(h.called, null);
+  assert.equal(h.code, 1);
+  assert.deepEqual(h.said, ["조회 실패"]);
+});
+
+test("gateway timeout remains active while reading the body", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const fetchImpl = async (_, { signal }) => ({
+    ok: true,
+    async text() {
+      t.mock.timers.tick(30000);
+      signal.throwIfAborted();
+      return JSON.stringify(registered);
+    },
+  });
+  await assert.rejects(toolNames(fetchImpl, info, "fixture"), { name: "AbortError" });
+});
+
+test("gateway diagnostics omit private response bodies", async () => {
+  const fetchImpl = async () => ({ ok: false, status: 502, text: async () => "private-fixture" });
+  await assert.rejects(toolNames(fetchImpl, info, "fixture"), (error) => {
+    assert.match(error.message, /HTTP 502/);
+    assert.doesNotMatch(error.message, /private-fixture/);
+    return true;
+  });
 });

@@ -22,6 +22,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from urllib.parse import parse_qs
 from http_session import aside_command
 
@@ -660,7 +661,7 @@ def main(argv=None):
             for note in res.get('notes', []):
                 print(note, file=sys.stderr)
             code = code or 1
-    mp =os.path.join(out_dir, "manifest.json")
+    mp = prior_manifest_path
     merge_manifest = prior_manifest if a.resume else existing_manifest
     if merge_manifest:  # rerun of some pages into an existing folder: keep valid cached page entries
         done = {p["key"] for p in manifest["pages"]}
@@ -683,8 +684,17 @@ def main(argv=None):
         for page in manifest['pages']
         for value in [page.get('metrics', {}).get('transport', a.transport)]
     })
-    with open(mp, "w", encoding="utf-8") as fh:
-        json.dump(manifest, fh, ensure_ascii=False, indent=1)
+    # Keep the previous resume point intact until the new manifest closes successfully.
+    tmp = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=out_dir, delete=False)
+    try:
+        with tmp as fh:
+            json.dump(manifest, fh, ensure_ascii=False, indent=1)
+        os.replace(tmp.name, mp)
+    finally:
+        try:
+            os.unlink(tmp.name)
+        except FileNotFoundError:
+            pass
     files.append(mp)
     hits = scan(files)
     if hits:

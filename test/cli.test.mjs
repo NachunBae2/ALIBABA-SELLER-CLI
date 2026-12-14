@@ -473,3 +473,8 @@ test("alibaba-data no longer has an 'Accio 기성 도구로 안 됨' blocking ta
   assert.equal(gatewayEligible("store summary", {}), false);
   assert.throws(() => parseArgs(["--transport", "accioo"]), /api\|repl\|auto\|accio/);
 });
+
+test("a missing option value cannot consume the next flag", () => {
+  assert.throws(() => parseArgs(["log", "--days", "--json"]), /--days/);
+  assert.equal(parseArgs(["--text=--한글"]).opt.text, "--한글");
+});
