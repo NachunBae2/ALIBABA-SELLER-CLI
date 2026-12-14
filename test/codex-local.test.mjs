@@ -217,7 +217,8 @@ async function within(promise, ms) {
   try {
     const raced = await Promise.race([promise, new Promise(resolve => {
       timer = setTimeout(() => resolve(pending), ms);
-      timer.unref?.();
+      // A pending approval has no other live handle on Node 22. Keep this
+      // deadline referenced until it wins or the finally block clears it.
     })]);
     return raced === pending ? null : raced;
   } finally {
