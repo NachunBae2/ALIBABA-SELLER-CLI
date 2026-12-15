@@ -1,5 +1,4 @@
 import os
-import shutil
 import unittest
 from pathlib import Path
 
@@ -8,12 +7,11 @@ try:
 except ImportError:
     sync_playwright = None
 
-# Same convention as the node tests (test/seller-bridge-races.test.mjs:16 and friends): CHROMIUM_PATH
-# wins when set, because macOS and Windows ship browsers under names `which("chromium")` never finds.
-CHROMIUM = os.environ.get("CHROMIUM_PATH") or shutil.which("chromium")
+# Match the Node browser tests: opt in explicitly and let launch report invalid paths.
+CHROMIUM = os.environ.get("CHROMIUM_PATH")
 
 
-@unittest.skipUnless(sync_playwright and CHROMIUM, "Requires Playwright and Chromium")
+@unittest.skipUnless(sync_playwright and CHROMIUM, "Requires Playwright and CHROMIUM_PATH")
 class MessageNodeTest(unittest.TestCase):
     def test_escape_discards_only_pending_flow(self):
         root = Path(__file__).resolve().parents[1] / "workspace"
