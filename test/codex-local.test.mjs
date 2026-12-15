@@ -1,3 +1,5 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -605,3 +607,21 @@ test("ask rejects redirected input, unsafe questions and inherited authenticatio
   assert.ok(args.includes('web_search="disabled"'));
   assert.ok(!args.includes(prompt));
 });
+
+for (const [name, instructionSources, failure] of [
+  ["empty", [], null],
+  ["global", [join(homedir(), ".codex", "AGENTS.md")], "globalInstructions"],
+  ["global shorthand", ["~/.codex/AGENTS.md"], "globalInstructions"],
+  ["global override", ["~/.codex/AGENTS.override.md"], "globalOverride"],
+  ["project", [join(cwd, "AGENTS.md")], "thread"],
+  ["nested project", [join(cwd, ".codex", "AGENTS.md")], "thread"],
+  ["missing", undefined, "thread"],
+]) {
+  test(`ask checks instruction sources before sending a question: ${name}`, async () => {
+    const { outcome, sent } = await simulate([item(), done()], {
+      3: { id: 3, result: { ...thread, instructionSources } },
+    });
+    assert.deepEqual(outcome, failure ? { failure } : { answer: "4" });
+    assert.equal(sent.filter(packet => packet.method === "turn/start").length, failure ? 0 : 1);
+  });
+}

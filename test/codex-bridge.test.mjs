@@ -560,3 +560,13 @@ test("old-page random keys and keys from another bridge session never create or 
   assert.equal(askedA, 1);
   assert.equal(askedB, 0);
 });
+
+test("global instructions give the screen and terminal the same actionable failure", async t => {
+  const { bridge, events } = await setup(t, { approve: yes, ask: async () => ({ failure: "globalInstructions" }) });
+  const created = await post(bridge.origin, "/codex/requests", bridge.token, { question });
+  const failed = await waitFor(async () =>
+    (await call(bridge.origin, `/codex/requests/${created.json.id}`, { token: bridge.token })).json,
+  body => body.state === "failed");
+  assert.match(failed.message, /전역 지침.*~\/\.codex\/AGENTS\.md.*이름.*다시/);
+  assert.deepEqual(events.at(-1), { type: "failed", failure: "globalInstructions" });
+});
