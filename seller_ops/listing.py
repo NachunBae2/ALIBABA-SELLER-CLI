@@ -454,7 +454,13 @@ class Listing:
             rows.append({"position":position,"file_name":name,"sha256":hashlib.sha256(image.read_bytes()).hexdigest()})
         if persist:
             with self._db() as cx:
-                cx.execute("INSERT OR REPLACE INTO products(product_key,status,title,updated_at) VALUES(?,?,?,?)", (key,"validated",product["title"],datetime.now(timezone.utc).isoformat()))
+                # Revalidation on retry must preserve a previously accepted remote ID.
+                cx.execute("""INSERT INTO products(product_key,status,title,updated_at) VALUES(?,?,?,?)
+                              ON CONFLICT(product_key) DO UPDATE SET
+                                  status=excluded.status, title=excluded.title,
+                                  updated_at=excluded.updated_at, error=NULL
+                              WHERE products.product_id IS NULL""",
+                           (key,"validated",product["title"],datetime.now(timezone.utc).isoformat()))
                 cx.execute("DELETE FROM images WHERE product_key=?",(key,))
                 cx.executemany("INSERT INTO images(product_key,position,file_name,sha256) VALUES(?,?,?,?)", [(key,x["position"],x["file_name"],x["sha256"]) for x in rows])
         return {"valid":True,"product_key":key,"images":rows,"schema_cache":str(cache)}
@@ -523,7 +529,10 @@ class Listing:
             with self._db() as cx:
                 cx.execute("UPDATE uploads SET status='published_unverified',product_id=? WHERE idempotency_key=?",(product_id,idem))
                 cx.execute("UPDATE products SET status='published_unverified',product_id=? WHERE product_key=?",(product_id,key))
-            check=self._normalize_product_get(self._call("/icbu/product/get",{"product_id":product_id}))
+            try:
+                check=self._normalize_product_get(self._call("/icbu/product/get",{"product_id":product_id}))
+            except Exception as error:
+                raise ListingError("timeout_unverified", "remote product identity was stored but readback was not verified", True, True) from error
             if not self._readback_matches(check,product["title"],product["category_id"],urls):
                 raise ListingError("readback_mismatch","uploaded product readback did not confirm title, category, and every image identity",True,True)
             with self._db() as cx:

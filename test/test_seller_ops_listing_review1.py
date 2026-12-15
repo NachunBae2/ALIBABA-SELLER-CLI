@@ -114,6 +114,27 @@ class Review1Tests(unittest.TestCase):
         self.http.replies=[(200,b'{"result":{"templates":[{"id":"2","carrier":"EMS"}]}}')]
         self.assertEqual(self.listing.shipping("2")["shipping_template_id"],"2")
 
+    def test_rejected_readback_keeps_accepted_product_for_verification(self):
+        folder = self._product()
+        checks = [(200, {"required": []}), (200, {"templates": [{"id": "7", "carrier": "EMS"}]})]
+        self.http.replies = checks + [
+            (200, {"photobank_url": "u", "file_id": "f"}),
+            (200, {"success": True, "product_id": "99"}),
+            (403, {"error": "denied"}),
+        ] + checks
+        with patch.dict(os.environ, {"ALIBABA_SELLER_ALLOW_PUBLISH": "owner-approved"}):
+            with self.assertRaises(ListingError) as caught:
+                self.listing.upload("p1", confirm=True)
+            self.assertTrue(caught.exception.ambiguous)
+            self.assertTrue(folder.is_dir())
+            self.assertFalse((self.listing.root / "failed" / "p1").exists())
+            retry = self.listing.upload("p1", confirm=True)
+        self.assertTrue(retry["duplicate"])
+        self.assertEqual(retry["product_id"], "99")
+        record = self.listing.get("p1")
+        self.assertEqual((record["status"], record["product_id"]), ("published_unverified", "99"))
+        self.assertEqual(sum(urlparse(c[1]).path.endswith("/schema/add") for c in self.http.calls), 1)
+
     def test_xml_and_publish_require_all_three_success_conditions(self):
         folder=self._product()
         replies=[(200,b'{"result":{"required":[]}}'),(200,b'{"result":{"templates":[{"id":"7","carrier":"EMS"}]}}'),(200,b'{"result":{"photobank_url":"u","file_id":"f"}}'),(200,b'{"result":{"success":true,"product_id":"99"}}'),(200,b'{"result":{"title":"Synthetic item","images":[]}}')]
