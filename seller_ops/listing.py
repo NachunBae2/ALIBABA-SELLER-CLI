@@ -481,6 +481,8 @@ class Listing:
         return ET.tostring(root,encoding="unicode")
 
     def upload(self, key, confirm=False, draft=False):
+        if confirm and os.environ.get("ALIBABA_SELLER_ALLOW_PUBLISH") != "owner-approved":
+            raise ListingError("publish_not_allowed", "ALIBABA_SELLER_ALLOW_PUBLISH=owner-approved is required")
         product, folder=self._load_product(key)
         validation=self.validate(key, schema_call=bool(confirm), persist=bool(confirm))
         config=self._read(self.config_file); template=config.get("shipping_template_id")
@@ -488,7 +490,6 @@ class Listing:
         preview_xml=self._xml(product,["photobank://"+x["sha256"] for x in validation["images"]],template)
         preview={"dry_run":True,"product_key":key,"xml":preview_xml,"images":validation["images"]}
         if not confirm: return preview
-        if os.environ.get("ALIBABA_SELLER_ALLOW_PUBLISH") != "owner-approved": raise ListingError("publish_not_allowed", "ALIBABA_SELLER_ALLOW_PUBLISH=owner-approved is required")
         template=self._verify_shipping_template(template)
         operation="draft" if draft else "publish"
         add_path="/icbu/product/schema/add/draft" if draft else "/icbu/product/schema/add"

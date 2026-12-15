@@ -39,6 +39,19 @@ class Review1Tests(unittest.TestCase):
         self.listing._write(self.listing.config_file,{"shipping_template_id":"7"})
         return folder
 
+    def test_confirm_without_owner_gate_never_contacts_schema_or_persists(self):
+        self._product()
+        with patch.dict(os.environ, {"ALIBABA_SELLER_ALLOW_PUBLISH": ""}):
+            for draft in (False, True):
+                with self.subTest(draft=draft):
+                    self.http.replies = [(200, {"required": []})]
+                    with self.assertRaises(ListingError) as caught:
+                        self.listing.upload("p1", confirm=True, draft=draft)
+                    self.assertEqual(caught.exception.code, "publish_not_allowed")
+                    self.assertEqual(len(self.http.calls), 0)
+                    self.assertEqual(self.listing.list()["items"], [])
+                    self.assertFalse(any((self.listing.root / "schema-cache").glob("*.json")))
+
     def test_call_signs_form_and_multipart_text_but_not_file_bytes(self):
         self.http.replies=[(200,b'{"result":{}}')]*4
         with patch("seller_ops.listing.time.time",return_value=1):
