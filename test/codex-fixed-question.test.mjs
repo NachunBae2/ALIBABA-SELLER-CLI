@@ -1,8 +1,11 @@
-// The seller workspace panel may send one fixed synthetic question only. These tests pin that policy
+// The legacy bridge without an agent may send one synthetic question only. These tests pin that policy
 // on the real bridge over a real socket: only ask/approve are fakes, and no Codex process is started.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import * as local from "../lib/codex-local.mjs";
 import { request } from "node:http";
 import { fileURLToPath } from "node:url";
 import { FIXED_QUESTION, allowedQuestion, isFixedQuestion } from "../lib/codex-ask.mjs";
@@ -219,15 +222,25 @@ test("a wrong Host or Origin is refused before the fixed question is accepted", 
   assert.deepEqual(events, []);
 });
 
-// Production must keep the default policy: a permissive allowQuestion here would reopen free questions.
-test("the production createBridge call in codex-local.mjs keeps the fixed-question default", () => {
-  const file = fileURLToPath(new URL("../lib/codex-local.mjs", import.meta.url));
-  const source = readFileSync(file, "utf8");
-  const start = source.indexOf("createBridge({");
-  assert.ok(start !== -1, "codex-local.mjs calls createBridge");
-  const call_ = source.slice(start, source.indexOf("})", start));
-  assert.equal(call_.includes("allowQuestion"), false, "no permissive question policy is passed");
-  // The wired pieces are exactly the existing ones: the isolated runner and the terminal approval.
-  assert.match(call_, /ask: runIsolatedAsk/);
-  assert.match(call_, /approve: terminalApprove/);
+test("production Chat requires pairing and remembers the device across restarts", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "seller-pair-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let prompts = 0;
+  const start = () => local.createSellerBridge({ port: 0, deviceFile: join(dir, "device"),
+    approve: async () => ++prompts === 1 });
+  let bridge = await start();
+  t.after(() => bridge.close());
+  const post = (route, device = "", token = bridge.token) => fetch(bridge.origin + "/codex/" + route, {
+    method: "POST", headers: { "x-seller-bridge": token, "x-seller-device": device,
+      "content-type": "application/json" }, body: JSON.stringify({ label: "ABCDEF" }),
+  });
+  assert.match(await (await fetch(bridge.origin)).text(), /agent.js/);
+  assert.equal((await post("status")).status, 403);
+  const { device } = await (await post("pair")).json();
+  const previous = bridge.token;
+  await bridge.close();
+  bridge = await start();
+  assert.equal((await post("status", device, previous)).status, 403);
+  assert.equal((await post("status", device)).status, 200);
+  assert.equal(prompts, 1);
 });

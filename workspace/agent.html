@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Seller Ops · Chat</title>
+<link rel="stylesheet" href="agent.css">
+<script defer src="agent.js"></script>
+<body>
+<aside>
+  <strong><b>◈</b> Seller Ops</strong>
+  <button id="chatTab" aria-pressed="true">Chat</button>
+  <button id="settingsTab" aria-pressed="false">Settings</button>
+  <nav><small>최근 대화</small><div id="recent"></div></nav>
+  <a href="/demo">모의 데이터 보기 ↗</a>
+</aside>
+<main>
+  <header>
+    <select aria-label="대화 목록" id="list"></select>
+    <span id="connection">연결 대기</span>
+    <button id="fresh">＋ 새 대화</button>
+  </header>
+  <section id="settings" hidden>
+    <h2>연결 설정</h2>
+    <p id="state"></p>
+    <p>Codex 설정은 실행한 터미널의 CODEX_HOME을 따릅니다.</p>
+    <label>샌드박스
+      <select id="sandbox">
+        <option value="danger-full-access">전체 접근</option>
+        <option value="workspace-write">작업 공간 쓰기</option>
+        <option value="read-only">읽기 전용</option>
+      </select>
+    </label>
+    <p>다음 질문부터 적용됩니다. 전체 접근 시 명령과 파일 변경이 확인 없이 실행될 수 있습니다. 연결된 MCP의 권한도 확인하세요.</p>
+    <p>대화는 이 브라우저와 Codex에 저장됩니다. 공용 기기에서 사용하지 마세요.</p>
+    <button id="clear">브라우저 대화 모두 지우기</button>
+  </section>
+  <section id="chat">
+    <div id="log" role="log"></div>
+    <div id="compose">
+      <div id="pairing"><p>이 브라우저에서 명령 실행과 파일 변경을 허용합니다. 터미널에서 화면 번호를 확인하고 코드를 입력하세요.</p><button id="pair">기기 연결</button></div>
+      <div id="notice" role="status"></div>
+      <form>
+        <textarea id="question" aria-label="질문" rows="2" maxlength="16000" placeholder="Codex에게 질문하거나 작업을 요청하세요" disabled></textarea>
+        <footer><button type="button" id="access"></button><button class="primary" id="send" disabled>보내기 ↑</button>
+          <button id="stop" type="button" hidden>■ 중지</button></footer>
+      </form>
+    </div>
+  </section>
+</main>
+</body>
+</html>

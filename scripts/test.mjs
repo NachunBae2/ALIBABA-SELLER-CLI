@@ -15,7 +15,7 @@ try {
   else {
   const tests = readdirSync(path.join(root, "test")).filter(f => f.endsWith(".test.mjs"))
     .sort().map(f => path.join("test", f));
-  for (const args of [["--test", ...tests], ["scripts/test-py.mjs"]]) {
+  for (const args of [["--test", "--test-concurrency=2", ...tests], ["scripts/test-py.mjs"]]) {
     const result = spawnSync(process.execPath, args, { cwd: root, env, stdio: "inherit" });
     if (result.error || result.status !== 0) {
       process.exitCode = result.status || 1;

@@ -1,5 +1,9 @@
 # ALIBABA-SELLER-CLI
 
+## Seller Ops Chat
+
+개인 터미널에서 `node bin/alibaba-seller.mjs codex-local serve`를 실행하고 전용 링크를 연 뒤 기기를 연결합니다. 기본 권한은 **전체 접근**입니다. 첫 질문 전에 Settings에서 권한을 조정할 수 있습니다. [연결 방법과 승인 범위](workspace/DESIGN.md#seller-ops-chat)를 확인하세요.
+
 ## Seller operations area map
 
 `alibaba-ops --company ID <area> <command>` and MCP `<area>_<command>` share one registry. Existing binaries remain unchanged.
