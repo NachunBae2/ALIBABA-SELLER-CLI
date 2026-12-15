@@ -139,6 +139,22 @@ class CoreContracts(unittest.TestCase):
         self.assertEqual(failed["steps"][-1]["attempts"], 1)
         self.assertIn("permanent transport", failed["steps"][-1]["reason"])
 
+    def test_matching_condition_without_then_cannot_activate_a_cycle(self):
+        service = self.service("fallthrough")
+        key = service.flow_create("matching cycle")["id"]
+        service.flow_step_add(key, "condition")
+        service.flow_step_add(key, "condition")
+        steps = service.flow_step_add(key, "ask_missing")["steps"]
+        first, second, end = [step["id"] for step in steps]
+        service.flow_step_update(key, first, config={"when": {"country": "KR"}, "else": end})
+        service.flow_step_update(key, second, config={"then": first, "else": end})
+        with self.assertRaises(OpsError) as caught:
+            service.flow_activate(key)
+        self.assertEqual(caught.exception.error["code"], "invalid_flow")
+        self.assertFalse(service.flow_get(key)["active"])
+        service.flow_step_update(key, first, config={"then": end, "else": end})
+        self.assertTrue(service.flow_activate(key)["active"])
+
     def test_c5_flow_crud_validation_missing_step_and_cycle(self):
         # C-5
         service = self.service("flow")
