@@ -1,4 +1,4 @@
-import shutil
+import os
 import unittest
 from pathlib import Path
 
@@ -7,14 +7,17 @@ try:
 except ImportError:
     sync_playwright = None
 
+# Match the Node browser tests: opt in explicitly and let launch report invalid paths.
+CHROMIUM = os.environ.get("CHROMIUM_PATH")
 
-@unittest.skipUnless(sync_playwright and shutil.which("chromium"), "Requires Playwright and Chromium")
+
+@unittest.skipUnless(sync_playwright and CHROMIUM, "Requires Playwright and CHROMIUM_PATH")
 class MessageNodeTest(unittest.TestCase):
     def test_escape_discards_only_pending_flow(self):
         root = Path(__file__).resolve().parents[1] / "workspace"
         url = "https://seller.test/"
         with sync_playwright() as pw:
-            browser = pw.chromium.launch(executable_path=shutil.which("chromium"))
+            browser = pw.chromium.launch(executable_path=CHROMIUM)
             page = browser.new_page(offline=True)
             page.set_default_timeout(3000)
             for name in ("index.html", "model.js", "app.js", "style.css"):
