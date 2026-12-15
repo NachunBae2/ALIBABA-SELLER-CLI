@@ -528,7 +528,10 @@ class Listing:
             if not re.fullmatch(r"[A-Za-z0-9_-]+",product_id) or str(result.get("success",True)).lower()!="true": raise ListingError("timeout_unverified","schema/add result did not conclusively identify the remote product",True,True)
             with self._db() as cx:
                 cx.execute("UPDATE uploads SET status='published_unverified',product_id=? WHERE idempotency_key=?",(product_id,idem))
-                cx.execute("UPDATE products SET status='published_unverified',product_id=? WHERE product_key=?",(product_id,key))
+                # Replace the previous title only when the new remote ID is known.
+                cx.execute("""UPDATE products SET status='published_unverified', product_id=?,
+                              title=?, updated_at=?, error=NULL WHERE product_key=?""",
+                           (product_id, product["title"], datetime.now(timezone.utc).isoformat(), key))
             try:
                 check=self._normalize_product_get(self._call("/icbu/product/get",{"product_id":product_id}))
             except Exception as error:
@@ -536,7 +539,9 @@ class Listing:
             if not self._readback_matches(check,product["title"],product["category_id"],urls):
                 raise ListingError("readback_mismatch","uploaded product readback did not confirm title, category, and every image identity",True,True)
             with self._db() as cx:
-                cx.execute("UPDATE uploads SET status='uploaded',product_id=? WHERE idempotency_key=?",(product_id,idem)); cx.execute("UPDATE products SET status='uploaded',product_id=? WHERE product_key=?",(product_id,key))
+                cx.execute("UPDATE uploads SET status='uploaded',product_id=? WHERE idempotency_key=?",(product_id,idem))
+                cx.execute("UPDATE products SET status='uploaded' WHERE product_key=? AND product_id=?",
+                           (key, product_id))
             target=self.root/"uploaded"/key
             try: folder.replace(target)
             except OSError:
