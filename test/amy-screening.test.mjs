@@ -128,3 +128,15 @@ test("purchaser with missing order date remains in screening without an invented
   assert.equal(confirmed.reviews.undated[0].month,null);
   assert.deepEqual(confirmed.reviews.distribution,[{score:20,count:1}]);
 });
+
+test("Alibaba UK is displayed as GB without changing the source or accepting other aliases", () => {
+  const raw = {country:"UK"};
+  assert.equal(screeningIdentity(raw).country, "🇬🇧 GB");
+  assert.equal(raw.country, "UK");
+  for (const country of [" uk ", "GB"]) {
+    assert.equal(screeningIdentity({country}).country, "🇬🇧 GB");
+  }
+  for (const country of ["EU", "UKR", "ZZ", "XX"]) {
+    assert.equal(screeningIdentity({country}).country, "미확인");
+  }
+});

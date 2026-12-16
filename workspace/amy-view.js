@@ -64,7 +64,8 @@ QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ
 TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW`.split(/\s+/));
 
 export function screeningIdentity(member) {
-  const code = String(member.country ?? "").trim().toUpperCase();
+  const source = String(member.country ?? "").trim().toUpperCase();
+  const code = source === "UK" ? "GB" : source;
   const flag = countriesISO.has(code)
     ? String.fromCodePoint(...[...code].map(c => 0x1f1e6 + c.charCodeAt(0) - 65)) : "";
   const level = String(member.level ?? "").trim();
