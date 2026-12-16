@@ -92,21 +92,39 @@ function syntheticJudge(db) {
   }};
 }
 
-function localJudge() {
+// Only this fixed-fixture script can extend its own loopback allowlist.
+function rehearsalAllowlist(value) {
+  const allowed = ["127.0.0.1"];
+  if (!value?.trim()) return allowed;
+  for (const part of value.split(",")) {
+    const entry = part.trim();
+    const url = new URL(entry);
+    // Require serialized origins, rejecting even paths that normalize away.
+    if (url.protocol !== "https:" || entry !== url.origin || entry.includes("*"))
+      throw Error("AMY_CHAT_ALLOW 형식 오류");
+    allowed.push(url.origin);
+  }
+  return allowed;
+}
+
+function rehearsalJudge() {
   const {AMY_CHAT_BASE:baseUrl,AMY_CHAT_MODEL:model,AMY_CHAT_API_KEY:apiKey} = process.env;
   if (!baseUrl?.trim() || !model?.trim()) {
     console.error("AMY_CHAT_BASE 및 AMY_CHAT_MODEL 설정 필요");
     process.exitCode=2;
     return;
   }
-  const launch = createChatLauncher({baseUrl,model,apiKey,allowlist:["127.0.0.1"],paid:false});
+  const allowlist = rehearsalAllowlist(process.env.AMY_CHAT_ALLOW);
+  const launch = createChatLauncher({baseUrl,model,apiKey,allowlist,paid:false});
   // Identity transform is confined to the fixed, synthetic conversations above.
-  return amyJudge({model,launch,paid:false,route:"Hermes+Qoder",anonymize:text=>text});
+  const judge = amyJudge({model,launch,paid:false,route:"Hermes+Qoder",anonymize:text=>text});
+  return {judge,target:{hostname:new URL(baseUrl).hostname,model}};
 }
 
 async function main() {
   const db = fixture();
-  const judge = process.argv.includes("--synthetic-judge") ? syntheticJudge(db) : localJudge();
+  const {judge,target} = process.argv.includes("--synthetic-judge")
+    ? {judge:syntheticJudge(db)} : rehearsalJudge() ?? {};
   if (!judge) return;
   const run = await analyze(db,{judge,now:at(31),stopOnFirstConnectionError:true});
   const {people,reviews} = run.confirmed;
@@ -129,7 +147,7 @@ async function main() {
     bulkVerdicts:m.label?.stages.filter(s=>s.stage===8).map(s=>s.verdict) ?? []
   }));
   console.log(JSON.stringify({
-    status:reviews.status, warning:reviews.warning,
+    status:reviews.status, warning:reviews.warning, target,
     pending:reviews.pending.map(row=>({...row,case:ids.get(row.id)})),
     cases:results, distribution:reviews.distribution, top10:reviews.top10.map(summarize),
     shortlist:{
@@ -146,6 +164,6 @@ main().catch(error=>{
     process.exitCode=2;
     return;
   }
-  console.error("리허설 실행 실패 · 로컬 무료 경로와 모델 설정을 확인하세요.");
+  console.error("리허설 실행 실패 · 무료 경로의 허용 목록과 모델 설정을 확인하세요.");
   process.exitCode=1;
 });

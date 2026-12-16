@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {createServer} from "node:http";
 import {once} from "node:events";
 import {spawn} from "node:child_process";
+import {readFileSync} from "node:fs";
 import {createChatLauncher} from "../lib/amy/chat-launcher.mjs";
 import {amyJudge, classify, purposes} from "../lib/amy/funnel.mjs";
 import {current,empty,ingest} from "../lib/amy/ledger.mjs";
@@ -126,8 +127,9 @@ test("aborting the caller signal closes an in-flight HTTP request", {timeout:500
   assert.equal(requests.length,1);
 });
 
-async function run(env,...args) {
-  const child=spawn(process.execPath,["scripts/amy-judge-rehearsal.mjs",...args],{env,stdio:["ignore","pipe","pipe"]});
+const run=(env,...args)=>invoke(env,["scripts/amy-judge-rehearsal.mjs",...args]);
+async function invoke(env,args) {
+  const child=spawn(process.execPath,args,{env,stdio:["ignore","pipe","pipe"]});
   let out="",err="";
   child.stdout.on("data",v=>out+=v);
   child.stderr.on("data",v=>err+=v);
@@ -142,6 +144,60 @@ test("rehearsal refuses missing configuration or an external host",async()=>{
     assert.equal(result.out,"");
     assert.ok(!result.err.includes(key));
   }
+});
+
+// Stub fetch before importing the entry point. Even a broken allowlist cannot dial out.
+function mockRehearsal(base,allow) {
+  const env={AMY_CHAT_BASE:base,AMY_CHAT_MODEL:model,AMY_CHAT_API_KEY:key,AMY_CHAT_ALLOW:allow};
+  return invoke(env,["--input-type=module","--eval",`
+    globalThis.fetch=async (url,options)=>{
+      if (url.origin!==new URL(process.env.AMY_CHAT_BASE).origin) throw Error();
+      const {messages}=JSON.parse(options.body);
+      const ref=JSON.parse(messages[1].content).events[0].ref;
+      const content=JSON.stringify({...${JSON.stringify(label(""))},evidence:ref});
+      return Response.json({choices:[{message:{content}}]});
+    };
+    await import("./scripts/amy-judge-rehearsal.mjs");
+  `]);
+}
+
+test("rehearsal adds exact HTTPS origins and reports only hostname and model",async()=>{
+  const allow="https://other.invalid, https://example.invalid:8443";
+  for(const base of ["https://example.invalid:8443/v1","http://127.0.0.1:8000"]){
+    const {code,out,err}=await mockRehearsal(base,allow);
+    assert.equal(code,0);
+    assert.deepEqual(JSON.parse(out).target,{hostname:new URL(base).hostname,model});
+    assert.doesNotMatch(out+err,/synthetic-key-for-test|other\.invalid|8443\/v1|https?:\/\//);
+  }
+});
+
+test("rehearsal rejects malformed entries and scheme, host or port mismatches before fetch",async()=>{
+  const origin="https://example.invalid";
+  for(const [base,allow] of [
+    ["http://example.invalid",origin],["https://sub.example.invalid",origin],[origin+":8443",origin],
+    ...["http://example.invalid","https://*.invalid","https://user@other.invalid",
+        origin+"/v1",origin+"/a/..",origin+"/",origin+"?key="+key,origin+"#tag"].map(v=>[origin,origin+","+v])
+  ]){
+    const {code,out,err}=await mockRehearsal(base,allow);
+    assert.notEqual(code,0);
+    assert.equal(out,"");
+    assert.ok(!err.includes(key));
+  }
+});
+
+test("production CLI, judge and transport never read the rehearsal allowlist",async()=>{
+  for(const file of ["bin/amy-analysis.mjs","lib/amy/funnel.mjs","lib/amy/chat-launcher.mjs"])
+    assert.doesNotMatch(readFileSync(file,"utf8"),/AMY_CHAT_ALLOW/);
+  const env={AMY_CHAT_ALLOW:"https://example.invalid",AMY_CHAT_BASE:"https://example.invalid",AMY_CHAT_MODEL:model};
+  const {code}=await invoke(env,["--input-type=module","--eval",`
+    import assert from "node:assert/strict";
+    import {amyJudge} from "./lib/amy/funnel.mjs";
+    import {createChatLauncher} from "./lib/amy/chat-launcher.mjs";
+    assert.equal(amyJudge(),null);
+    assert.throws(()=>createChatLauncher({baseUrl:process.env.AMY_CHAT_BASE,model:process.env.AMY_CHAT_MODEL,
+      paid:false,allowlist:["127.0.0.1"]}),/허용 목록 밖/);
+  `]);
+  assert.equal(code,0);
 });
 
 const names = rows=>rows.map(r=>r.case);
