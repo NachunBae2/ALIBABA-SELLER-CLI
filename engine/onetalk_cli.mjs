@@ -62,6 +62,27 @@ function decodeCard(value) {
   try { return JSON.parse(value); } catch { return value; }
 }
 
+// Only expose known scalar markers. Never spread the extension or the operator's login.
+function responseMarkers(m) {
+  const info = m.extension?.basicMessageInfo ?? {};
+  const params = info.extParams ?? {};
+  const scalar = value => typeof value === "string" ? mask(value.replace(/((?:https?:)?\/\/[^?#\s]+)[?#]\S*/gi, "$1")) :
+    typeof value === "boolean" || typeof value === "number" ? value : null;
+  return {
+    auto_reply: scalar(m.autoReply),
+    basic_auto_reply: scalar(info.autoReply),
+    entrance_source: scalar(info.entranceSource),
+    auto_reception: scalar(params.autoReception),
+    auto_reception_type: scalar(params.autoReceptionType),
+    auto_reception_sub_type: scalar(params.autoReceptionSubType),
+    auto_quote: scalar(params.autoQuote),
+    auto_rcpt_buyer_display_text: scalar(params.autoRcptBuyerDisplayText),
+    auto_rcpt_buyer_display_icon: scalar(params.autoRcptBuyerDisplayIcon),
+    has_operate_login_id: !!String(info.operateLoginId ?? "").trim(),
+    operation_type: scalar(params.operationType)
+  };
+}
+
 // Preserve field boundaries in the export, flatten only the readable summary.
 function exportMessage(m) {
   const type = Number(m.messageType);
@@ -99,7 +120,7 @@ function exportMessage(m) {
   else if (type === TYPES.card || type === TYPES.product || card.productId != null ||
     Object.values(card).some(value => value && typeof value === "object")) kind = "card";
   const body = message.body || parts.join(" · ");
-  return { ...message, messageType: m.messageType, kind, card: hasCard ? card : null, productId: productId ?? productIds,
+  return { ...message, markers: responseMarkers(m), messageType: m.messageType, kind, card: hasCard ? card : null, productId: productId ?? productIds,
     body, preview: Array.from(body).slice(0, 300).join("") };
 }
 
@@ -488,7 +509,8 @@ async function verifyWrite(req, r, conv, inquiry, deps) {
 export async function run(op, req, r, deps = {}) {
   if (op === "export") return exportInquiries(req, {
     inquiryPages: inquiryPages(r), conversationPages: conversationPages(r),
-    inquiryKey, senderKeys: SENDER_IDS, history: async conv => (await history(r, conv)).map(exportMessage)
+    inquiryKey, senderKeys: SENDER_IDS, history: async conv => (await history(r, conv)).map(m =>
+      req.privateRaw ? { ...exportMessage(m), raw: m } : exportMessage(m))
   });
   if (op === "inquiries") {
     const size = Number(req.size) || 20, first = Number(req.page) || 1, all = !!req.all;

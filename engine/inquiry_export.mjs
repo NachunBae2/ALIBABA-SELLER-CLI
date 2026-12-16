@@ -22,24 +22,26 @@ async function cached(path) {
 }
 
 // A fresh run invalidates old checkpoints even if interrupted before overwriting them.
-async function checkpoints(out, account, resume) {
+async function checkpoints(out, account, resume, privateRaw) {
   const manifest = join(out, ".inquiry-run.json");
   let run = resume && await cached(manifest);
   if (run && run.account !== digest(account)) throw new Error("--resume 계정 불일치");
-  if (run?.version !== 2) {
-    run = { version: 2, account: digest(account), id: randomUUID() };
+  if (run && !!run.privateRaw !== privateRaw) throw new Error("--resume 원본 보존 옵션 불일치");
+  if (run?.version !== 3) {
+    run = { version: 3, privateRaw, account: digest(account), id: randomUUID() };
     await save(manifest, JSON.stringify(run));
   }
-  const dir = join(out, "conversations");
+  const dir = join(out, privateRaw ? "private-conversations" : "conversations");
   await mkdir(dir, { recursive: true, mode: 0o700 });
   return async (conv, history) => {
     const path = join(dir, digest([account, conv.cid, conv.contactAliId]) + ".json");
     const saved = resume && await cached(path);
-    if (saved?.run === run.id && Array.isArray(saved.messages)) return saved.messages;
+    if (saved?.run === run.id && Array.isArray(saved.messages) &&
+      (!privateRaw || saved.messages.every(m => m.raw && m.raw.messageId === m.message_id))) return saved.messages;
     const messages = (await history(conv)).map(m => ({
-      message_id: m.messageId, message_type: m.messageType, send_type: m.sendType,
+      message_id: m.messageId, message_type: m.messageType, send_type: m.sendType ?? null, ...m.markers,
       send_time: m.sendTime, is_auto_reply: m.isAutoReply, body: m.body, preview: m.preview,
-      kind: m.kind, product_id: m.productId, card: m.card
+      kind: m.kind, product_id: m.productId, card: m.card, ...(privateRaw ? { raw: m.raw } : {})
     }));
     await save(path, JSON.stringify({ run: run.id, messages }));
     return messages;
@@ -74,11 +76,11 @@ async function collect(jobs, limit, load) {
   return completed;
 }
 
-export async function exportInquiries({ account, out, concurrency = 10, resume, excludeSystem = false }, source) {
+export async function exportInquiries({ account, out, concurrency = 10, resume, excludeSystem = false, privateRaw = false }, source) {
   if (!out || !account || !Number.isInteger(concurrency) || concurrency < 1 || concurrency > 10)
     throw new Error("export: --account, --out, --concurrency 1~10 확인");
   await mkdir(out, { recursive: true, mode: 0o700 });
-  const load = await checkpoints(out, account, resume);
+  const load = await checkpoints(out, account, resume, privateRaw);
   const byAccount = new Map();
   for await (const rows of source.conversationPages) {
     for (const c of rows) {
@@ -122,6 +124,10 @@ export async function exportInquiries({ account, out, concurrency = 10, resume, 
     incomplete_conversations: [...jobs.keys()].filter(key => !completed.has(key)),
     unmatched_inquiries: mapping.filter(row => row.conversation_key == null).map(row => row.inquiry_id)
   };
+  if (privateRaw) {
+    await save(join(out, "messages-private-raw.jsonl"), jsonl(messages.map(m => m.raw)));
+    for (const m of messages) delete m.raw;
+  }
   await save(join(out, "messages-unique.jsonl"), jsonl(messages));
   await save(join(out, "inquiry-messages.jsonl"), jsonl(links));
   await save(join(out, "inquiry-map.jsonl"), jsonl(mapping));
