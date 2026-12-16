@@ -7,7 +7,7 @@ button:hover,button[aria-pressed=true] { background:#dfefeb; color:var(--green) 
 button:disabled { opacity:.55; cursor:default }
 button.primary { background:var(--green); border-color:transparent; color:white }
 aside { display:flex; flex-direction:column; width:246px; background:#f4f7f6; border-right:1px solid var(--line); padding:22px 16px; gap:6px }
-strong { font-size:20px; margin:0 10px 28px }
+aside strong { font-size:20px; margin:0 10px 28px }
 b { color:var(--green) }
 aside button, #access { background:none; border:none; text-align:left }
 nav { margin:28px 0; overflow:auto }
@@ -33,7 +33,7 @@ article { margin-bottom:26px }
 article b { display:block; font-size:14px; margin-bottom:8px }
 .user { white-space:pre-wrap; margin:0 0 20px auto; padding:10px 16px; border-radius:16px 16px 3px 16px; width:fit-content; max-width:85%; background:#e6f3f0 }
 details,.approval { border:1px solid var(--line); border-radius:12px; padding:10px 14px; margin:10px 0; font-size:14px }
-summary { cursor:pointer; color:#53646b }
+summary { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; cursor:pointer; color:#53646b }
 pre { font:inherit; white-space:pre-wrap; margin:8px 0; max-height:35vh; overflow:auto }
 details pre { font:13px/1.6 monospace }
 .approval { background:#fffbf2; border-color:#ecd6a6; padding:16px }
@@ -42,7 +42,7 @@ details pre { font:13px/1.6 monospace }
 @media(max-width:760px) {
   body { flex-direction:column; font-size:14px }
   aside { flex-direction:row; align-items:center; width:100%; padding:8px 12px }
-  strong { margin:0 auto 0 0; font-size:17px }
+  aside strong { margin:0 auto 0 0; font-size:17px }
   nav,aside a { display:none }
   header { padding:8px 12px; gap:6px }
   #connection { font-size:11px }
@@ -54,4 +54,13 @@ details pre { font:13px/1.6 monospace }
   form { padding:8px }
   textarea { font-size:16px }
 }
-.answer { white-space:pre-wrap }
+.answer { overflow-wrap:anywhere }
+.answer :is(p,ul,ol,pre,table) { margin:8px 0 }
+.answer :is(ul,ol) { padding-left:1.4em }
+.answer table { display:block; overflow-x:auto; border-collapse:collapse; font-size:14px }
+.answer :is(th,td) { padding:5px 14px; border:1px solid var(--line); white-space:nowrap }
+.answer th,.answer code,.answer pre { background:#eff5f4 }
+.answer code { font-size:.9em; padding:2px 4px; border-radius:4px }
+.answer pre { padding:12px; white-space:pre }
+.answer a { color:var(--green) }
+#log .answer h2 { margin:12px 0; text-align:left }

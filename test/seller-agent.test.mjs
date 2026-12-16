@@ -59,3 +59,28 @@ test('free text streams with global instructions, resumes and relays command and
     assert.ok(answer.endsWith(expected));
   }
 });
+
+test('paired agent receives CLI read usage separately from approval-only actions', async t => {
+  const {post,pair} = await setup(t);
+  await pair();
+  const response = await post('turn',{question:'instructions'});
+  const events = (await response.text()).trim().split('\n').map(line => JSON.parse(line));
+  const instructions = events.find(e => e.type === 'message').text;
+  const [reads, writes] = instructions.split('Immediately before ANY external change');
+  const {execFileSync} = await import('node:child_process');
+  const help = execFileSync(process.execPath,['bin/alibaba-seller.mjs','--help'],{encoding:'utf8'});
+  const reports = help.split('읽기·분석 명령')[1].split('\n\n')[0].split('\n').slice(1);
+  assert.ok(reports.length > 70);
+  for (const row of reports) assert.ok(reads.includes(row.trim()), row);
+  for (const cmd of ['session status','auth status','auth check-consent','logistics coverage','logistics ems',
+    'minisite pages','buyer','conversations','messages','inspect','draft','inquiries','template list',
+    'tags list','log','flow list','dump','pages','bundle list','combine compare']) {
+    assert.ok(reads.split('\n').some(line => line.startsWith(cmd+' ')), cmd);
+  }
+  assert.match(reads,/--account "\$SELLER_ACCOUNT"/);
+  assert.match(reads,/kr.*login ID/);
+  for (const cmd of ['reply','mark-read','template send','auth refresh','flow run']) {
+    assert.ok(!reads.split('\n').some(line => line.startsWith(cmd+' ')), cmd);
+    assert.ok(writes.includes(cmd), cmd);
+  }
+});

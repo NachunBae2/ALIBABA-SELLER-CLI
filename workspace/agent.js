@@ -6,6 +6,15 @@
     if (className) node.className = className;
     return node;
   };
+  // Keep raw HTML inert and prevent remote images from loading on render.
+  const markdown = window.markdownit({ html: false, breaks: true });
+  markdown.renderer.rules.image = (tokens, index) => markdown.utils.escapeHtml(tokens[index].content);
+  markdown.validateLink = url => /^https?:\/\//i.test(url);
+  markdown.renderer.rules.link_open = (tokens, index, options, env, renderer) => {
+    tokens[index].attrSet('target', '_blank');
+    tokens[index].attrSet('rel', 'noopener noreferrer');
+    return renderer.renderToken(tokens, index, options);
+  };
   const link = new URLSearchParams(location.hash.slice(1)).get('bridge') || sessionStorage.bridge;
   history.replaceState(null, '', '/');
   if (link) sessionStorage.bridge = link;
@@ -118,6 +127,7 @@
     article.append(create('div', turn.question, 'user'), create('b', '◈  Codex'));
     log.append(article);
     const parts = new Map();
+    const sources = new Map();
     function update(event) {
       if (event.type === 'approval') {
         article.append(card(event));
@@ -134,10 +144,16 @@
       }
       if (tool) {
         const status = ({ running: '실행 중', completed: '완료', failed: '실패' })[event.status] || event.status;
-        part.replaceChildren(create('summary', status + ' · ' + event.title),
-          create('pre', [event.input, event.output].filter(Boolean).join('\n')));
-      } else if (event.type === 'delta') part.append(event.text);
-      else part.textContent = event.text;
+        const title = event.title.replace(/\s+/g, ' ').trim()
+          .replace(/^node bin\/alibaba-seller\.mjs /, 'alibaba-seller ');
+        const short = title.length > 60 ? title.slice(0, 59) + '…' : title;
+        part.replaceChildren(create('summary', status + ' · ' + short),
+          create('pre', [event.title, event.input, event.output].filter(Boolean).join('\n')));
+      } else {
+        const source = event.type === 'delta' ? (sources.get(key) || '') + event.text : event.text;
+        sources.set(key, source);
+        part.innerHTML = markdown.render(source);
+      }
     }
     turn.events.forEach(update);
     return update;
