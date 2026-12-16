@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { fork, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { agentTurn } from '../lib/codex-agent.mjs';
 import { createBridge } from '../lib/codex-bridge.mjs';
 
 async function setup(t, host) {
@@ -18,6 +20,25 @@ async function setup(t, host) {
   return {post,pair};
 }
 
+test('denial interrupts the exact turn and drops any further model output', async () => {
+  for (const question of ['답장 작성','patch','pwd']) {
+    const child = fork('test/fixtures/seller-agent.mjs', [], {silent:true,env:{}});
+    const closed = once(child,'close');
+    const received = [], events = [];
+    child.on('message', packet => received.push(packet));
+    const dynamic = question.startsWith('답장');
+    await agentTurn({question, threadId:'thread-A', permission:dynamic?'auto':'ask'}, {
+      signal:new AbortController().signal, launch:()=>child,
+      emit:event=>events.push(event), decide:async()=>false,
+    });
+    await closed;
+    assert.equal(dynamic ? received[0].result.success : received[0].result.decision, dynamic ? false : 'decline');
+    assert.deepEqual(received[1], {method:'turn/interrupt',params:{threadId:'thread-A',turnId:'T'}});
+    assert.equal(events.at(-1).type,'done');
+    assert.ok(!events.some(e => e.type==='delta' && ['false','decline'].includes(e.text)));
+  }
+});
+
 test('agent refuses non-loopback binding',async t=>{
   await assert.rejects(setup(t,'0.0.0.0'),/loopback/);
 });
@@ -29,10 +50,10 @@ test('free text streams with global instructions, resumes and relays command and
   const {post,pair}=await setup(t);
   await pair();
   let threadId;
-  for (const [question,accept,expected] of [['문의 분석\n해 줘',true,'start 문의 분석\n해 줘accept'],['patch',false,'resume patchdecline'],['답장 작성',false,'false']]) {
+  for (const [question,accept,expected] of [['문의 분석\n해 줘',true,'start 문의 분석\n해 줘accept'],['patch',false,'resume patch'],['답장 작성',false,'발송 전에 검토해 주세요.']]) {
     const response = await post('turn',{question,threadId,permission:question.startsWith('답장')?'auto':'ask'});
     assert.equal(response.status,200);
-    let buffer='',answer='',approved=false,done=false,tool=false,mcp=false;
+    let buffer='',answer='',approved=false,done=false,tool=false,mcp=false,decision;
     for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
       buffer+=chunk;
       const lines=buffer.split('\n');
@@ -50,7 +71,12 @@ test('free text streams with global instructions, resumes and relays command and
           assert.equal((await decide()).status,409);
           approved=true;
         }
-        if(event.type==='done') done=true;
+        if(event.type==='decision') decision=event.accept;
+        if(event.type==='done') {
+          assert.equal(decision,accept);
+          assert.equal(Boolean(event.denied),!accept);
+          done=true;
+        }
       }
     }
     assert.equal(threadId,'thread-A');

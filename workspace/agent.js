@@ -132,10 +132,9 @@
         try {
           const response = await post('decision', { id: event.id, accept });
           if (!response.ok) throw Error();
-          event.outcome = accept ? '승인됨' : '거절됨';
-          delete event.id;
-          node.replaceWith(card(event));
-        } catch { $('notice').textContent = '승인 처리 결과를 확인할 수 없습니다.'; }
+        } catch {
+          if (!event.outcome) $('notice').textContent = '승인 처리 결과를 확인할 수 없습니다.';
+        }
       };
     }
     return node;
@@ -155,10 +154,23 @@
     article.append(create('time', stamp(turn.start, 'medium')), create('div', turn.question, 'user'), steps);
     log.append(article);
     const parts = new Map();
+    const approvals = new Map();
     const sources = new Map();
     function update(event) {
       if (event.type === 'approval') {
-        article.append(card(event));
+        const node = card(event);
+        if (event.id) approvals.set(event.id, { event, node });
+        article.append(node);
+        return;
+      }
+      if (event.type === 'decision') {
+        const pending = approvals.get(event.id);
+        if (pending) {
+          pending.event.outcome = event.accept ? '승인됨' : '거절됨';
+          delete pending.event.id;
+          pending.node.replaceWith(card(pending.event));
+          approvals.delete(event.id);
+        }
         return;
       }
       const tool = event.type === 'tool';
@@ -288,7 +300,13 @@
           const entry = JSON.parse(line);
           if (entry.type === 'running') { running = entry.id; controls(); }
           else if (entry.type === 'thread') selected.threadId = entry.threadId;
-          else if (entry.type === 'done') done = true;
+          else if (entry.type === 'decision') update(entry);
+          else if (entry.type === 'done') {
+            if (entry.denied && !turn.events.some(e => e.outcome === '거절됨')) {
+              append({ type: 'message', id: 'denied', text: '승인 조건을 충족하지 않아 작업을 중지했습니다.' });
+            }
+            done = true;
+          }
           else if (entry.type === 'stopped') { append({ text: '중지됨' }); done = true; }
           else if (entry.type === 'error') throw Error();
           else append(entry);

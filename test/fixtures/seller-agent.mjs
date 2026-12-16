@@ -3,6 +3,7 @@ const send = value => console.log(JSON.stringify(value));
 let instructions, context, mode, sandbox, policy;
 for await (const line of createInterface({ input: process.stdin })) {
   const {id, method, params, result} = JSON.parse(line);
+  if (method === 'turn/interrupt') process.send?.({method, params});
   const reply = result => send({id,result});
   if (method === 'initialize') reply({});
   if (method === 'account/read') reply({account:{type:'chatgpt'}});
@@ -56,6 +57,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
   }
   if (!method && id === 8) {
+    process.send?.({result});
     send({method:'item/agentMessage/delta',params:{...context,itemId:'a',delta:result.decision ?? String(result.success)}});
     send({method:'turn/completed',params:{...context,turn:{id:'T',status:'completed'}}});
   }
