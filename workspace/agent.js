@@ -118,7 +118,13 @@
   function card(event) {
     const node = create('div', '', 'approval');
     const title = create('b', event.title);
-    node.append(title, create('pre', event.preview));
+    node.append(title);
+    const preview = create('pre', event.preview);
+    if (event.summary) {
+      const details = create('details');
+      details.append(create('summary', '원문 명령'), preview);
+      node.append(create('div', event.summary), details);
+    } else node.append(preview);
     if (!event.id) {
       title.append(' · ' + (event.outcome || '종료됨'));
       return node;

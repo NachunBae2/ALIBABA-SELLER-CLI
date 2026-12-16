@@ -524,6 +524,8 @@ def main(argv=None):
         except secret_store.StoreError as e:
             print("오류: %s" % e, file=sys.stderr)
             return e.code
+        if st["session"] == "valid" and re.fullmatch(r"kr[A-Za-z0-9_-]+", acc["loginId"]):
+            st["loginId"] = acc["loginId"]
         print(json.dumps({"account": a.account, **st}, ensure_ascii=False))
         return {"valid": 0, "expired": EXIT_SESSION, "none": EXIT_SESSION, "wrong_account": EXIT_ACCOUNT}.get(st["session"], 1)
     want = None if a.pages == "all" else {k.strip() for k in a.pages.split(",") if k.strip()}

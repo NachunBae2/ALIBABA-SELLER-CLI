@@ -199,6 +199,14 @@ class Stored(unittest.TestCase):
             code = raw.main(["--account", "fixture", "--config", self.cfg, *args])
         return code, out.getvalue(), err.getvalue()
 
+    def test_status_only_displays_verified_kr_id(self):
+        for login, state, expected in [("kr_demo", "valid", "kr_demo"), ("kr_demo", "wrong_account", None),
+                                       ("kr@example.org", "valid", None)]:
+            with open(self.cfg, "w") as fh:
+                json.dump({"fixture": {"loginId": login}}, fh)
+            with patch.object(cs, "session_status", return_value={"session": state}):
+                self.assertEqual(json.loads(self.run_main("--session-status")[1]).get("loginId"), expected)
+
     def test_login_and_status_never_print_values(self):
         with patch.object(bc, "read_profile", return_value=SIGNED_IN):
             code, out, err = self.run_main("--browser-login", "chrome", "--profile", "Default")

@@ -11,7 +11,7 @@ fixture = """
 import { createBridge } from './lib/codex-bridge.mjs';
 import { spawn } from 'node:child_process';
 const bridge = await createBridge({root:'workspace',agent:{accountsFile:process.env.FIXTURE,
-  launch:account=>spawn(process.execPath,['test/fixtures/seller-agent.mjs'],{env:{SELLER_ACCOUNT:account}})}});
+  launch:()=>spawn(process.execPath,['test/fixtures/seller-agent.mjs'],{env:{}})}});
 process.stdout.write(bridge.url+'\\n');
 process.stdin.on('end',async()=>await bridge.close()).resume();
 """
@@ -54,6 +54,7 @@ def exercise(browser, width, height, folder):
         page.wait_for_selector('.answer table')
         page.wait_for_selector('#send')
         answer = page.locator('.answer').first
+        assert 'Studio Seoul 계정' in answer.inner_text()
         assert answer.locator('tbody tr').count() == 2
         assert answer.locator('strong').inner_text() == '3건'
         assert answer.locator('li code').inner_text() == '--unread'
@@ -86,6 +87,15 @@ def exercise(browser, width, height, folder):
         sidebar()
         page.click('#fresh')
         page.select_option('#permission', 'ask')
+        ask('폴더 확인')
+        page.wait_for_selector('.approval button')
+        assert '파일·폴더 정보 조회 · /sample/reports' in page.inner_text('.approval')
+        assert not page.locator('.approval pre').is_visible()
+        capture('command')
+        page.click('.approval summary')
+        assert 'ls -ld' in page.inner_text('.approval pre')
+        page.get_by_text('거절', exact=True).click()
+        page.wait_for_selector('#send')
         ask('patch')
         page.wait_for_selector('.approval button')
         page.click('#stop')

@@ -59,6 +59,7 @@ details pre { font:13px/1.6 monospace }
 .meta svg { width:15px }
 .approval { border:1px solid var(--line); box-shadow:var(--shadow); border-radius:18px; padding:18px; margin:14px 0 }
 .approval b { color:var(--accent) }
+.approval { overflow-wrap:anywhere }
 .approval pre { background:var(--side); border-radius:10px; padding:12px; font-size:14px }
 .approval button { display:inline-block; padding:7px 24px; margin:6px 8px 0 0; background:var(--soft) }
 .approval .primary,#send,#stop { background:var(--ink); color:var(--bg) }

@@ -5,9 +5,9 @@ import { once } from 'node:events';
 import { agentTurn } from '../lib/codex-agent.mjs';
 import { createBridge } from '../lib/codex-bridge.mjs';
 
-async function setup(t, host) {
+async function setup(t, host, accountsFile) {
   const bridge = await createBridge({root:'workspace',host,
-    agent:{launch:account=>spawn(process.execPath,['test/fixtures/seller-agent.mjs'],{env:{SELLER_ACCOUNT:account}})}});
+    agent:{accountsFile,launch:account=>spawn(process.execPath,['test/fixtures/seller-agent.mjs'],{env:{SELLER_ACCOUNT:account}})}});
   t.after(()=>bridge.close());
   const headers = {'content-type':'application/json',origin:bridge.origin,'x-seller-bridge':bridge.token};
   const post = (path,body={})=>fetch(bridge.origin+'/codex/'+path,{method:'POST',headers,body:JSON.stringify(body)});
@@ -19,6 +19,38 @@ async function setup(t, host) {
   }
   return {post,pair};
 }
+
+for (const threadId of [undefined,'thread-A']) test('explicit account without shell inheritance on '+(threadId?'resume':'start'),async()=>{
+  const child = fork('test/fixtures/seller-agent.mjs', [], {silent:true,env:{TRACE:'1'}});
+  const packets = [];
+  child.on('message', p=>packets.push(p));
+  const closed = once(child,'close');
+  const question = threadId ? 'options read 지난주 신규문의·주문·광고비 표' : 'options read 로그인 상태와 로그인 아이디 확인';
+  await agentTurn({question,threadId,permission:'read',account:'Sample Store'},{
+    signal:new AbortController().signal, launch:()=>child, emit:()=>{},
+  });
+  await closed;
+  const [thread,turn] = packets;
+  assert.equal(thread.method,threadId?'thread/resume':'thread/start');
+  const rules = thread.params.developerInstructions;
+  assert.match(rules,/session status --account 'Sample Store'/);
+  assert.match(rules,/weekly --account 'Sample Store'/);
+  assert.ok(Buffer.byteLength(rules) < 3000);
+  assert.match(rules,/Immediately before ANY external change/);
+  assert.doesNotMatch(rules,/SELLER_ACCOUNT/);
+  assert.equal(turn.method,'turn/start');
+  assert.match(turn.params.input.at(-1).text,/Sample Store/);
+});
+
+test('reject unknown account before launch',async t=>{
+  const {post,pair}=await setup(t,undefined,'test/fixtures/seller-accounts.json');
+  await pair();
+  assert.equal((await post('turn',{question:'instructions',account:'unknown'})).status,400);
+  assert.equal((await post('turn',{question:'instructions',account:'Sample Store\nother'})).status,400);
+  const response = await post('turn',{question:'instructions',account:'Sample Store'});
+  assert.equal(response.status,200);
+  assert.match(await response.text(),/session status --account 'Sample Store'/);
+});
 
 test('denial interrupts the exact turn and drops any further model output', async () => {
   for (const question of ['답장 작성','patch','pwd']) {
@@ -103,7 +135,7 @@ test('paired agent receives CLI read usage separately from approval-only actions
     'tags list','log','flow list','dump','pages','bundle list','combine compare']) {
     assert.ok(reads.split('\n').some(line => line.startsWith(cmd+' ')), cmd);
   }
-  assert.match(reads,/--account "\$SELLER_ACCOUNT"/);
+  assert.match(reads,/No account selected. Ask for the account key/);
   assert.match(reads,/kr.*login ID/);
   for (const cmd of ['reply','mark-read','template send','auth refresh','flow run']) {
     assert.ok(!reads.split('\n').some(line => line.startsWith(cmd+' ')), cmd);
