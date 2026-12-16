@@ -298,3 +298,42 @@ test("private raw is explicit, separate, owner-only and preserved across resume"
   assert.deepEqual(lines(out, raw), rows);
   await assert.rejects(exportTo(w, out, { resume: true }), /옵션 불일치/);
 });
+
+test("masked export keeps separate OneTalk response markers and only login presence across resume", async t => {
+  const out = folder(t), w = mock();
+  w.r.inquiries = async () => ({ items: inquiries.slice(0, 1), total: 1 });
+  const rows = [
+    { messageId: "1", messageType: 1, messageSendType: "send", autoReply: false, content: body,
+      extension: { basicMessageInfo: { autoReply: true, entranceSource: "AIVisitorReception",
+        operateLoginId: "operator-private", extParams: {
+          autoReception: true, autoReceptionType: "AI", autoReceptionSubType: "first", autoQuote: false,
+          autoRcptBuyerDisplayText: "help@example.org?", autoRcptBuyerDisplayIcon: "https://example.org/icon?token=private",
+          operationType: "reply", other: "secret-field"
+        } } } },
+    { messageId: "2", messageType: 9999, messageSendType: "system" },
+    { messageId: "3", messageType: 1, extension: { basicMessageInfo: { autoReply: false,
+      extParams: { autoQuote: 0, autoReception: false, operationType: { name: "secret-field" } } } } }
+  ];
+  w.r.messages = async () => ({ rows });
+  await exportTo(w, out);
+  const messages = lines(out, "messages-unique");
+  const expected = {
+    send_type: "send", is_auto_reply: false, auto_reply: false, basic_auto_reply: true,
+    entrance_source: "AIVisitorReception", auto_reception: true, auto_reception_type: "AI",
+    auto_reception_sub_type: "first", auto_quote: false, has_operate_login_id: true,
+    auto_rcpt_buyer_display_text: "[email]?", auto_rcpt_buyer_display_icon: "https://example.org/icon",
+    operation_type: "reply"
+  };
+  for (const [key, value] of Object.entries(expected)) {
+    assert.equal(messages[0][key], value, key);
+    assert.equal(messages[1][key], key === "send_type" ? "system" : key === "has_operate_login_id" ? false : null, key);
+  }
+  assert.equal(messages[2].auto_quote, 0);
+  assert.equal(messages[2].auto_reception, false);
+  assert.equal(messages[2].basic_auto_reply, false);
+  assert.equal(messages[2].operation_type, null);
+  assert.doesNotMatch(JSON.stringify(messages), /operator-private|secret-field|token=|@example/);
+  w.r.messages = async () => { throw new Error("unexpected fetch"); };
+  await exportTo(w, out, { resume: true });
+  assert.deepEqual(lines(out, "messages-unique"), messages);
+});

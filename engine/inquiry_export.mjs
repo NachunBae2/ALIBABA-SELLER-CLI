@@ -27,8 +27,8 @@ async function checkpoints(out, account, resume, privateRaw) {
   let run = resume && await cached(manifest);
   if (run && run.account !== digest(account)) throw new Error("--resume 계정 불일치");
   if (run && !!run.privateRaw !== privateRaw) throw new Error("--resume 원본 보존 옵션 불일치");
-  if (run?.version !== 2) {
-    run = { version: 2, privateRaw, account: digest(account), id: randomUUID() };
+  if (run?.version !== 3) {
+    run = { version: 3, privateRaw, account: digest(account), id: randomUUID() };
     await save(manifest, JSON.stringify(run));
   }
   const dir = join(out, privateRaw ? "private-conversations" : "conversations");
@@ -39,7 +39,7 @@ async function checkpoints(out, account, resume, privateRaw) {
     if (saved?.run === run.id && Array.isArray(saved.messages) &&
       (!privateRaw || saved.messages.every(m => m.raw && m.raw.messageId === m.message_id))) return saved.messages;
     const messages = (await history(conv)).map(m => ({
-      message_id: m.messageId, message_type: m.messageType, send_type: m.sendType,
+      message_id: m.messageId, message_type: m.messageType, send_type: m.sendType ?? null, ...m.markers,
       send_time: m.sendTime, is_auto_reply: m.isAutoReply, body: m.body, preview: m.preview,
       kind: m.kind, product_id: m.productId, card: m.card, ...(privateRaw ? { raw: m.raw } : {})
     }));
