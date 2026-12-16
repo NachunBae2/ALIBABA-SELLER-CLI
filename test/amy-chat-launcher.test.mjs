@@ -126,8 +126,8 @@ test("aborting the caller signal closes an in-flight HTTP request", {timeout:500
   assert.equal(requests.length,1);
 });
 
-async function run(env) {
-  const child=spawn(process.execPath,["scripts/amy-judge-rehearsal.mjs"],{env,stdio:["ignore","pipe","pipe"]});
+async function run(env,...args) {
+  const child=spawn(process.execPath,["scripts/amy-judge-rehearsal.mjs",...args],{env,stdio:["ignore","pipe","pipe"]});
   let out="",err="";
   child.stdout.on("data",v=>out+=v);
   child.stderr.on("data",v=>err+=v);
@@ -144,37 +144,87 @@ test("rehearsal refuses missing configuration or an external host",async()=>{
   }
 });
 
-test("eight synthetic chats flow through labeling, scoring, tie order and independent shortlists",async t=>{
-  const {baseUrl,requests}=await local(t,(res,{body},n)=>{
-    const {events}=JSON.parse(body.messages[1].content);
-    const messages=events.filter(e=>e.kind==="messages");
-    const x=label(messages[0].ref);
-    const add=(stage,i,verdict="confirmed")=>x.stages.push({stage,ref:messages[i].ref,sentence:1,reason:"fixture",verdict});
-    if (n<=6) add(4,1);
-    if (n===1||n===2||n===7) {
-      add(7,2);
-      x.signals.push("후속 문의");
-    }
-    if(n<=2)add(8,2,n===1?"confirmed":"inferred");
-    if(n>=3&&n<=6)x.signals.push("구체 수량");
-    if(n>=3&&n<=5)x.signals.push("시한");
-    if(n===8){x.qualified=false;x.primary=null;}
-    x.summary=key;
-    reply(res,JSON.stringify(x));
-  });
+const names = rows=>rows.map(r=>r.case);
+const expectedTop = ["bulk","follow-3","follow-2","follow-1","follow-0","visit","quote-0","quote-1","quote-2","quote-5"];
+
+test("synthetic judge needs no configuration and fixes both lists across the rank 10 tie",async()=>{
+  const result=await run({},"--synthetic-judge");
+  assert.equal(result.code,0);
+  assert.deepEqual(await run({AMY_CHAT_BASE:"https://example.invalid",AMY_CHAT_MODEL:model},"--synthetic-judge"),result);
+  const {status,cases,top10,distribution,shortlist,pending}=JSON.parse(result.out);
+  assert.equal(status,"완료");
+  assert.deepEqual(pending,[]);
+  assert.equal(cases.length,15);
+  assert.deepEqual(distribution,[{score:100,count:1},{score:80,count:5},{score:50,count:8}]);
+  assert.equal(cases.filter(c=>c.purchase && c.signals.includes("후속 문의")).length,6);
+  const quotes=cases.filter(c=>!c.purchase && c.signals.includes("구체 수량"));
+  assert.equal(quotes.filter(c=>c.signals.includes("시한")).length,6);
+  assert.equal(quotes.filter(c=>!c.signals.includes("시한")).length,2);
+  assert.deepEqual(names(top10),expectedTop);
+  assert.deepEqual(names(shortlist.purchased),["bulk","follow-3","follow-2","visit","follow-1"]);
+  assert.deepEqual(names(shortlist.unordered),["quote-1","quote-0","quote-5","quote-2","quote-4"]);
+  assert.deepEqual(top10.slice(6).map(r=>[r.buyerMessageDays,r.lastBuyerDate]),[
+    [3,"2025-05-09"],[3,"2025-05-08"],[2,"2025-05-12"],[2,"2025-05-10"]]);
+  const tied=cases.filter(c=>c.score===50 && c.buyerMessageDays===2 && c.lastBuyerDate==="2025-05-10");
+  assert.deepEqual(names(tied.toSorted((a,b)=>a.id.localeCompare(b.id))),["quote-5","quote-4","quote-3"]);
+  assert.deepEqual(cases.find(c=>c.case==="bulk").bulkVerdicts,["confirmed"]);
+  assert.deepEqual(cases.find(c=>c.case==="visit").bulkVerdicts,["inferred"]);
+  assert.equal(top10.find(r=>r.case==="visit").points.bulk,0);
+  assert.equal(top10[0].points.repeat,10);
+});
+
+function fixtureReply(res,{body},n){
+  const {events}=JSON.parse(body.messages[1].content);
+  const messages=events.filter(e=>e.kind==="messages");
+  const x=label(messages[0].ref);
+  const add=(stage,i,verdict="confirmed")=>x.stages.push({stage,ref:messages[i].ref,sentence:1,reason:"fixture",verdict});
+  if(n<=14)add(4,1);
+  if(n<=6){add(7,2);x.signals.push("후속 문의");}
+  if(n<=2)add(8,2,n===1?"confirmed":"inferred");
+  if(n>=7&&n<=14)x.signals.push("구체 수량");
+  if(n>=7&&n<=12)x.signals.push("시한");
+  if(n===15){x.qualified=false;x.primary=null;}
+  x.summary=key;
+  reply(res,JSON.stringify(x));
+}
+
+test("loopback rehearsal processes the same fifteen chats without exposing model text",async t=>{
+  const {baseUrl,requests}=await local(t,fixtureReply);
   const {code,out,err}=await run({AMY_CHAT_BASE:baseUrl,AMY_CHAT_MODEL:model,AMY_CHAT_API_KEY:key});
   assert.equal(code,0);
-  assert.equal(requests.length,8);
+  assert.equal(requests.length,15);
   assert.ok(!(out+err).includes(key));
-  const {cases,top10,distribution,shortlist}=JSON.parse(out);
-  assert.equal(cases.length,8);
-  assert.equal(distribution.reduce((sum,g)=>sum+g.count,0),7);
-  assert.equal(top10[0].score,100);
-  assert.equal(top10.find(r=>r.case==="visit").points.bulk,0);
-  assert.equal(top10.find(r=>r.case==="bulk").points.repeat,10);
-  assert.equal(shortlist.purchased.length,3);
-  assert.deepEqual(shortlist.unordered.map(r=>r.case).sort(),["quote-0","quote-1","quote-2"]);
-  assert.deepEqual(top10.filter(r=>r.case.startsWith("quote")).map(r=>r.case),["quote-2","quote-1","quote-0"]);
+  assert.deepEqual(names(JSON.parse(out).top10),expectedTop);
+});
+
+test("failed paid and unassessed members are held out of both selections",async t=>{
+  const {baseUrl}=await local(t,(res,req,n)=>{
+    if(n===1){res.writeHead(502);return res.end(key);}
+    if(n===7)return res.end(key);
+    fixtureReply(res,req,n);
+  });
+  const {code,out,err}=await run({AMY_CHAT_BASE:baseUrl,AMY_CHAT_MODEL:model});
+  assert.equal(code,1);
+  assert.ok(!(out+err).includes(key));
+  const {status,warning,pending,cases,top10,shortlist,distribution}=JSON.parse(out);
+  assert.equal(status,"불완전");
+  assert.equal(warning,"불완전(AI 판정 2명 실패: upstream 1명, bad_json 1명)");
+  assert.ok(out.indexOf(warning)<out.indexOf('"top10"'));
+  assert.deepEqual(names(pending),["bulk","quote-0"]);
+  assert.equal(distribution.reduce((n,g)=>n+g.count,0),12);
+  for(const row of pending){
+    assert.equal(row.status,"판정 실패");
+    assert.equal(row.rank,"보류");
+    assert.equal(cases.find(c=>c.case===row.case).score,undefined);
+    assert.ok(!names([...top10,...shortlist.purchased,...shortlist.unordered]).includes(row.case));
+  }
+});
+
+test("all failed returns only the disconnected status",async t=>{
+  const {baseUrl}=await local(t,res=>res.end(key));
+  const {code,out}=await run({AMY_CHAT_BASE:baseUrl,AMY_CHAT_MODEL:model});
+  assert.equal(code,1);
+  assert.deepEqual(JSON.parse(out),{status:"연결 불가"});
 });
 
 async function checkFailure(judge,code) {

@@ -100,4 +100,36 @@ with sync_playwright() as pw:
             assert page.locator("#amy select").first.input_value() == "가상 마켓 C"
             assert not errors, errors
             page.close()
+        with subprocess.Popen(["node", "scripts/amy-demo.mjs", "--screening-failed"], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True) as server:
+            page = browser.new_page(viewport={"width": width, "height": height}, color_scheme="light")
+            url = server.stdout.readline().strip()
+            page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(url.split("#")[0]) else r.abort())
+            page.goto(url)
+            page.wait_for_selector("#logo")
+            page.click("#analysisTab")
+            section = page.locator(".screening")
+            warning = section.get_by_role("alert")
+            assert "불완전(AI 판정 2명 실패:" in warning.inner_text()
+            assert section.locator(".hold-row").count() == 2
+            assert section.locator(".hold-row b").all_text_contents() == ["판정 실패 · upstream", "판정 실패 · bad_json"]
+            assert section.locator(".hold-row strong").all_text_contents() == ["보류"] * 2
+            for row in section.locator(".hold-row").all():
+                alias, grade = [n.bounding_box() for n in row.locator("span").all()]
+                assert alias["x"] + alias["width"] <= grade["x"] or alias["y"] + alias["height"] <= grade["y"]
+            for group in [".ranking", ".shortlist"]:
+                assert warning.bounding_box()["y"] < section.locator(group).bounding_box()["y"]
+                aliases = section.locator(group+" .alias").all_text_contents()
+                assert len(aliases) == 10 and not set(aliases).intersection(section.locator(".hold-row .alias").all_text_contents())
+            section.evaluate("n=>n.scrollIntoView({block:'start'})")
+            capture("screening-failed")
+            section.locator(".screen-holds button").first.click()
+            page.locator("dialog[open]").get_by_text("판정 실패 · 보류").first.wait_for()
+            page.keyboard.press("Escape")
+            page.select_option("#amy select[aria-label=고객사]", label="가상 스튜디오 B")
+            section.get_by_text("연결 불가", exact=True).wait_for()
+            assert section.locator(".ranking,.shortlist,.histogram,.hold-row").count() == 0
+            section.evaluate("n=>n.scrollIntoView({block:'center'})")
+            capture("screening-failed-all")
+            page.close()
     browser.close()

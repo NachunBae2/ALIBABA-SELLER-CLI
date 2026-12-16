@@ -62,6 +62,10 @@ for(const [index,scope] of customers.entries()){
   const judge={model:"가상 판정기",anonymize:v=>v,async decide({events}){
     const texts=events.filter(e=>e.text);
     const n=Number(texts[0].text.split(" ")[1]);
+    if(process.argv.includes("--screening-failed")){
+      if(index || n===0)throw Object.assign(Error("fixture"),{code:"upstream"});
+      if(n===4)throw new SyntaxError();
+    }
     return {verdict:"confirmed",qualified:n%3!==1,primary:purposes[n%4],secondary:[],evidence:texts[0].ref,
       stages:texts.slice(1).map(e=>({stage:Number(e.text),ref:e.ref,sentence:1,verdict:"confirmed",reason:"가상 협의 기록"})),
       exit:reasons[n%3],conditions:[],request:"샘플 규격과 도착 일정 문의",reply:"규격별 납기 안내",summary:"조건 확인",

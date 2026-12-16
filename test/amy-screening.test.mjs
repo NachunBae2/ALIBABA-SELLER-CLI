@@ -190,3 +190,17 @@ test("Alibaba UK is displayed as GB without changing the source or accepting oth
     assert.equal(screeningIdentity({country}).country, "미확인");
   }
 });
+
+test("one review hold is counted once and never ranked on two paid orders alone",()=>{
+  const failed={...member("hold",{orders:[order("a",1),order("b",2)],signals:["후속 문의"]}),
+    state:"검토 필요",failureCode:"bad_json"};
+  const result=reviews([failed,failed,member("ready")]);
+  assert.equal(result.warning,"불완전(AI 판정 1명 실패: bad_json 1명)");
+  assert.deepEqual(result.pending,[{id:"hold",status:"판정 실패",rank:"보류",failureCode:"bad_json"}]);
+  assert.deepEqual(result.top10.map(c=>c.id),["ready"]);
+  assert.deepEqual(result.top,[]);
+  const all=reviews([failed]);
+  assert.equal(all.status,"연결 불가");
+  assert.ok(!("top10" in all || "top" in all || "distribution" in all));
+  assert.equal(reviews([failed,member("personal",{qualified:false})]).status,"불완전");
+});
