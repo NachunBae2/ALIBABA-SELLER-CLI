@@ -4,16 +4,16 @@ import { spawn } from 'node:child_process';
 import { createBridge } from '../lib/codex-bridge.mjs';
 
 async function setup(t, host) {
-  let count = 0;
-  const bridge = await createBridge({root:'workspace',host,ask:async()=>({}),approve:async()=>++count===1,
-    agent:{launch:()=>spawn(process.execPath,['test/fixtures/seller-agent.mjs'])}});
+  const bridge = await createBridge({root:'workspace',host,
+    agent:{launch:account=>spawn(process.execPath,['test/fixtures/seller-agent.mjs'],{env:{SELLER_ACCOUNT:account}})}});
   t.after(()=>bridge.close());
-  const headers = {'content-type':'application/json','x-seller-bridge':bridge.token};
+  const headers = {'content-type':'application/json',origin:bridge.origin,'x-seller-bridge':bridge.token};
   const post = (path,body={})=>fetch(bridge.origin+'/codex/'+path,{method:'POST',headers,body:JSON.stringify(body)});
   async function pair() {
-    const response = await post('pair',{label:'ABCDEF'});
+    const response = await post('pair');
     assert.equal(response.status,200);
-    headers['x-seller-device'] = (await response.json()).device;
+    headers.cookie = response.headers.get('set-cookie').split(';')[0];
+    delete headers['x-seller-bridge'];
   }
   return {post,pair};
 }
@@ -30,7 +30,7 @@ test('free text streams with global instructions, resumes and relays command and
   await pair();
   let threadId;
   for (const [question,accept,expected] of [['문의 분석\n해 줘',true,'start 문의 분석\n해 줘accept'],['patch',false,'resume patchdecline'],['답장 작성',false,'false']]) {
-    const response = await post('turn',{question,threadId,sandbox:question==='patch'?'read-only':undefined});
+    const response = await post('turn',{question,threadId,permission:question.startsWith('답장')?'auto':'ask'});
     assert.equal(response.status,200);
     let buffer='',answer='',approved=false,done=false,tool=false,mcp=false;
     for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
@@ -82,5 +82,33 @@ test('paired agent receives CLI read usage separately from approval-only actions
   for (const cmd of ['reply','mark-read','template send','auth refresh','flow run']) {
     assert.ok(!reads.split('\n').some(line => line.startsWith(cmd+' ')), cmd);
     assert.ok(writes.includes(cmd), cmd);
+  }
+});
+
+test('one-time links reject missing origins, stale links and simultaneous redemption', async t => {
+  let now = 0;
+  const bridge = await createBridge({root:'workspace', agent:{}, approve:async()=>true, now:()=>now, ttlMs:100});
+  t.after(()=>bridge.close());
+  const claim = (token, origin) => fetch(bridge.origin+'/codex/pair', {
+    method:'POST', headers:{'content-type':'application/json','x-seller-bridge':token,...origin && {origin}},
+    body:'{}',
+  }).then(r=>r.status);
+  assert.equal(await claim(bridge.token),403);
+  now = 101;
+  assert.equal(await claim(bridge.token,bridge.origin),403);
+  const token = new URLSearchParams(new URL(bridge.newLink()).hash.slice(1)).get('bridge');
+  assert.deepEqual((await Promise.all([claim(token,bridge.origin),claim(token,bridge.origin)])).sort(),[200,403]);
+});
+
+test('permissions reach app-server and invalid settings are rejected', async t => {
+  const {post,pair}=await setup(t);
+  await pair();
+  for (const [permission,policy] of [['read','never'],['ask','untrusted'],['auto','on-request']]) {
+    const response = await post('turn',{question:'options '+permission,permission,model:'gpt-5.4',effort:'high'});
+    const events = (await response.text()).trim().split('\n').map(line=>JSON.parse(line));
+    assert.ok(events.find(e=>e.type==='message')?.text.startsWith(policy+'/gpt-5.4/high/'));
+  }
+  for (const invalid of [{permission:'other'},{model:1},{effort:'other'},{account:42}]) {
+    assert.equal((await post('turn',{question:'test',...invalid})).status,400);
   }
 });

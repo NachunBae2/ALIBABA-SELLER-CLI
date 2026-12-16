@@ -2,9 +2,6 @@
 // on the real bridge over a real socket: only ask/approve are fakes, and no Codex process is started.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import * as local from "../lib/codex-local.mjs";
 import { request } from "node:http";
 import { fileURLToPath } from "node:url";
@@ -222,25 +219,33 @@ test("a wrong Host or Origin is refused before the fixed question is accepted", 
   assert.deepEqual(events, []);
 });
 
-test("production Chat requires pairing and remembers the device across restarts", async t => {
-  const dir = await mkdtemp(join(tmpdir(), "seller-pair-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  let prompts = 0;
-  const start = () => local.createSellerBridge({ port: 0, deviceFile: join(dir, "device"),
-    approve: async () => ++prompts === 1 });
+test("production Chat exchanges a link once, rejects other origins and expires cookies on restart", async t => {
+  const start = () => local.createSellerBridge({ port: 0, approve: async () => true });
   let bridge = await start();
   t.after(() => bridge.close());
-  const post = (route, device = "", token = bridge.token) => fetch(bridge.origin + "/codex/" + route, {
-    method: "POST", headers: { "x-seller-bridge": token, "x-seller-device": device,
+  const post = (route, cookie = "", origin = bridge.origin) => fetch(bridge.origin + "/codex/" + route, {
+    method: "POST", headers: { origin, cookie, "x-seller-bridge": bridge.token,
       "content-type": "application/json" }, body: JSON.stringify({ label: "ABCDEF" }),
   });
   assert.match(await (await fetch(bridge.origin)).text(), /agent.js/);
   assert.equal((await post("status")).status, 403);
-  const { device } = await (await post("pair")).json();
-  const previous = bridge.token;
+  assert.equal((await post("pair", "", "https://other.invalid")).status, 403);
+  const response = await post("pair");
+  assert.equal(response.status, 200);
+  const header = response.headers.get("set-cookie");
+  assert.ok(header?.includes("HttpOnly") && header.includes("SameSite=Strict"));
+  const cookie = header.split(";")[0];
+  assert.equal((await post("pair", cookie)).status, 403);
+  assert.equal((await post("status", cookie, "https://other.invalid")).status, 403);
+  assert.equal((await post("status", cookie)).status, 200);
   await bridge.close();
   bridge = await start();
-  assert.equal((await post("status", device, previous)).status, 403);
-  assert.equal((await post("status", device)).status, 200);
-  assert.equal(prompts, 1);
+  assert.equal((await post("status", cookie)).status, 403);
+});
+test("agent opens on a new task with permissions and separate seller data", async t => {
+  const bridge = await local.createSellerBridge({port:0});
+  t.after(() => bridge.close());
+  const page = await (await fetch(bridge.origin)).text();
+  assert.ok(page.includes("새 작업") && page.includes("매번 확인") && !page.includes("settingsTab"));
+  assert.ok(!(await (await fetch(bridge.origin + "/demo")).text()).includes("codexQuestion"));
 });

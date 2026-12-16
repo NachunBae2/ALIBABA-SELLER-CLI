@@ -320,7 +320,7 @@ test("the local bridge drives one approved Codex question from the real seller s
   await t.test("the same page opened from file:// is inert and makes no request", async fileTest => {
     const calls = seen.askCalls;
     try {
-      await page.navigate(pathToFileURL(join(root, "index.html")).href);
+      await page.navigate(pathToFileURL(join(root, "trial.html")).href);
     } catch (error) {
       if (error.message !== "navigate: net::ERR_BLOCKED_BY_ADMINISTRATOR") throw error;
       return fileTest.skip("Chromium policy blocks file:// navigation");

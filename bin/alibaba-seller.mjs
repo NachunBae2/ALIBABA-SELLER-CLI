@@ -3,7 +3,9 @@ import { main } from "../lib/cli.mjs";
 
 try {
   let result;
-  if (process.argv[2] === "codex-local") {
+  if (process.argv[2] === "app") {
+    result = process.argv.length === 3 ? (await import("../lib/seller-app.mjs")).openApp() : 64;
+  } else if (process.argv[2] === "codex-local") {
     result = (await import("../lib/codex-local.mjs")).codexLocal(process.argv.slice(3));
   } else if (process.argv[2] === "claude-local") {
     result = (await import("../lib/claude-local.mjs")).claudeLocal(process.argv.slice(3));

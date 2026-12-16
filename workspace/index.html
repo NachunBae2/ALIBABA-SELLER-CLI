@@ -8,7 +8,7 @@
   <link rel="stylesheet" href="style.css">
   <script defer src="model.js"></script>
   <script defer src="app.js"></script>
-  <script defer src="bridge.js"></script>
+
 </head>
 <body>
   <!-- Lucide 1.16.0, see LICENSE.lucide. Inline symbols also work on file://. -->
@@ -135,26 +135,11 @@
       <p id="notice" role="status"></p>
       <h3>화면 표시</h3>
       <dl><div><dt>공통 시간대</dt><dd id="timezone"></dd></div></dl>
-      <h3>이 화면의 개인 모델 연결</h3>
       <dl>
-        <div id="codexRow"><dt>Codex</dt><dd>미연결 · 사용 불가</dd></div>
+        <div><dt>Codex</dt><dd>미연결 · 사용 불가</dd></div>
         <div><dt>Claude</dt><dd>미연결 · 사용 불가</dd></div>
       </dl>
-      <p>Codex 기기 로그인: 로컬 CLI의 브라우저 또는 기기 코드 방식. 이 화면에서는 기기 인증 상태를 조회하지 않습니다.</p>
-      <div id="codexBridge">
-        <h4>Codex 단건 질문 (이 기기 전용)</h4>
-        <label for="codexQuestion">고정 시험 질문 (이것만 보낼 수 있습니다)</label>
-        <textarea id="codexQuestion" rows="3" maxlength="2000" autocomplete="off" spellcheck="false" readonly disabled></textarea>
-        <p id="codexPreviewText"></p>
-        <div class="actions">
-          <button id="codexPreview" disabled>미리보기</button>
-          <button id="codexSend" class="primary" disabled>요청 만들기</button>
-          <button id="codexCancel" disabled>취소</button>
-        </div>
-        <p id="codexStatus" role="status"></p>
-        <pre id="codexAnswer"></pre>
-      </div>
-      <p>Claude Code: 개인 기기의 claude-local 명령에서만 기존 구독으로 질문할 수 있습니다. 이 화면과 대화나 인증 상태를 공유하지 않습니다.</p>
+      <a href="/">대화로 돌아가기</a>
     </section>
   </main>
   <dialog id="editor" aria-labelledby="draftTitle">

@@ -22,8 +22,8 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const CSP = "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self'; " +
   "script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 const FILES = new Map([
-  ["/", ["index.html", "text/html; charset=utf-8"]],
-  ["/index.html", ["index.html", "text/html; charset=utf-8"]],
+  ["/", ["trial.html", "text/html; charset=utf-8"]],
+  ["/index.html", ["trial.html", "text/html; charset=utf-8"]],
   ["/app.js", ["app.js", "text/javascript; charset=utf-8"]],
   ["/model.js", ["model.js", "text/javascript; charset=utf-8"]],
   ["/bridge.js", ["bridge.js", "text/javascript; charset=utf-8"]],
