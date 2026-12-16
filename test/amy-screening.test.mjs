@@ -16,6 +16,11 @@ function member(id, opts={}) {
       evidence:"purpose-"+id,evidenceAt:day(when),signals,stages}};
 }
 const stage = (n,when,verdict="confirmed") => ({stage:n,ref:"event-"+n,at:day(when),verdict,sentence:2});
+// A completed non-business classification still allows ledger-only payment points.
+const assessed={model:"fixture",anonymize:s=>s,decide:({events})=>({
+  verdict:"confirmed",qualified:false,primary:null,secondary:[],evidence:events[0].ref,signals:[],
+  stages:[],conditions:[],request:"",reply:"",summary:"",gap:"",next:""
+})};
 const candidate = m => reviews([m]).candidates[0];
 
 test("screening union counts a qualified purchaser once and distribution reconciles",()=>{
@@ -55,7 +60,7 @@ test("order deduplication, split payment, partial and late full refunds refresh 
   add("orders","order1",1);
   add("funds","splitA",2,{order:"order1",type:"payment"});
   add("funds","splitB",3,{order:"order1",type:"payment"});
-  const score=async()=> (await analyze(db)).confirmed.reviews.top10[0]?.score;
+  const score=async()=> (await analyze(db,{judge:assessed})).confirmed.reviews.top10[0]?.score;
   assert.equal(await score(),20);
   add("orders","order2",4);
   add("funds","receive",5,{order:"order2",type:"receipt"});
@@ -116,7 +121,7 @@ test("tied purchasers count direct buyer dates across rooms at KST midnight and 
     send(buyer,day(15),{role:"system"});
   }
   ingest(db,{...meta,kind:"messages",rows:rows.reverse()});
-  const run = await analyze(db);
+  const run = await analyze(db,{judge:assessed});
   for (const view of [run.confirmed,run.inferred]) {
     const list = view.reviews.top10;
     assert.ok(list.every(m=>m.score===20));
@@ -173,7 +178,7 @@ test("purchaser with missing order date remains in screening without an invented
   const meta={account:db.account,customer:db.customer,from:"all",to:"all",observedAt:day(4)};
   ingest(db,{...meta,kind:"orders",rows:[{id:"o",buyer:"fiction",currency:"EUR"}]});
   ingest(db,{...meta,kind:"funds",rows:[{id:"p",order:"o",at:day(3),currency:"EUR",minor:75,type:"payment"}]});
-  const {confirmed}=await analyze(db);
+  const {confirmed}=await analyze(db,{judge:assessed});
   assert.equal(confirmed.people.length,0);
   assert.equal(confirmed.reviews.undated[0].month,null);
   assert.deepEqual(confirmed.reviews.distribution,[{score:20,count:1}]);

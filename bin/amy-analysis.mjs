@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import {fileURLToPath} from "node:url";
-import {amyJudge} from "../lib/amy/funnel.mjs";
+import {localJudge} from "../lib/amy/local-judge.mjs";
 import {extract,readDump} from "../lib/amy/reader.mjs";
 import {readFile} from "node:fs/promises";
 import {resolve,dirname} from "node:path";
@@ -8,13 +8,11 @@ import {update,ingest,keyOf,success} from "../lib/amy/ledger.mjs";
 import {privateExport,reportRows} from "../lib/amy/import.mjs";
 import {analyze} from "../lib/amy/report.mjs";
 
-export async function analyzeJob(path,config){
+export async function analyzeJob(path,{reports=process.env.AMY_REPORTS,expected}={}){
   const read=async file=>JSON.parse(await readFile(resolve(dirname(path),file),"utf8"));
-  const {account,customer,pages=[],rules,days,stageNames,delayMinutes,corrections}=await read(resolve(path));
+  const {account,customer,pages=[],judge:settings,rules,days,stageNames,delayMinutes,corrections}=await read(resolve(path));
   const dir=dirname(resolve(path));
-  const reports=process.env.AMY_REPORTS;
-  if(!reports)throw Error();
-  const judge=amyJudge(config);
+  if(!reports || expected && (expected.account!==account || expected.customer!==customer))throw Error("작업 범위 불일치");
   const run=await update(reports,customer,account,async db=>{
     for(const job of pages){
       const meta={customer,account,...job};
@@ -38,8 +36,9 @@ export async function analyzeJob(path,config){
       ingest(db,{...meta,rows:(job.report||job.dump)&&rows?reportRows(db,job.kind,rows,meta):rows});
       db.checkpoint();
     }
+    const judge=localJudge(settings,db);
     return analyze(db,{rules,days,stageNames,delayMinutes,corrections,judge});
-  },{path:resolve(path),model:judge?.model,rules});
+  },{path:resolve(path),rules});
   return {id:run.id,state:run.state};
 }
 if(process.argv[1]===fileURLToPath(import.meta.url)){

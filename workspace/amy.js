@@ -53,13 +53,13 @@ function close(){
 window.addEventListener("amy-close",close);
 tab.onclick=()=>root.hidden?load():close();
 account.addEventListener("change",()=>{if(!root.hidden)load();});
-async function load(selected){
+async function load(selected,refresh=false){
   const token=++version;
   root.hidden=false;
   $("compose").hidden=$("log").hidden=$("title").hidden=true;
   tab.textContent="채팅으로";
   tab.setAttribute("aria-pressed","true");
-  root.replaceChildren(h("분석 결과 조회 중…"));
+  root.replaceChildren(h(refresh?"비공개 자료 분석 중…":"분석 결과 조회 중…"));
   root.scrollTop=0;
   country="";shipping="전체";
   try{
@@ -69,13 +69,20 @@ async function load(selected){
     customers=list;
     customer=selected??list[0];
     if(!customer)throw Error();
-    const snapshot=await post({customer});
+    const completed=refresh?await post({customer,action:"refresh"}):null;
+    if(token!==version)return;
+    const snapshot=await post({customer,run:completed?.id});
     if(token!==version)return;
     run=snapshot;
-    render();
+    if(!run.confirmed){
+      const label={new:"첫 분석을 실행하세요.",running:"분석 진행 중",failed:"연결 불가 · 작업 설정과 원본을 확인하세요."};
+      root.replaceChildren(controls(),panel("분석",label[run.state]??"분석 대기",
+        run.state==="running"?button("결과 다시 조회",()=>load(customer)):null));
+    }else render();
   }catch{
     if(token===version)root.replaceChildren(h("계정 선택 또는 분석 결과 연결 필요"),
-      customers?.includes(selected)?select("고객사",customers,selected,load):"");
+      customers?.includes(selected)?select("고객사",customers,selected,load):"",
+      refresh?button("분석 다시 실행",()=>load(selected,true)):"");
   }
 }
 function detail(group,title){
@@ -91,7 +98,7 @@ function buyer(m,opened=false){
   const row=reviewById.get(m.id);
   const summary=[identity.country,m.product,identity.level+" (조회 "+identity.date+")",m.purchase?"구매":"구매 미확인",l?.primary].filter(Boolean).join(" · ");
   const content=fold(m.id+"   /   "+summary,
-    ["실패","검토 필요"].includes(m.state) ? h("판정 실패 · 보류") : scoreBreakdown(row, m),
+    m.state==="미판정"?h("미판정 · 보류"):["실패","검토 필요"].includes(m.state) ? h("판정 실패 · 보류") : scoreBreakdown(row, m),
     div("facts",[
       ["회원 국가 / 배송국",identity.country+" / "+fmt(m.shipping)],["첫 유입",m.first],["마지막 바이어 텍스트 KST",m.lastKST],
       ["공식 등급",identity.level+" · "+fmt(m.levelSource)+" · "+identity.date],
@@ -321,6 +328,11 @@ function metrics(){
     run.responseKnown?hint("응대 표본 "+r.samples.length+" · 자동응답 "+r.autos.length+" · 미답변 "+r.pending.length+" · 지연 "+r.delayed):hint("메시지 미확보"),
     fold("이전 분석과 달라진 값",table(["지표","이전","현재","이유"],run.changes.filter(c=>c.mode===mode).map(c=>[c.key,c.before,c.after,c.reason]))));
 }
+function controls(){
+  const refresh=button(run.confirmed?"분석 갱신":"분석 실행",()=>load(customer,true),"refresh");
+  refresh.disabled=!run.canRefresh || run.state==="running";
+  return div("actions",el("h2","","Sales Intelligence"),select("고객사",customers,customer,load),refresh);
+}
 function render(){
   data=run[mode];people=data.people;names=run.stageNames;
   reviewById=new Map(data.reviews.candidates.map(c=>[c.id,c]));
@@ -328,7 +340,7 @@ function render(){
   const periods=run.coverage.filter(p=>!gaps.includes(p));
   const start=periods.map(p=>p.from).sort()[0],end=periods.map(p=>p.to).sort().at(-1);
   const causes=Object.entries(run.failureCounts??{}).map(([code,n])=>code+" "+n+"명");
-  root.replaceChildren(div("actions",el("h2","","Sales Intelligence"),select("고객사",customers,customer,load)),
+  root.replaceChildren(controls(),
     div("tabs",menus.map((name,i)=>button(name,()=>{index=i;render();root.scrollTop=0;},index===i?"chosen":""))),
     div("actions",hint(fmt(start)+" ~ "+fmt(end)+"  /  분석 "+run.now.slice(0,16).replace("T"," ")+" UTC · "+run.state),
       select("판정",["확정만","추정 포함"],mode==="confirmed"?"확정만":"추정 포함",v=>{mode=v==="확정만"?"confirmed":"inferred";render();})),
