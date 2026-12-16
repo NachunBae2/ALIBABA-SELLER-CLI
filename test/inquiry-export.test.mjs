@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, statSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { setImmediate } from "node:timers/promises";
@@ -267,4 +267,34 @@ test("export missing login returns 2 and one line with account-specific recovery
   assert.equal(logs.join("\n").split("\n").length, 1);
   assert.equal(JSON.parse(logs[0]).exitCode, 2);
   assert.match(JSON.parse(logs[0]).error, /alibaba-data login --account fixture/);
+});
+
+test("private raw is explicit, separate, owner-only and preserved across resume", async t => {
+  const out = folder(t), w = mock();
+  w.r.inquiries = async () => ({ items: inquiries.slice(0, 1), total: 1 });
+  const rows = [
+    { messageId: "90071992547409931", messageType: 1, content: body, isAutoReply: false,
+      ext: { syntheticAgent: "robot", nested: [null, 0, false] }, custom: "fixture-only" },
+    { messageId: "2", messageType: 2000, content: { productId: "123", notes: ["fixture-only"] } }
+  ];
+  w.r.messages = async () => ({ rows });
+  const raw = "messages-private-raw";
+  await exportTo(w, out);
+  assert.ok(!existsSync(join(out, raw + ".jsonl")));
+  assert.ok(!existsSync(join(out, "private-conversations")));
+  assert.throws(() => parseArgs(["export", "--private-raw=false"]), /private-raw/);
+  const { opt } = parseArgs(["export", "--out", out, "--private-raw"]);
+  const req = apiRequest(commands.export, opt);
+  assert.equal(req.privateRaw, true);
+  await assert.rejects(exportTo(w, out, { ...req, resume: true }), /옵션 불일치/);
+  const result = await exportTo(w, out, req);
+  assert.deepEqual(lines(out, raw), rows);
+  assert.equal(statSync(join(out, raw + ".jsonl")).mode & 0o777, 0o600);
+  assert.equal(statSync(join(out, "private-conversations")).mode & 0o777, 0o700);
+  assert.doesNotMatch(JSON.stringify(result) + read(out, "messages-unique.jsonl"), /buyer@example.org|syntheticAgent/);
+  assert.deepEqual(lines(out, "messages-unique").map(m => m.message_id), rows.map(m => m.messageId));
+  w.r.messages = async () => { throw new Error("unexpected fetch"); };
+  await exportTo(w, out, { ...req, resume: true });
+  assert.deepEqual(lines(out, raw), rows);
+  await assert.rejects(exportTo(w, out, { resume: true }), /옵션 불일치/);
 });

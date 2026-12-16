@@ -488,7 +488,8 @@ async function verifyWrite(req, r, conv, inquiry, deps) {
 export async function run(op, req, r, deps = {}) {
   if (op === "export") return exportInquiries(req, {
     inquiryPages: inquiryPages(r), conversationPages: conversationPages(r),
-    inquiryKey, senderKeys: SENDER_IDS, history: async conv => (await history(r, conv)).map(exportMessage)
+    inquiryKey, senderKeys: SENDER_IDS, history: async conv => (await history(r, conv)).map(m =>
+      req.privateRaw ? { ...exportMessage(m), raw: m } : exportMessage(m))
   });
   if (op === "inquiries") {
     const size = Number(req.size) || 20, first = Number(req.page) || 1, all = !!req.all;

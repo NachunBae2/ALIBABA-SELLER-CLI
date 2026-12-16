@@ -422,6 +422,7 @@ alibaba-inquiry inspect --account <계정키> --buyer-ali-id <ID>               
 - `inquiry-messages.jsonl`은 문의와 메시지 ID 쌍을 담는다. `inquiry-map.jsonl`은 문의별 대화 키, 메시지 수와 마지막 페이지 도달 여부(`complete`)를 담는다.
 - `summary.json`에서 집계와 미완료 대화, 대응 대화가 없는 문의를 확인한다. 미완료나 미대응이 있으면 종료 코드가 1이다.
 - 기본 동시 수는 10이며 1~10으로 지정할 수 있다. 제한·로그인 오류가 발생한 묶음 다음부터 동시 수를 절반으로 줄인다. 실패한 대화만 최대 두 번 더 시도한다.
+- `--private-raw`를 지정하면 `messages-private-raw.jsonl`에 OneTalk 메시지 객체를 원래 필드명과 중첩 구조 그대로 저장한다. `messageId`로 일반 파일의 `message_id`와 연결한다. 파일은 0600이며 `private-conversations/` 재개 파일에도 가리지 않은 개인정보가 들어간다. 비공개 새 폴더에서만 실행하고 공유하거나 커밋하지 않는다. 기본 출력은 기존 마스킹을 유지한다. 재개 시 원본 보존 옵션은 동일해야 한다. 시스템 메시지까지 보존하려면 `--exclude-system`을 빼야 한다.
 - 중단 후 같은 계정과 폴더에 `--resume`을 붙이면 목록을 다시 읽고 `conversations/`에 저장된 완료 대화를 재사용한다. 새 메시지까지 모두 다시 읽으려면 `--resume` 없이 실행한다.
 
 ### API 경로 (`engine/onetalk_cli.mjs`)
