@@ -55,6 +55,54 @@ export function replyStatus(value) {
   return { code: value, meaning: meanings[String(value)] || "unknown" };
 }
 
+const SYSTEM_TYPES = new Set([9999, 9998, 9530, 9508, 9517]);
+
+function decodeCard(value) {
+  if (typeof value !== "string" || !/^\s*(?:\{|\[)/.test(value)) return value;
+  try { return JSON.parse(value); } catch { return value; }
+}
+
+// Preserve field boundaries in the export, flatten only the readable summary.
+function exportMessage(m) {
+  const type = Number(m.messageType);
+  const message = brief({ ...m, messageType: type }, true);
+  const parts = [];
+  let productId = null, productIds = null;
+
+  function visit(key, value, include = true) {
+    if (/token|password|cookie|secret|authorization/i.test(key)) return "[redacted]";
+    if (/^(content|ext|cardInfo|params|card)$/i.test(key)) value = decodeCard(value);
+    if (Array.isArray(value)) return value.map(item => visit(key, item, include));
+    if (value && typeof value === "object") {
+      return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, visit(k, v, include && !/id$/i.test(key))]));
+    }
+    if (value == null || !String(value).trim()) return value;
+    const id = /id$/i.test(key) || key === "ids";
+    const safe = (id || key === "ctime") && /^\d+$/.test(value) ? value : mask(String(value).replace(/(https?:\/\/[^?\s]+)\?\S+/gi, "$1"));
+    if (/^productId$/i.test(key)) productId ??= safe;
+    if (type === TYPES.product && key === "ids") productIds ??= safe;
+    if (include && !id) parts.push(mask(key) + "=" + safe);
+    return String(value) === String(safe) ? value : safe;
+  }
+
+  const card = {};
+  if (type !== TYPES.text) {
+    for (const key of ["content", "ext", "cardInfo", "card", "productId"]) {
+      if (m[key] != null && (typeof m[key] !== "string" || m[key].trim())) card[key] = visit(key, m[key]);
+    }
+  }
+  const hasCard = Object.keys(card).length > 0;
+  let kind = "unknown";
+  if (type === TYPES.text) kind = "text";
+  else if (SYSTEM_TYPES.has(type)) kind = "system";
+  else if (type === TYPES.file || type === TYPES.image) kind = "file";
+  else if (type === TYPES.card || type === TYPES.product || card.productId != null ||
+    Object.values(card).some(value => value && typeof value === "object")) kind = "card";
+  const body = message.body || parts.join(" · ");
+  return { ...message, messageType: m.messageType, kind, card: hasCard ? card : null, productId: productId ?? productIds,
+    body, preview: Array.from(body).slice(0, 300).join("") };
+}
+
 // A message: type, direction, time, id; only expose masked text on request.
 export function brief(m, withText = false) {
   const out = { messageId: m.messageId, messageType: m.messageType, sendType: m.messageSendType, sendTime: m.sendTime, read: m.contactRead };
@@ -440,7 +488,7 @@ async function verifyWrite(req, r, conv, inquiry, deps) {
 export async function run(op, req, r, deps = {}) {
   if (op === "export") return exportInquiries(req, {
     inquiryPages: inquiryPages(r), conversationPages: conversationPages(r),
-    inquiryKey, senderKeys: SENDER_IDS, history: async conv => (await history(r, conv)).map(m => brief(m, true))
+    inquiryKey, senderKeys: SENDER_IDS, history: async conv => (await history(r, conv)).map(exportMessage)
   });
   if (op === "inquiries") {
     const size = Number(req.size) || 20, first = Number(req.page) || 1, all = !!req.all;
@@ -545,7 +593,10 @@ export async function main(argv, stdin, { output = (s) => process.stdout.write(s
   try {
     const [op] = argv;
     const { cookies, request = {} } = JSON.parse(stdin || "{}");
-    if (!Array.isArray(cookies) || !cookies.length) throw new CliError("저장된 로그인 쿠키 없음: alibaba-data login", 2);
+    if (!Array.isArray(cookies) || !cookies.length) {
+      const account = op === "export" && request.account ? " --account " + request.account : "";
+      throw new CliError("저장된 로그인 쿠키 없음: alibaba-data login" + account, 2);
+    }
     client = makeClient(cookies);
     const result = await run(op, request, reader(client), { cookies, ...deps });
     output(JSON.stringify(result));

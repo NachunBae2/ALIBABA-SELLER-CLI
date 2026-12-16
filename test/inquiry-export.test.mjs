@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { setImmediate } from "node:timers/promises";
 import { reader, run } from "../engine/onetalk_cli.mjs";
 import { ONETALK, MESSAGE } from "../engine/onetalk_api.mjs";
-import { apiRequest, ONETALK as commands } from "../lib/onetalk.mjs";
+import { onetalkMain, apiRequest, ONETALK as commands } from "../lib/onetalk.mjs";
 import { parseArgs } from "../lib/cli.mjs";
 import shape from "./fixtures/inquiry-shape.json" with { type: "json" };
 
@@ -16,7 +16,7 @@ const history = ONETALK + "/message/listRecentMessage.htm";
 const inquiries = shape.inquiryToConversation.map((i, n) => ({ id: "q" + n, sender: { accountId: "a" + i } }));
 const conversations = shape.conversations.map((_, i) => ({ cid: "c" + i, contactAccountId: "a" + i, contactAliId: String(i) }));
 const body = "가".repeat(310) + " buyer@example.org +1 555 010 0000 end";
-function mock(fail = () => false, pageLimit = 20) {
+function mock(fail = () => false, pageLimit = 20, extra = []) {
   let active = 0;
   const state = { calls: [], peak: 0, contacts: [], requests: [] };
   async function form(url, p) {
@@ -39,11 +39,13 @@ function mock(fail = () => false, pageLimit = 20) {
     await setImmediate();
     active--;
     if (fail(i, start)) return { code: 429 };
-    const [count, empty] = shape.conversations[i];
+    const [base, empty] = shape.conversations[i];
+    const count = base + (extra[i]?.length ?? 0);
     const size = Math.min(p.count, pageLimit);
     const messageList = Array.from({ length: Math.min(count - start, size) }, (_, j) => ({
       messageId: i + "-" + (start + j), messageType: start + j < empty ? 57 : 1,
-      isAutoReply: j === 0, content: start + j < empty ? "" : body
+      isAutoReply: j === 0, content: start + j < empty ? "" : body,
+      ...extra[i]?.[start + j - base]
     }));
     const hasMore = start + size < count;
     return { code: 200, data: { messageList, hasMore, nextPointTimeStamp: 10000 - start - size } };
@@ -128,6 +130,7 @@ test("export once per list, exact IDs and links, only three read endpoints, resu
   assert.ok(w.requests.every(([count]) => count === 50));
   const summary = JSON.parse(read(out, "summary.json"));
   assert.deepEqual(summary, { inquiries: 843, conversations: 742, unique_messages: 9464, links: 11760,
+    message_type_counts: { 1: 9021, 57: 443 }, kind_counts: { text: 9021, card: 443 },
     empty_bodies: 443, incomplete_conversations: [], unmatched_inquiries: [] });
   const messages = lines(out, "messages-unique"), links = lines(out, "inquiry-messages"), map = lines(out, "inquiry-map");
   assert.equal(messages.length, 9464);
@@ -193,4 +196,75 @@ test("login failure halves concurrency, retries only the failed conversation, pr
   assert.equal(seen.filter(id => id === seen[0]).length, 3);
   assert.equal(reducedPeak, 2);
   await assert.rejects(exportTo(w, out, { resume: true, account: "another" }), /계정/);
+});
+
+test("export summarizes masked cards, files and notices and retains structured fields", async t => {
+  const out = folder(t);
+  const w = mock();
+  w.r.inquiries = async () => ({ items: inquiries.slice(0, 1), total: 1 });
+  const rows = [
+    { messageType: 2000, content: JSON.stringify({ productId: "11000000000001", title: "Tea", orderID: 42, empty: " " }),
+      ext: { cardInfo: { email: "buyer@example.org", phone: "+1 555 010 0000" } } },
+    { messageType: 2000, content: { cardType: 2000, params: { ids: "11000000000002" } } },
+    { messageType: 53, content: { cardType: 12, params: { name: "tea.pdf" } } },
+    { messageType: "9998", cardInfo: '{"notice":"updated"}' },
+    { messageType: 777 },
+    { messageType: 2000, content: { ids: "11000000000003" } }
+  ];
+  w.r.messages = async () => ({ rows: rows.map((m, messageId) => ({ ...m, messageId: String(messageId) })) });
+  const result = await exportTo(w, out, { concurrency: 2 });
+  const messages = lines(out, "messages-unique");
+  assert.equal(messages[0].body, "title=Tea · email=[email] · phone=[phone]");
+  assert.equal(messages[0].preview, messages[0].body);
+  assert.equal(messages[0].card.content.orderID, 42);
+  assert.deepEqual(messages[0].card.ext.cardInfo, { email: "[email]", phone: "[phone]" });
+  assert.deepEqual([0, 1, 5].map(i => messages[i].product_id), ["11000000000001", "11000000000002", "11000000000003"]);
+  assert.match(messages[2].body, /name=tea.pdf/);
+  assert.equal(messages[3].body, "notice=updated");
+  assert.deepEqual(messages.map(m => m.kind), ["card", "card", "file", "system", "unknown", "card"]);
+  assert.equal(result.kind_counts.unknown, 1);
+});
+
+test("export replay includes five system types by default and filters links on resume", async t => {
+  const out = folder(t), extra = conversations.map(() => []);
+  // 204 notices in twice-linked chats and 935 in singly-linked chats.
+  const byLinks = Object.groupBy(extra, (_, i) => shape.inquiryToConversation.filter(x => x === i).length);
+  const types = { 9999: 1078, 9998: 28, 9530: 21, 9508: 9, 9517: 3 };
+  let n = 0;
+  for (const [type, count] of Object.entries(types)) {
+    for (let j = 0; j < count; j++, n++) {
+      const pool = byLinks[n < 204 ? 2 : 1];
+      pool[n % pool.length].push({ messageType: Number(type), content: "" });
+    }
+  }
+  const w = mock(undefined, 50, extra);
+  const all = await exportTo(w, out, { concurrency: 2 });
+  assert.deepEqual([all.unique_messages, all.links], [10603, 13103]);
+  assert.deepEqual(all.message_type_counts, { 1: 9021, 57: 443, ...types });
+  assert.equal(all.kind_counts.system, 1139);
+  assert.equal(all.empty_bodies, 1582);
+  assert.equal(lines(out, "messages-unique").length, 10603);
+  assert.equal(lines(out, "inquiry-messages").length, 13103);
+  const { opt } = parseArgs(["export", "--out", out, "--resume", "--exclude-system", "--concurrency", "2"]);
+  const resumed = mock(undefined, 50, extra);
+  const filtered = await exportTo(resumed, out, apiRequest(commands.export, opt));
+  assert.deepEqual([filtered.unique_messages, filtered.links], [9464, 11760]);
+  assert.deepEqual(resumed.contacts, []);
+  assert.deepEqual(filtered.kind_counts, { text: 9021, card: 443 });
+  assert.equal(filtered.empty_bodies, 443);
+  assert.equal(lines(out, "inquiry-map").reduce((n, row) => n + row.message_count, 0), 11760);
+  assert.ok(lines(out, "messages-unique").every(m => m.kind !== "system"));
+  assert.equal(lines(out, "inquiry-messages").length, 11760);
+});
+
+test("export missing login returns 2 and one line with account-specific recovery", () => {
+  const logs = [];
+  const code = onetalkMain(commands.export, { out: "dir" }, {
+    account: { name: "fixture" }, configPath: "unused", log: line => logs.push(line),
+    spawn: () => ({ status: 0, stdout: "[]" })
+  });
+  assert.equal(code, 2);
+  assert.equal(logs.join("\n").split("\n").length, 1);
+  assert.equal(JSON.parse(logs[0]).exitCode, 2);
+  assert.match(JSON.parse(logs[0]).error, /alibaba-data login --account fixture/);
 });

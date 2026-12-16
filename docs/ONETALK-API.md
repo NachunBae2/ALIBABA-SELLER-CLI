@@ -41,3 +41,17 @@
 - 쿠키는 저장소에서 메모리로만 읽어 파이프로 넘깁니다. 인자·파일·로그에 남기지 않습니다.
 - 테스트: `node --test test/onetalk_api.test.mjs test/onetalk_send.test.mjs` (네트워크 없음, `fetch`·`WebSocket` 주입).
 - 부수효과: 셀러가 대화에 직접 메시지를 보내면 그 대화의 자동 접대(automatic reception)가 꺼졌다는 시스템 메시지가 이력에 함께 남습니다.
+
+## 문의별 대화 내보내기
+
+```sh
+alibaba-inquiry export --account cust4 --out ./all --concurrency 2
+alibaba-inquiry export --account cust4 --out ./filtered --concurrency 2 --exclude-system
+```
+
+저장된 쿠키가 없으면 계정에 맞는 로그인 명령을 JSON 한 줄로 안내하고 코드 2로 종료합니다. 예시 계정은 `alibaba-data login --account cust4`로 로그인한 뒤 같은 명령을 다시 실행합니다.
+
+- `messages-unique.jsonl`의 `kind`는 text, card, system, file(이미지 포함), unknown입니다. `card`는 응답 필드별 JSON 구조를 유지하며 연락처를 가리고 URL 쿼리와 민감한 인증 필드를 제거하거나 가립니다. 상품 번호는 `product_id`에도 기록합니다.
+- 비텍스트 메시지의 `body`는 빈 값과 ID를 뺀 요약입니다. 표시할 값이 없으면 비어 있습니다. `preview`는 본문 앞 300자입니다.
+- `summary.json`의 `message_type_counts`, `kind_counts`, `empty_bodies`는 내보낸 고유 메시지 기준입니다. `--exclude-system`은 9999, 9998, 9530, 9508, 9517을 메시지와 문의 연결 및 집계에서 제외합니다.
+- `conversations/`에는 필터와 무관하게 전체 대화 체크포인트를 저장합니다. 같은 폴더에서 `--resume`으로 필터를 변경하면 결과 파일을 덮어씁니다. 카드 정보가 없는 구버전 체크포인트는 다시 수집합니다.

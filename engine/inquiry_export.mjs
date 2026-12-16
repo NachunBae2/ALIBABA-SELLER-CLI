@@ -26,8 +26,8 @@ async function checkpoints(out, account, resume) {
   const manifest = join(out, ".inquiry-run.json");
   let run = resume && await cached(manifest);
   if (run && run.account !== digest(account)) throw new Error("--resume 계정 불일치");
-  if (!run) {
-    run = { account: digest(account), id: randomUUID() };
+  if (run?.version !== 2) {
+    run = { version: 2, account: digest(account), id: randomUUID() };
     await save(manifest, JSON.stringify(run));
   }
   const dir = join(out, "conversations");
@@ -38,7 +38,8 @@ async function checkpoints(out, account, resume) {
     if (saved?.run === run.id && Array.isArray(saved.messages)) return saved.messages;
     const messages = (await history(conv)).map(m => ({
       message_id: m.messageId, message_type: m.messageType, send_type: m.sendType,
-      send_time: m.sendTime, is_auto_reply: m.isAutoReply, body: m.body, preview: m.preview
+      send_time: m.sendTime, is_auto_reply: m.isAutoReply, body: m.body, preview: m.preview,
+      kind: m.kind, product_id: m.productId, card: m.card
     }));
     await save(path, JSON.stringify({ run: run.id, messages }));
     return messages;
@@ -73,7 +74,7 @@ async function collect(jobs, limit, load) {
   return completed;
 }
 
-export async function exportInquiries({ account, out, concurrency = 10, resume }, source) {
+export async function exportInquiries({ account, out, concurrency = 10, resume, excludeSystem = false }, source) {
   if (!out || !account || !Number.isInteger(concurrency) || concurrency < 1 || concurrency > 10)
     throw new Error("export: --account, --out, --concurrency 1~10 확인");
   await mkdir(out, { recursive: true, mode: 0o700 });
@@ -97,6 +98,10 @@ export async function exportInquiries({ account, out, concurrency = 10, resume }
     }
   }
   const completed = await collect(jobs, concurrency, conv => load(conv, source.history));
+  if (excludeSystem) {
+    for (const [key, messages] of completed)
+      completed.set(key, messages.filter(m => m.kind !== "system"));
+  }
   const unique = new Map(), links = [];
   for (const row of mapping) {
     const messages = completed.get(row.conversation_key);
@@ -107,13 +112,17 @@ export async function exportInquiries({ account, out, concurrency = 10, resume }
       links.push({ inquiry_id: row.inquiry_id, message_id: m.message_id });
     }
   }
+  const messages = [...unique.values()];
+  const counts = field => Object.fromEntries(Object.entries(Object.groupBy(messages, m => m[field] ?? "unknown"))
+    .map(([key, rows]) => [key, rows.length]));
   const summary = {
     inquiries: mapping.length, conversations: jobs.size, unique_messages: unique.size, links: links.length,
-    empty_bodies: [...unique.values()].filter(m => !m.body).length,
+    message_type_counts: counts("message_type"), kind_counts: counts("kind"),
+    empty_bodies: messages.filter(m => !m.body?.trim()).length,
     incomplete_conversations: [...jobs.keys()].filter(key => !completed.has(key)),
     unmatched_inquiries: mapping.filter(row => row.conversation_key == null).map(row => row.inquiry_id)
   };
-  await save(join(out, "messages-unique.jsonl"), jsonl([...unique.values()]));
+  await save(join(out, "messages-unique.jsonl"), jsonl(messages));
   await save(join(out, "inquiry-messages.jsonl"), jsonl(links));
   await save(join(out, "inquiry-map.jsonl"), jsonl(mapping));
   await save(join(out, "summary.json"), JSON.stringify(summary, null, 2) + "\n");
