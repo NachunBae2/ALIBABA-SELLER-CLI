@@ -396,7 +396,8 @@ alibaba-accio call <도구> --arg k=v | --args '{…}'   # 읽기 도구 아무�
 
 ```sh
 alibaba-inquiry conversations --account A [--count 50] [--cursor T]        # 대화 목록(최근 순), 다음 쪽 = nextCursor
-alibaba-inquiry messages     --account A --inquiry-id N [--count 20] [--with-text]
+alibaba-inquiry messages     --account A --inquiry-id N [--count 20] [--all] [--with-text]
+alibaba-inquiry export       --account A --out out/inquiries-A [--concurrency 10] [--resume]
 alibaba-inquiry reply        --account A --inquiry-id N --text-file reply.txt
 alibaba-inquiry send-card    --account A --trade-id N
 alibaba-inquiry send-file    --account A --inquiry-id N --path catalog.pdf
@@ -413,6 +414,16 @@ alibaba-inquiry tags list --account A                                          #
 alibaba-inquiry tag add|remove --account A --inquiry-id N --tag "VIP"          # 그 대화 상대에 태그 달기·빼기 + 리드백
 alibaba-inquiry inspect --account <계정키> --buyer-ali-id <ID>                  # HTTP API
 ```
+
+### 문의 전수 저장
+
+`export`는 문의와 대화 목록을 한 번씩 순회하고 연결된 대화별로 과거 메시지를 읽는다. 상세 화면을 열거나 읽음 처리하지 않는다. 계정별로 별도 폴더를 사용한다. 이메일과 전화번호를 가려도 본문에 개인정보가 남을 수 있으므로 결과와 재개 파일을 공유하거나 커밋하지 않는다.
+
+- `messages-unique.jsonl`은 `message_id`당 한 행이다. 글은 `body`와 `preview`에 저장하고 카드는 빈 본문으로 남긴다. `message_type`, `send_type`, `is_auto_reply`로 유형과 방향, 자동응답 여부를 확인한다. 자동응답 표시가 없으면 null이다.
+- `inquiry-messages.jsonl`은 문의와 메시지 ID 쌍을 담는다. `inquiry-map.jsonl`은 문의별 대화 키, 메시지 수와 마지막 페이지 도달 여부(`complete`)를 담는다.
+- `summary.json`에서 집계와 미완료 대화, 대응 대화가 없는 문의를 확인한다. 미완료나 미대응이 있으면 종료 코드가 1이다.
+- 기본 동시 수는 10이며 1~10으로 지정할 수 있다. 제한·로그인 오류가 발생한 묶음 다음부터 동시 수를 절반으로 줄인다. 실패한 대화만 최대 두 번 더 시도한다.
+- 중단 후 같은 계정과 폴더에 `--resume`을 붙이면 목록을 다시 읽고 `conversations/`에 저장된 완료 대화를 재사용한다. 새 메시지까지 모두 다시 읽으려면 `--resume` 없이 실행한다.
 
 ### API 경로 (`engine/onetalk_cli.mjs`)
 
@@ -443,7 +454,7 @@ alibaba-inquiry inspect --account <계정키> --buyer-ali-id <ID>               
 - 메시지 종류(`messageType`): 1 텍스트 · 57 명함(cardType 1) · 2000 상품 카드(cardType 2000) · 53 파일 카드(cardType 12) · 60 이미지.
 - 대화 지정: `--buyer-ali-id`(대화 목록의 `buyerAliId` = contactAliId) 또는 `--inquiry-id`/`--trade-id`(문의 목록에서 그 문의를 찾고, sender 계정 id = 대화의 contactAccountId 로 대화를 고른다). `mark-read`/`mark-unread` 는 문의 지정만 받는다(secTradeId 필요).
 - 확인(리드백): 보내기 전 대화 맨 위 메시지 id 를 적어 두고, 보낸 뒤 최대 4번(1.5초 간격) 대화를 다시 읽어 그 위로 올라온 같은 종류의 `send` 메시지를 찾는다. 텍스트는 본문 앞 60자, 상품 카드는 상품 ID 까지 맞아야 `ok`. 못 찾으면 `sent_not_confirmed`(종료 코드 1). 읽음 표시는 문의 목록을 다시 읽어 `hasUnread` 가 바뀌었는지 본다. 이미 그 상태면 호출하지 않고 `unchanged: true`(엔드포인트가 같은 상태 요청에 400 을 준다).
-- 출력: 대화 목록은 buyerAliId·level·levelSource·안읽음 수·마지막 메시지 종류/방향/시각만(이름·토큰 없음). `buyer`는 buyerAliId·level·levelSource 및 API가 준 countryCode·joiningYears·potentialScore만 출력한다. 등급은 1:1 대화만 20명씩 조회한다. `levelSource`: 등급 있음 `userNewLevel`, 응답 행 없음 `no_buyer_info`, 등급 필드 없음 `no_level_field`, 1:1 아님(조회 제외) `not_one_to_one`. 등급이 없으면 `level: null`이며 `buyer`의 응답 행 누락은 `status: "no_buyer_info"`다. API 호출 실패는 오류다. `send-product --product`는 후보 0개·복수이면 후보 수와 함께 오류를 반환한다(`--product-id` 우선). `messages` 는 종류·방향·시각·id, `--with-text` 때만 텍스트(이메일·전화 가림, 300자).
+- 출력: 대화 목록은 buyerAliId·level·levelSource·안읽음 수·마지막 메시지 종류/방향/시각만(이름·토큰 없음). `buyer`는 buyerAliId·level·levelSource 및 API가 준 countryCode·joiningYears·potentialScore만 출력한다. 등급은 1:1 대화만 20명씩 조회한다. `levelSource`: 등급 있음 `userNewLevel`, 응답 행 없음 `no_buyer_info`, 등급 필드 없음 `no_level_field`, 1:1 아님(조회 제외) `not_one_to_one`. 등급이 없으면 `level: null`이며 `buyer`의 응답 행 누락은 `status: "no_buyer_info"`다. API 호출 실패는 오류다. `send-product --product`는 후보 0개·복수이면 후보 수와 함께 오류를 반환한다(`--product-id` 우선). `messages` 는 종류·방향·시각·id, `--with-text` 때만 이메일·전화를 가린 원문 `body`와 앞 300자 `preview`를 반환한다. 글 메시지의 기존 `text`에도 원문이 들어간다. 기본은 한 페이지이며 `--all`로 과거 끝까지 조회한다.
 - 모든 발송·읽음 표시는 성공·실패 모두 `<outDir>/inquiry-replies.jsonl` 에 한 줄(바이어 이름·연락처 없음). `alibaba-inquiry log` 로 본다. 같은 문의에 같은 플로우는 한 번만 보낸다(`flow run`).
 
 ### 고객 패널·메시지 조회

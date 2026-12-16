@@ -20,6 +20,7 @@ import { readFile } from "node:fs/promises";
 import { basename, extname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createClient, ONETALK, MESSAGE, getBuyerInfo } from "./onetalk_api.mjs";
+import { exportInquiries } from "./inquiry_export.mjs";
 import * as sender from "./onetalk_send.mjs";
 import { customerProducts } from "./onetalk_inspect.mjs";
 import { generateDraft } from "./onetalk_draft.mjs";
@@ -54,10 +55,63 @@ export function replyStatus(value) {
   return { code: value, meaning: meanings[String(value)] || "unknown" };
 }
 
-// A message: type, direction, time, id; the text only on request, masked and cut to 300 characters.
+const SYSTEM_TYPES = new Set([9999, 9998, 9530, 9508, 9517]);
+
+function decodeCard(value) {
+  if (typeof value !== "string" || !/^\s*(?:\{|\[)/.test(value)) return value;
+  try { return JSON.parse(value); } catch { return value; }
+}
+
+// Preserve field boundaries in the export, flatten only the readable summary.
+function exportMessage(m) {
+  const type = Number(m.messageType);
+  const message = brief({ ...m, messageType: type }, true);
+  const parts = [];
+  let productId = null, productIds = null;
+
+  function visit(key, value, include = true) {
+    if (/token|password|cookie|secret|authorization/i.test(key)) return "[redacted]";
+    if (/^(content|ext|cardInfo|params|card)$/i.test(key)) value = decodeCard(value);
+    if (Array.isArray(value)) return value.map(item => visit(key, item, include));
+    if (value && typeof value === "object") {
+      return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, visit(k, v, include && !/id$/i.test(key))]));
+    }
+    if (value == null || !String(value).trim()) return value;
+    const id = /id$/i.test(key) || key === "ids";
+    const safe = (id || key === "ctime") && /^\d+$/.test(value) ? value : mask(String(value).replace(/(https?:\/\/[^?\s]+)\?\S+/gi, "$1"));
+    if (/^productId$/i.test(key)) productId ??= safe;
+    if (type === TYPES.product && key === "ids") productIds ??= safe;
+    if (include && !id) parts.push(mask(key) + "=" + safe);
+    return String(value) === String(safe) ? value : safe;
+  }
+
+  const card = {};
+  if (type !== TYPES.text) {
+    for (const key of ["content", "ext", "cardInfo", "card", "productId"]) {
+      if (m[key] != null && (typeof m[key] !== "string" || m[key].trim())) card[key] = visit(key, m[key]);
+    }
+  }
+  const hasCard = Object.keys(card).length > 0;
+  let kind = "unknown";
+  if (type === TYPES.text) kind = "text";
+  else if (SYSTEM_TYPES.has(type)) kind = "system";
+  else if (type === TYPES.file || type === TYPES.image) kind = "file";
+  else if (type === TYPES.card || type === TYPES.product || card.productId != null ||
+    Object.values(card).some(value => value && typeof value === "object")) kind = "card";
+  const body = message.body || parts.join(" · ");
+  return { ...message, messageType: m.messageType, kind, card: hasCard ? card : null, productId: productId ?? productIds,
+    body, preview: Array.from(body).slice(0, 300).join("") };
+}
+
+// A message: type, direction, time, id; only expose masked text on request.
 export function brief(m, withText = false) {
   const out = { messageId: m.messageId, messageType: m.messageType, sendType: m.messageSendType, sendTime: m.sendTime, read: m.contactRead };
-  if (withText && m.messageType === TYPES.text && typeof m.content === "string") out.text = mask(m.content).slice(0, 300);
+  if (withText) {
+    out.isAutoReply = m.isAutoReply ?? m.autoReply ?? null;
+    out.body = m.messageType === TYPES.text && typeof m.content === "string" ? mask(m.content) : "";
+    out.preview = Array.from(out.body).slice(0, 300).join("");
+    if (m.messageType === TYPES.text) out.text = out.body;
+  }
   return out;
 }
 
@@ -83,13 +137,11 @@ export function reader(client, { now = Date.now } = {}) {
   const r = {
     products: (inquiry) => customerProducts(client, inquiry),
     draft: (conv, inquiry, messages, kind) => generateDraft(client, conv, inquiry, messages, kind),
-    async inquiryFor(conv, maxPages = 30) {
-      for (let page = 1; page <= maxPages; page++) {
-        const { items, total } = await r.inquiries(page);
+    async inquiryFor(conv, maxPages = Infinity) {
+      for await (const items of inquiryPages(r, maxPages)) {
         const hit = items.find((it) => SENDER_IDS.some((key) => it.sender?.[key] != null &&
           String(it.sender[key]) === String(conv.contactAccountId)));
         if (hit) return hit;
-        if (!items.length || (total != null && page * 20 >= Number(total))) break;
       }
       return null;
     },
@@ -114,39 +166,36 @@ export function reader(client, { now = Date.now } = {}) {
     },
     async conversations(count = 50, cursor = null) {
       const d = await ot("/message/pageListRecentConversation.htm", { count, limitTimeStamp: cursor || now() });
-      return { rows: d.dataList || [], cursor: d.nextTimeStamp ?? null, more: !!d.hasMore };
+      if (!Array.isArray(d.dataList)) throw new CliError("대화 목록 응답 오류");
+      return { rows: d.dataList, cursor: d.nextTimeStamp ?? null, more: d.hasMore, total: d.totalCount };
     },
-    async find(ids, key = "contactAliId", maxPages = 40) {
+    async find(ids, key = "contactAliId", maxPages = Infinity) {
       const want = new Set([].concat(ids).filter((v) => v != null && v !== "").map(String));
-      let cursor = null;
-      for (let i = 0; i < maxPages; i++) {
-        const page = await r.conversations(50, cursor);
-        const hit = page.rows.find((c) => want.has(String(c[key])));
+      for await (const rows of conversationPages(r, maxPages)) {
+        const hit = rows.find((c) => want.has(String(c[key])));
         if (hit) return hit;
-        if (!page.more || !page.cursor) return null;
-        cursor = page.cursor;
       }
       return null;
     },
     async messages(conv, count = 20, cursor = null) {
       const d = await ot("/message/listRecentMessage.htm", { contactAliId: conv.contactAliId, pointTimeStamp: cursor || now(), forward: false, count });
-      return { rows: d.messageList || [], cursor: d.pointTimeStamp ?? d.nextTimeStamp ?? null, more: !!(d.hasMore ?? d.more) };
+      if (!Array.isArray(d.messageList)) throw new CliError("메시지 목록 응답 오류");
+      return { rows: d.messageList, cursor: d.nextPointTimeStamp ?? d.nextTimeStamp ?? d.pointTimeStamp ?? null, more: d.hasMore ?? d.more };
     },
     async inquiries(page = 1, size = 20) {
       const d = (await mc("/message/ajax/feedback/subjectList.htm", { listType: "all", pagination: { nextPage: page, pageSize: size },
         filter: { isShowAtm: false }, order: { order: "desc", orderBy: "latest_contact_time" }, search: {} })) || {};
-      const items = (d.list || []).flatMap((g) => (Array.isArray(g) ? g : [g])).filter((x) => x && typeof x === "object");
-      return { items, total: d.pagination?.totalCount ?? d.totalCount ?? null };
+      if (!Array.isArray(d.list)) throw new CliError("문의 목록 응답 오류");
+      const items = d.list.flatMap((g) => (Array.isArray(g) ? g : [g])).filter((x) => x && typeof x === "object");
+      return { items, more: d.pagination?.hasMore ?? d.hasMore, total: d.pagination?.totalCount ?? d.totalCount ?? null };
     },
-    async findInquiry(inquiryId, tradeId, maxPages = 30) {
-      for (let page = 1; page <= maxPages; page++) {
-        const { items, total } = await r.inquiries(page);
+    async findInquiry(inquiryId, tradeId, maxPages = Infinity) {
+      for await (const items of inquiryPages(r, maxPages)) {
         const hit = items.find((it) => {
           const ids = ["id", "tradeId", "secTradeId", "feedbackId"].map((k) => it[k]).filter((v) => v != null && v !== "").map(String);
           return (inquiryId && ids.includes(String(inquiryId))) || (tradeId && [String(it.tradeId), String(it.secTradeId)].includes(String(tradeId)));
         });
         if (hit) return hit;
-        if (!items.length || (total && page * 20 >= Number(total))) return null;
       }
       return null;
     },
@@ -183,15 +232,83 @@ export function reader(client, { now = Date.now } = {}) {
   return r;
 }
 
+const hasCursor = value => value != null && value !== "" && Number(value) !== 0;
+const inquiryKey = item => String(item.id ?? item.feedbackId ?? item.tradeId ?? item.secTradeId ?? "");
+
+async function* inquiryPages(r, maxPages = Infinity) {
+  const seen = new Set();
+  let total;
+  for (let page = 1; page <= maxPages; page++) {
+    const result = await r.inquiries(page);
+    total ??= result.total;
+    const items = result.items.filter(item => {
+      const key = inquiryKey(item);
+      if (!key) throw new CliError("문의 ID 누락");
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    if (items.length) yield items;
+    if (total != null && seen.size >= Number(total)) return;
+    if (!items.length || result.more === false) {
+      if (result.more || (result.items.length && !items.length) || total != null)
+        throw new CliError("문의 목록 진행 정지 또는 총건수 불일치");
+      return;
+    }
+  }
+}
+
+async function* conversationPages(r, maxPages = Infinity) {
+  const cursors = new Set(), seen = new Set();
+  let cursor = null, total;
+  for (let i = 0; i < maxPages; i++) {
+    const page = await r.conversations(50, cursor);
+    total ??= page.total;
+    yield page.rows;
+    const before = seen.size;
+    for (const c of page.rows) seen.add(String(c.cid ?? c.contactAliId));
+    if (total != null && seen.size >= Number(total)) return;
+    if (page.more === false || !hasCursor(page.cursor)) {
+      if (page.more || total != null) throw new CliError("대화 목록 cursor 누락 또는 총건수 불일치");
+      return;
+    }
+    cursor = page.cursor;
+    if (seen.size === before || cursors.has(String(cursor))) throw new CliError("대화 목록 cursor 정체");
+    cursors.add(String(cursor));
+  }
+}
+
+async function history(r, conv, { count = 50, cursor = null } = {}) {
+  const rows = new Map(), cursors = new Set();
+  if (cursor != null) cursors.add(String(cursor));
+  while (true) {
+    const page = await r.messages(conv, count, cursor);
+    const before = rows.size;
+    for (const m of messageRows(page)) {
+      if (m.messageId == null || m.messageId === "") throw new CliError("메시지 ID 누락");
+      rows.set(String(m.messageId), m);
+    }
+    if (page.more === false) break;
+    if (!hasCursor(page.cursor)) {
+      if (page.more) throw new CliError("메시지 cursor 누락");
+      break;
+    }
+    cursor = page.cursor;
+    if (cursors.has(String(cursor)) || before === rows.size) throw new CliError("메시지 cursor 정체");
+    cursors.add(String(cursor));
+  }
+  return [...rows.values()];
+}
+
 export async function resolveTarget(r, req) {
   let inq = null;
   if (req.inquiryId || req.tradeId) {
-    inq = await r.findInquiry(req.inquiryId, req.tradeId, Number(req.maxPages) || 30);
+    inq = await r.findInquiry(req.inquiryId, req.tradeId, Number(req.maxPages) || undefined);
     if (!inq) {
       if (req.strictInquiry) return { conv: null, inq: null };
       const conversation = await r.find(req.inquiryId, "cid");
       if (!conversation) return { conv: null, inq: null };
-      return { conv: conversation, inq: await r.inquiryFor(conversation, Number(req.maxPages) || 30), idKind: "conversation_id" };
+      return { conv: conversation, inq: await r.inquiryFor(conversation, Number(req.maxPages) || undefined), idKind: "conversation_id" };
     }
   }
   if (req.buyerAliId) {
@@ -369,6 +486,10 @@ async function verifyWrite(req, r, conv, inquiry, deps) {
 }
 
 export async function run(op, req, r, deps = {}) {
+  if (op === "export") return exportInquiries(req, {
+    inquiryPages: inquiryPages(r), conversationPages: conversationPages(r),
+    inquiryKey, senderKeys: SENDER_IDS, history: async conv => (await history(r, conv)).map(exportMessage)
+  });
   if (op === "inquiries") {
     const size = Number(req.size) || 20, first = Number(req.page) || 1, all = !!req.all;
     const rows = []; let totalCount = null, page = first;
@@ -398,7 +519,7 @@ export async function run(op, req, r, deps = {}) {
   if (op === "conversations") {
     const page = await r.conversations(Number(req.count) || 50, req.cursor || null);
     const buyers = await r.buyerInfo(page.rows);
-    return { status: "ok", count: page.rows.length, hasMore: page.more, nextCursor: page.cursor,
+    return { status: "ok", count: page.rows.length, hasMore: page.more ?? hasCursor(page.cursor), nextCursor: page.cursor,
       conversations: page.rows.map((c, i) => ({ ...convBrief(c), level: buyers[i].level, levelSource: buyers[i].levelSource })) };
   }
   if (!["draft", "inspect", "buyer", "messages", "preview", "send", "mark-read", "mark-unread", "tag-add", "tag-remove"].includes(op)) throw new CliError("모르는 명령: " + op, 64);
@@ -410,7 +531,7 @@ export async function run(op, req, r, deps = {}) {
   const { conv, inq } = await resolveTarget(r, req);
   if ((req.inquiryId || req.tradeId) && !inq) return writeOp ? attempted({ status: "inquiry_not_found" }, false) : { status: "inquiry_not_found" };
   const inquiry = inq || (conv && (["preview", "draft", "inspect"].includes(op) || writeOp)
-    ? await r.inquiryFor(conv, Number(req.maxPages) || 30) : null);
+    ? await r.inquiryFor(conv, Number(req.maxPages) || undefined) : null);
   if (op === "preview") {
     if (!conv && !op.startsWith("mark-") && !String(req.operation || "").startsWith("mark-"))
       return req.operation ? attempted({ status: "conversation_not_found" }, false) : { status: "conversation_not_found" };
@@ -440,6 +561,10 @@ export async function run(op, req, r, deps = {}) {
   }
   if (op === "tag-add" || op === "tag-remove") { await verifyWrite(req, r, conv, inquiry, deps); return changeTag(r, conv, req.tag, op === "tag-add"); }
   if (op === "messages") {
+    if (req.all) {
+      const messages = (await history(r, conv, req)).map(m => brief(m, !!req.withText));
+      return { status: "ok", count: messages.length, nextCursor: null, conversation: convBrief(conv), messages };
+    }
     const count = Number(req.count) || 20, all = []; let cursor = req.cursor || null, previous = null, nextCursor = null;
     for (let i = 0; i < (Number(req.maxPages) || 1); i++) {
       const pg = await r.messages(conv, count, cursor); all.push(...messageRows(pg)); nextCursor = Array.isArray(pg) ? null : pg.cursor ?? null;
@@ -468,10 +593,14 @@ export async function main(argv, stdin, { output = (s) => process.stdout.write(s
   try {
     const [op] = argv;
     const { cookies, request = {} } = JSON.parse(stdin || "{}");
-    if (!Array.isArray(cookies) || !cookies.length) throw new CliError("저장된 로그인 쿠키 없음: alibaba-data login", 2);
+    if (!Array.isArray(cookies) || !cookies.length) {
+      const account = op === "export" && request.account ? " --account " + request.account : "";
+      throw new CliError("저장된 로그인 쿠키 없음: alibaba-data login" + account, 2);
+    }
     client = makeClient(cookies);
-    output(JSON.stringify(await run(op, request, reader(client), { cookies, ...deps })));
-    return 0;
+    const result = await run(op, request, reader(client), { cookies, ...deps });
+    output(JSON.stringify(result));
+    return result.status === "incomplete" ? 1 : 0;
   } catch (e) {
     const login = e.status >= 300 && e.status < 400 || e.httpStatus >= 300 && e.httpStatus < 400;
     const code = login ? 2 : e.code === 64 || e.code === 2 ? e.code : 1;
