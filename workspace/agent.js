@@ -34,9 +34,34 @@
   const threads = JSON.parse(localStorage.sellerChats || '[]');
   const log = $('log'), question = $('question');
   let selected, paired = false, busy = false, running, all = false;
+  let saveTimer;
   function save() {
+    clearTimeout(saveTimer);
+    saveTimer = undefined;
     try { localStorage.sellerChats = JSON.stringify(threads); }
     catch { $('notice').textContent = '브라우저 저장 공간이 부족합니다.'; }
+  }
+  // Bound the unsaved interval even when deltas arrive continuously.
+  function scheduleSave() {
+    saveTimer ??= setTimeout(save, 250);
+  }
+  function flush() {
+    if (saveTimer !== undefined) save();
+  }
+  document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); });
+  window.addEventListener('pagehide', flush);
+  window.addEventListener('beforeunload', flush);
+
+  function closeApprovals(turn) {
+    for (const entry of turn.events) if (entry.type === 'approval') delete entry.id;
+  }
+  const interrupted = threads.find(thread => thread.turns.at(-1)?.inProgress);
+  if (interrupted) {
+    const turn = interrupted.turns.at(-1);
+    delete turn.inProgress;
+    turn.interrupted = true;
+    closeApprovals(turn);
+    save();
   }
   function controls() {
     question.disabled = !paired || busy;
@@ -57,7 +82,7 @@
     for (const key of accounts) $('account').add(new Option(key, key));
     $('account').value = accounts.includes(account) ? account : accounts.length === 1 ? accounts[0] : '';
     paired = true;
-    show();
+    show(interrupted);
     setInterval(() => post('status').catch(() => {}), 300000);
   }
   $('menu').onclick = () => $('shade').hidden = false;
@@ -152,11 +177,15 @@
     steps.append(heading);
     steps.open = busy;
     function tick() {
+      if (turn.interrupted) {
+        heading.textContent = '중단됨(새로고침)';
+        return;
+      }
       const seconds = Math.floor(((turn.end || Date.now()) - turn.start) / 1000) || 0;
       heading.textContent = busy ? '작업 중… ' + seconds + '초' : seconds + '초 동안 작업';
     }
     tick();
-    if (busy) turn.timer = setInterval(tick, 1000);
+    const timer = busy ? setInterval(tick, 1000) : undefined;
     article.append(create('time', stamp(turn.start, 'medium')), create('div', turn.question, 'user'), steps);
     log.append(article);
     const parts = new Map();
@@ -218,7 +247,7 @@
       meta.append(copy, create('time', stamp(turn.end)));
       article.append(meta);
     }
-    return update;
+    return { update, timer };
   }
   function show(thread) {
     selected = thread;
@@ -269,11 +298,12 @@
       log.replaceChildren();
     } else threads.splice(threads.indexOf(selected), 1);
     threads.unshift(selected);
-    const turn = { start: Date.now(), question: question.value, events: [] };
+    const turn = { start: Date.now(), question: question.value, events: [], inProgress: true };
     question.value = '';
     selected.turns.push(turn);
+    save();
     menu();
-    const update = renderTurn(turn);
+    const { update, timer } = renderTurn(turn);
     log.scrollTop = log.scrollHeight;
     let done = false;
     function append(entry) {
@@ -288,6 +318,7 @@
         if (index < 0) turn.events.push(entry);
         else turn.events[index] = entry;
       } else turn.events.push(entry);
+      scheduleSave();
       update(entry);
       if (follow || entry.type === 'approval') log.scrollTop = log.scrollHeight;
     }
@@ -305,9 +336,13 @@
         for (const line of lines) {
           const entry = JSON.parse(line);
           if (entry.type === 'running') { running = entry.id; controls(); }
-          else if (entry.type === 'thread') selected.threadId = entry.threadId;
-          else if (entry.type === 'decision') update(entry);
-          else if (entry.type === 'done') {
+          else if (entry.type === 'thread') {
+            selected.threadId = entry.threadId;
+            save();
+          } else if (entry.type === 'decision') {
+            update(entry);
+            scheduleSave();
+          } else if (entry.type === 'done') {
             if (entry.denied && !turn.events.some(e => e.outcome === '거절됨')) {
               append({ type: 'message', id: 'denied', text: '승인 조건을 충족하지 않아 작업을 중지했습니다.' });
             }
@@ -321,9 +356,9 @@
       if (!done) throw Error();
     } catch { append({ text: '응답을 완료하지 못했습니다. Codex 로그인과 로컬 연결을 확인하세요.' }); }
     finally {
-      for (const entry of turn.events) if (entry.type === 'approval') delete entry.id;
-      clearInterval(turn.timer);
-      delete turn.timer;
+      closeApprovals(turn);
+      clearInterval(timer);
+      delete turn.inProgress;
       turn.end = Date.now();
       busy = false;
       running = undefined;
