@@ -1,0 +1,92 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {readFile,writeFile,stat} from "node:fs/promises";
+import {join} from "node:path";
+import {sandbox} from "../scripts/amy-e2e.mjs";
+import {analysisRequest} from "../lib/amy/jobs.mjs";
+import {dashboard} from "../lib/amy/publish.mjs";
+import {withStore} from "../lib/amy/store.mjs";
+import {analyzeJob} from "../bin/amy-analysis.mjs";
+import {scopeKey} from "../lib/amy/ledger.mjs";
+
+test("product CLI and dashboard share SQLite snapshots, evidence, attribution and scoped cache",async t=>{
+  const fixture=await sandbox();
+  t.after(()=>fixture.close());
+  const {agent,reports,paths,requests,account,secret}=fixture;
+  const customer="가상 A",scope=scopeKey(customer,account);
+  const request=options=>analysisRequest(agent,{account,customer,...options});
+  assert.equal((await request({})).state,"new");
+  assert.equal(requests.length,0);
+  const first=await analyzeJob(paths[customer],{reports});
+  assert.equal(requests.length,15);
+  for(const req of requests){
+    assert.ok(req.authorized);
+    assert.equal(req.url,"/v1/chat/completions");
+    assert.doesNotMatch(req.raw,/SyntheticContact|example.invalid|555 010|가상 A|bulk-m1|quote-0/);
+  }
+  const a=await request({run:first.id});
+  assert.equal(a.state,"완료");
+  const {people,values,ads,reviews}=a.confirmed;
+  assert.deepEqual(a.stageNames.map(k=>values[k]),[15,0,0,14,6,6,6,1]);
+  assert.equal(a.inferred.values[a.stageNames[7]],2);
+  assert.equal(values.qualified,14);
+  assert.equal(reviews.top10.length,10);
+  assert.equal(reviews.top.length,10);
+  for(const country of ["JP","DE","미상"])assert.equal(people.filter(m=>m.country===country).length,5);
+  assert.deepEqual([ads[0].people,ads[0].qualified,ads[0].purchases],[15,14,6]);
+  const links=a.attribution[ads[0].refs[0]];
+  assert.equal(links.length,15);
+  assert.ok(links.every(l=>people.some(m=>m.id===l.buyer)));
+  const second=await request({action:"refresh"});
+  assert.notEqual(first.id,second.id);
+  assert.equal(requests.length,15);
+  assert.equal((await request({})).id,second.id);
+  assert.deepEqual(await request({run:first.id}),a);
+  const b=await request({customer:"가상 B",action:"refresh"});
+  assert.equal(requests.length,16);
+  assert.equal((await request({customer:"가상 B"})).confirmed.people.length,1);
+  await assert.rejects(request({customer:"가상 B",run:first.id}));
+  await assert.rejects(request({run:b.id}));
+  await assert.rejects(dashboard(reports,"other",customer,first.id));
+  const failed=await request({customer:"가상 C",action:"refresh"});
+  assert.equal(requests.length,17);
+  const denied=await request({customer:"가상 C"});
+  assert.deepEqual(denied.failureCounts,{auth:15});
+  assert.equal(denied.confirmed.reviews.status,"연결 불가");
+  assert.equal(denied.confirmed.reviews.top10,undefined);
+  await withStore(reports,sql=>{
+    assert.deepEqual(sql.prepare("PRAGMA foreign_key_check").all(),[]);
+    for(const [table,n] of Object.entries({analysis_run:2,buyer_snapshot:30,label_cache:15,marketing_fact:2,attribution:30})){
+      assert.equal(sql.prepare("SELECT count(*) n FROM "+table+" WHERE scope=?").get(scope).n,n);
+    }
+    const state=id=>sql.prepare("SELECT state FROM analysis_run WHERE run=?").get(id).state;
+    assert.equal(state(first.id),"ready");
+    assert.equal(state(failed.id),"failed");
+    assert.equal(sql.prepare("SELECT sum(total) n FROM monthly_country WHERE scope=? AND run=? AND stage=1").get(scope,second.id).n,15);
+    const row=reviews.top10[0];
+    for(const point of row.points.filter(p=>["purpose","negotiation","response","bulk"].includes(p.key))){
+      assert.ok(sql.prepare("SELECT event FROM evidence WHERE scope=? AND run=? AND buyer=? AND raw_ref=?").get(scope,second.id,row.id,point.evidence[0].ref));
+    }
+  });
+  const file=join(reports,"amy.sqlite");
+  assert.equal((await stat(file)).mode&0o777,0o600);
+  assert.ok(!(await readFile(file)).includes(secret));
+  assert.ok(!JSON.stringify([a,denied]).includes(secret));
+});
+
+test("partial judgments remain held, cache only completed buyers and retry unresolved inputs",async t=>{
+  const f=await sandbox();
+  t.after(()=>f.close());
+  const path=f.paths["가상 A"];
+  const job=JSON.parse(await readFile(path,"utf8"));
+  job.judge.model="partial";
+  await writeFile(path,JSON.stringify(job));
+  const first=await analyzeJob(path,{reports:f.reports});
+  const view=await dashboard(f.reports,f.account,job.customer);
+  assert.equal(view.confirmed.reviews.status,"불완전");
+  assert.equal(view.confirmed.reviews.pending.length,6);
+  assert.equal(view.confirmed.reviews.top10.length,8);
+  await withStore(f.reports,sql=>assert.equal(sql.prepare("SELECT state FROM analysis_run WHERE run=?").get(first.id).state,"partial"));
+  await analyzeJob(path,{reports:f.reports});
+  assert.equal(f.requests.length,21);
+});

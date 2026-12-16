@@ -1,0 +1,91 @@
+import {current,empty,ingest} from "../lib/amy/ledger.mjs";
+import {purposes} from "../lib/amy/funnel.mjs";
+
+// Shared synthetic corpus. No operator or account input.
+export const cases = [
+  {id:"bulk", orders:[3,9], messages:[
+    [1,"buyer","자체 브랜드로 유통할 용기 샘플 2개를 구매하려고 합니다."],
+    [2,"seller","샘플은 두 개에 20유로로 내일 출고할 수 있습니다."],
+    [5,"buyer","샘플을 검토했습니다. 다음 본 발주 3000개를 6월 말까지 받을 때 도매 단가를 알려 주세요."],
+    [6,"seller","3000개는 개당 2유로이고 6월 20일 출고 가능합니다."],
+    [7,"buyer","그 조건으로 본 발주를 진행하겠습니다. 주문서를 부탁합니다."]]},
+  {id:"visit", orders:[3], messages:[
+    [1,"buyer","수입 도매용 용기 샘플 2개 견적을 주세요."],
+    [2,"seller","샘플 2개에 20유로이며 내일 발송합니다."],
+    [5,"buyer","샘플 확인 후 다음 주문도 관심이 있습니다. 일단 공장 방문을 준비할 수 있을까요? 발주 조건은 아직 미정입니다."],
+    [6,"seller","방문 일정을 먼저 확인하겠습니다."]]},
+  ...["키트","용기","상자","라벨"].map((product,i)=>({
+    id:"follow-"+i,orders:[3],messages:[
+      [1,"buyer","재판매 시장 시험에 쓸 "+product+" 샘플 한 세트를 구매합니다."],
+      [2,"seller","한 세트는 20유로입니다. 내일 발송 가능합니다."],
+      [7+i,"buyer","구매한 "+product+"의 다른 색상도 시험해 보고 싶습니다. 샘플 가격은 같나요?"]]
+  })),
+  // Two early but active buyers, one later reply, then a three-way tie at rank 10.
+  ...["용기","상자","라벨","파우치","포장지","뚜껑"].map((product,i)=>({
+    id:"quote-"+i, orders:[], deadline:true, messages:[
+      [1,"buyer","자체 브랜드 제작용 "+product+" 500개를 6월 25일까지 받고 싶습니다. 견적과 납기를 알려 주세요."],
+      [2,"seller","500개는 개당 2유로입니다. 6월 20일 출고할 수 있습니다."],
+      ...(i<2?[[3,"buyer","인쇄 규격도 확인해 주세요."]]:[]),
+      [[9,8,12,10,10,10][i],"buyer","포장 포함 총액과 운임도 알려 주세요."],
+      [13,"seller","포장 포함 총액은 1000유로, 운임은 40유로입니다."]]
+  })),
+  ...["분말","오일"].map((item,i)=>({
+    id:"quantity-only-"+i, orders:[], messages:[
+      [1,"buyer","기업 구매팀에서 "+item+" 원료 80kg을 조달합니다. 단가를 알려 주세요. 일정은 정하지 않았습니다."],
+      [2,"seller","80kg이면 kg당 3유로입니다."]]
+  })),
+  {id:"personal",orders:[],messages:[
+    [1,"buyer","개인 소장용 한 개만 살 수 있을까요?"],
+    [2,"seller","현재 한 개 판매는 어렵습니다."]]}
+];
+
+export const at = day => new Date(Date.UTC(2025,4,day,3)).toISOString();
+export function fixture(customer="synthetic",account="rehearsal") {
+  const db = empty(customer,account);
+  const rows = {messages:[],orders:[],funds:[]};
+  for (const {id:buyer, messages, orders} of cases) {
+    for (const [day,role,body] of messages) {
+      rows.messages.push({id:buyer+"-m"+day,buyer,at:at(day),role,format:"text",body});
+    }
+    orders.forEach((day,i) => {
+      const order = buyer+"-o"+i;
+      const common = {buyer,at:at(day),currency:"EUR",minor:i ? 600000 : 2000};
+      rows.orders.push({...common,id:order,sample:i===0,bulk:i>0});
+      rows.funds.push({...common,id:order+"-t",order,type:"payment"});
+    });
+  }
+  for (const [kind,items] of Object.entries(rows)) {
+    ingest(db,{customer:db.customer,account:db.account,kind,rows:items,
+      from:"2025-05-01",to:"2025-05-31",observedAt:at(31),zone:"UTC"});
+  }
+  return db;
+}
+
+export function syntheticJudge(db) {
+  const fixtures = new Map(cases.map(c=>[c.id,c]));
+  const byRef = new Map(current(db).map(e=>[e.ref,fixtures.get(e.buyer)]));
+  return {model:"synthetic-v1",anonymize:text=>text,async decide({events}){
+    const messages = events.filter(e=>e.kind==="messages");
+    const sample = byRef.get(messages[0].ref);
+    const paid = sample.orders.length>0;
+    const qualified = sample.id!=="personal";
+    const stages = [], signals = [];
+    function add(stage,index,reason,verdict="confirmed"){
+      stages.push({stage,ref:messages[index].ref,sentence:1,reason,verdict});
+    }
+    if (qualified) add(4,1,"구체 단가 제시");
+    if (paid) {
+      signals.push("후속 문의");
+      add(7,2,"구매 후 재문의");
+    } else if (qualified) {
+      signals.push("구체 수량");
+      if (sample.deadline) signals.push("시한");
+    }
+    if (sample.id==="bulk") add(8,2,"다음 도매 발주 조건 협의");
+    if (sample.id==="visit") add(8,2,"방문 준비 단계","inferred");
+    const purpose = sample.id==="bulk" || sample.deadline ? 0 : sample.id==="visit" ? 1 : paid ? 2 : 3;
+    return {verdict:"confirmed",qualified,primary:qualified?purposes[purpose]:null,
+      secondary:[],evidence:messages[0].ref,stages,signals,conditions:[],
+      request:"",reply:"",summary:"",gap:"",next:""};
+  }};
+}
