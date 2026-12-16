@@ -1,3 +1,4 @@
+import {analyze} from "../lib/amy/report.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createServer} from "node:http";
@@ -101,6 +102,7 @@ test("invalid envelope, invalid JSON content and tool replies require review, re
   for(let i=0;i<4;i++) {
     const m=await classifyOne(db,judge);
     assert.equal(m.state,"검토 필요");
+    assert.equal(m.failureCode,"bad_json");
     assert.equal(m.label,undefined);
     assert.deepEqual(db.cache,{});
     assert.ok(!JSON.stringify(db).includes(key));
@@ -174,3 +176,93 @@ test("eight synthetic chats flow through labeling, scoring, tie order and indepe
   assert.deepEqual(shortlist.unordered.map(r=>r.case).sort(),["quote-0","quote-1","quote-2"]);
   assert.deepEqual(top10.filter(r=>r.case.startsWith("quote")).map(r=>r.case),["quote-2","quote-1","quote-0"]);
 });
+
+async function checkFailure(judge,code) {
+  const db=fixture();
+  const result=await analyze(db,{judge});
+  assert.equal(result.state,"부분 결과");
+  assert.deepEqual(db.runs.at(-1).failureCounts,{[code]:1});
+  for (const mode of ["confirmed","inferred"]) {
+    const member=result[mode].people[0];
+    assert.equal(member.failureCode,code);
+    assert.equal(member.state,code==="bad_json"?"검토 필요":"실패");
+  }
+  assert.deepEqual(db.cache,{});
+  assert.ok(!JSON.stringify(db).includes(key));
+}
+
+for (const [status,code] of [[401,"auth"],[403,"auth"],[502,"upstream"],[200,"bad_json"],[429,"rate_limit"]]) {
+  test("run stores only safe cause for HTTP "+status,async t=>{
+    const {baseUrl,requests}=await local(t,res=>{
+      res.writeHead(status);
+      res.end(key);
+    });
+    await checkFailure(judgeFor(baseUrl),code);
+    assert.equal(requests.length,1);
+  });
+}
+
+test("429 waits until retryAtMs then succeeds on the same input",async t=>{
+  let due,second;
+  const {baseUrl,requests}=await local(t,(res,{body},n)=>{
+    if(n===1){
+      due=Date.now()+90;
+      res.writeHead(429);
+      return res.end(JSON.stringify({retryAtMs:due,detail:key}));
+    }
+    second=Date.now();
+    reply(res,JSON.stringify(label(JSON.parse(body.messages[1].content).events[0].ref)));
+  });
+  const m=await classifyOne(fixture(),judgeFor(baseUrl));
+  assert.equal(m.state,"완료");
+  assert.equal(m.failureCode,undefined);
+  assert.equal(requests.length,2);
+  assert.deepEqual(requests[1].body,requests[0].body);
+  assert.ok(second>=due-2);
+});
+
+test("429 retries once only, even with another short Retry-After",async t=>{
+  const {baseUrl,requests}=await local(t,res=>{
+    res.writeHead(429,{"Retry-After":"0"});
+    res.end(key);
+  });
+  await checkFailure(judgeFor(baseUrl),"rate_limit");
+  assert.equal(requests.length,2);
+});
+
+test("429 long Retry-After ends immediately", {timeout:3000},async t=>{
+  const {baseUrl,requests}=await local(t,res=>{
+    res.writeHead(429,{"Retry-After":"61"});
+    res.end(key);
+  });
+  await checkFailure(judgeFor(baseUrl,AbortSignal.timeout(1500)),"rate_limit");
+  assert.equal(requests.length,1);
+});
+
+test("timeout cancels a stalled request and records timeout", {timeout:3000},async t=>{
+  const {baseUrl,requests}=await local(t,()=>{});
+  await checkFailure(judgeFor(baseUrl,AbortSignal.timeout(250)),"timeout");
+  assert.equal(requests.length,1);
+});
+
+test("launcher timeout interrupts Retry-After without a second request", {timeout:3000},async t=>{
+  const {baseUrl,requests}=await local(t,res=>{
+    res.writeHead(429,{"Retry-After":"60"});
+    res.end(key);
+  });
+  const launch=createChatLauncher({...settings,baseUrl,signal:AbortSignal.timeout(250)});
+  await checkFailure(amyJudge({route:"Hermes+Qoder",model,paid:false,launch,anonymize:s=>s}),"timeout");
+  assert.equal(requests.length,1);
+});
+
+for(const [status,cause] of [[401,"auth"],[429,"rate_limit"]]){
+  test("first "+cause+" stops rehearsal before second case",{timeout:5000},async t=>{
+    const {baseUrl,requests}=await local(t,res=>{
+      res.writeHead(status);
+      res.end(JSON.stringify({retryAtMs:Date.now()+120000,detail:key}));
+    });
+    const result=await run({AMY_CHAT_BASE:baseUrl,AMY_CHAT_MODEL:model,AMY_CHAT_API_KEY:key});
+    assert.deepEqual(result,{code:2,out:"",err:"연결 불가: "+cause+"\n"});
+    assert.equal(requests.length,1);
+  });
+}

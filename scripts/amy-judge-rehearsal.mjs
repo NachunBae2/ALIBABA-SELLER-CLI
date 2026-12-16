@@ -68,7 +68,7 @@ async function main() {
   // Identity transform is confined to the fixed, synthetic conversations above.
   const judge = amyJudge({model,launch,paid:false,route:"Hermes+Qoder",anonymize:text=>text});
   const db = fixture();
-  const run = await analyze(db,{judge,now:at(31)});
+  const run = await analyze(db,{judge,now:at(31),stopOnFirstConnectionError:true});
   const {people,reviews} = run.confirmed;
   const ids = new Map(cases.map(c=>[hash([db.scope,c.id]).slice(0,12),c.id]));
   // Never print provider text, request options or message bodies.
@@ -77,7 +77,7 @@ async function main() {
     lastBuyerDate:row.lastBuyerDate, points:Object.fromEntries(row.points.map(p=>[p.key,p.earned]))
   });
   const results = people.map(m=>({
-    case:ids.get(m.id),state:m.state,qualified:m.qualified,purchase:m.purchase,repeat:m.repeat,
+    case:ids.get(m.id),state:m.state,failureCode:m.failureCode,qualified:m.qualified,purchase:m.purchase,repeat:m.repeat,
     bulkVerdicts:m.label?.stages.filter(s=>s.stage===8).map(s=>s.verdict) ?? []
   }));
   console.log(JSON.stringify({
@@ -90,7 +90,12 @@ async function main() {
   if (results.some(r=>r.state==="실패" || r.state==="검토 필요")) process.exitCode=1;
 }
 
-main().catch(()=>{
+main().catch(error=>{
+  if (["auth","rate_limit"].includes(error?.code)) {
+    console.error("연결 불가: "+error.code);
+    process.exitCode=2;
+    return;
+  }
   console.error("리허설 실행 실패 · 로컬 무료 경로와 모델 설정을 확인하세요.");
   process.exitCode=1;
 });

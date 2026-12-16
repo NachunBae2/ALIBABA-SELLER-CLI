@@ -96,7 +96,7 @@ function buyer(m,opened=false){
       ["회원 국가 / 배송국",identity.country+" / "+fmt(m.shipping)],["첫 유입",m.first],["마지막 바이어 텍스트 KST",m.lastKST],
       ["공식 등급",identity.level+" · "+fmt(m.levelSource)+" · "+identity.date],
       ["언급 상호",m.stated?"기재 · 소속 미확정":"미확인"],["공식 사업정보",m.verified?"검증됨":"미확인"],
-      ["판정",l?[l.primary,...l.secondary,l.verdict].filter(Boolean).join(" · "):m.state+" · 미확인"],
+      ["판정",l?[l.primary,...l.secondary,l.verdict].filter(Boolean).join(" · "):[m.state,m.failureCode,"미확인"].filter(Boolean).join(" · ")],
       ["사업 근거",l?.evidence?.slice(0,12)],["검토 시점",m.reviewedAt],["요청",l?.request],["실제 답변",l?.reply],["결과",l?.summary],
       ["아쉬운 점",l?.gap],["다음 제안",l?.next],["우선 근거",row?.priority.join(" · ")],
       ["이탈",m.exit],["활동 조회일",m.activityAt],["활동 기간",m.period??"미확인 · 순위 제외"]
@@ -308,10 +308,12 @@ function render(){
   const gaps=run.coverage.filter(p=>!["확보","실제 0"].includes(p.state));
   const periods=run.coverage.filter(p=>!gaps.includes(p));
   const start=periods.map(p=>p.from).sort()[0],end=periods.map(p=>p.to).sort().at(-1);
+  const causes=Object.entries(run.failureCounts??{}).map(([code,n])=>code+" "+n+"명");
   root.replaceChildren(div("actions",el("h2","","Sales Intelligence"),select("고객사",customers,customer,load)),
     div("tabs",menus.map((name,i)=>button(name,()=>{index=i;render();root.scrollTop=0;},index===i?"chosen":""))),
     div("actions",hint(fmt(start)+" ~ "+fmt(end)+"  /  분석 "+run.now.slice(0,16).replace("T"," ")+" UTC · "+run.state),
       select("판정",["확정만","추정 포함"],mode==="confirmed"?"확정만":"추정 포함",v=>{mode=v==="확정만"?"confirmed":"inferred";render();})),
+    ...(causes.length?[hint("판정 오류 · "+causes.join(" / "))]:[]),
     fold("누락 "+gaps.length+"구간   ·   "+["완료","미판정","검토 필요","실패"].filter(s=>s!=="검토 필요"||people.some(m=>m.state===s)).map(s=>s+" "+people.filter(m=>m.state===s).length+"명").join("  /  "),
       hint(run.rules+" · "+run.model+" · "+run.id.slice(0,12)),
       table(["자료","출처","시작","끝","페이지","행","조회 시점","상태"],run.coverage.map(p=>[labels[p.kind],p.source,p.from,p.to,p.page,p.count,p.observedAt,p.state]))),
