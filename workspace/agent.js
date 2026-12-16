@@ -330,28 +330,35 @@
         throw Error();
       }
       let buffer = '';
-      for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
-        const lines = (buffer + chunk).split('\n');
-        buffer = lines.pop();
-        for (const line of lines) {
-          const entry = JSON.parse(line);
-          if (entry.type === 'running') { running = entry.id; controls(); }
-          else if (entry.type === 'thread') {
-            selected.threadId = entry.threadId;
-            save();
-          } else if (entry.type === 'decision') {
-            update(entry);
-            scheduleSave();
-          } else if (entry.type === 'done') {
-            if (entry.denied && !turn.events.some(e => e.outcome === '거절됨')) {
-              append({ type: 'message', id: 'denied', text: '승인 조건을 충족하지 않아 작업을 중지했습니다.' });
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+      try {
+        while (true) {
+          const { done: streamDone, value: chunk } = await reader.read();
+          if (streamDone) break;
+          const lines = (buffer + chunk).split('\n');
+          buffer = lines.pop();
+          for (const line of lines) {
+            const entry = JSON.parse(line);
+            if (entry.type === 'running') { running = entry.id; controls(); }
+            else if (entry.type === 'thread') {
+              selected.threadId = entry.threadId;
+              save();
+            } else if (entry.type === 'decision') {
+              update(entry);
+              scheduleSave();
+            } else if (entry.type === 'done') {
+              if (entry.denied && !turn.events.some(e => e.outcome === '거절됨')) {
+                append({ type: 'message', id: 'denied', text: '승인 조건을 충족하지 않아 작업을 중지했습니다.' });
+              }
+              done = true;
             }
-            done = true;
+            else if (entry.type === 'stopped') { append({ text: '중지됨' }); done = true; }
+            else if (entry.type === 'error') throw Error();
+            else append(entry);
           }
-          else if (entry.type === 'stopped') { append({ text: '중지됨' }); done = true; }
-          else if (entry.type === 'error') throw Error();
-          else append(entry);
         }
+      } finally {
+        reader.releaseLock();
       }
       if (!done) throw Error();
     } catch { append({ text: '응답을 완료하지 못했습니다. Codex 로그인과 로컬 연결을 확인하세요.' }); }

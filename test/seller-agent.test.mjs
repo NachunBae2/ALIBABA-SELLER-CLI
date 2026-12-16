@@ -86,30 +86,37 @@ test('free text streams with global instructions, resumes and relays command and
     const response = await post('turn',{question,threadId,permission:question.startsWith('답장')?'auto':'ask'});
     assert.equal(response.status,200);
     let buffer='',answer='',approved=false,done=false,tool=false,mcp=false,decision;
-    for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
-      buffer+=chunk;
-      const lines=buffer.split('\n');
-      buffer=lines.pop();
-      for (const line of lines) {
-        const event=JSON.parse(line);
-        if(event.type==='thread') threadId=event.threadId;
-        if(event.type==='delta') answer+=event.text;
-        if(event.type==='tool') tool ||= event.output?.includes('3건');
-        if(event.type==='tool' && event.title.includes('playwright')) mcp=event.output.includes('fixture only');
-        if(event.type==='approval') {
-          assert.match(event.preview,question==='patch'?/notes.md/:accept?/pwd/:/구매자 A/);
-          const decide=()=>post('decision',{id:event.id,accept});
-          assert.equal((await decide()).status,200);
-          assert.equal((await decide()).status,409);
-          approved=true;
-        }
-        if(event.type==='decision') decision=event.accept;
-        if(event.type==='done') {
-          assert.equal(decision,accept);
-          assert.equal(Boolean(event.denied),!accept);
-          done=true;
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    try {
+      while (true) {
+        const { done: streamDone, value: chunk } = await reader.read();
+        if (streamDone) break;
+        buffer+=chunk;
+        const lines=buffer.split('\n');
+        buffer=lines.pop();
+        for (const line of lines) {
+          const event=JSON.parse(line);
+          if(event.type==='thread') threadId=event.threadId;
+          if(event.type==='delta') answer+=event.text;
+          if(event.type==='tool') tool ||= event.output?.includes('3건');
+          if(event.type==='tool' && event.title.includes('playwright')) mcp=event.output.includes('fixture only');
+          if(event.type==='approval') {
+            assert.match(event.preview,question==='patch'?/notes.md/:accept?/pwd/:/구매자 A/);
+            const decide=()=>post('decision',{id:event.id,accept});
+            assert.equal((await decide()).status,200);
+            assert.equal((await decide()).status,409);
+            approved=true;
+          }
+          if(event.type==='decision') decision=event.accept;
+          if(event.type==='done') {
+            assert.equal(decision,accept);
+            assert.equal(Boolean(event.denied),!accept);
+            done=true;
+          }
         }
       }
+    } finally {
+      reader.releaseLock();
     }
     assert.equal(threadId,'thread-A');
     assert.ok(approved && tool && done);
@@ -169,4 +176,95 @@ test('permissions reach app-server and invalid settings are rejected', async t =
   for (const invalid of [{permission:'other'},{model:1},{effort:'other'},{account:42}]) {
     assert.equal((await post('turn',{question:'test',...invalid})).status,400);
   }
+});
+
+// Safari 호환: getReader() 기반 ndjson 스트림 파싱 회귀 시험
+test('getReader-based stream parsing handles ndjson without async iteration', async () => {
+  const chunks = [
+    '{"type":"delta","text":"hello "}\n{"type":"delta","text":"world"}\n',
+    '{"type":"done","denied":false}\n'
+  ];
+  let chunkIndex = 0;
+  // ReadableStream 모의: getReader()만 지원, Symbol.asyncIterator 없음
+  const mockStream = {
+    pipeThrough(transform) {
+      return {
+        getReader() {
+          return {
+            async read() {
+              if (chunkIndex >= chunks.length) return { done: true, value: undefined };
+              return { done: false, value: chunks[chunkIndex++] };
+            },
+            releaseLock() {}
+          };
+        }
+      };
+    }
+  };
+  // agent.js와 동일한 파싱 로직
+  let buffer = '';
+  const events = [];
+  const reader = mockStream.pipeThrough({}).getReader();
+  try {
+    while (true) {
+      const { done: streamDone, value: chunk } = await reader.read();
+      if (streamDone) break;
+      const lines = (buffer + chunk).split('\n');
+      buffer = lines.pop();
+      for (const line of lines) {
+        if (line.trim()) events.push(JSON.parse(line));
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  assert.equal(events.length, 3);
+  assert.equal(events[0].type, 'delta');
+  assert.equal(events[0].text, 'hello ');
+  assert.equal(events[1].type, 'delta');
+  assert.equal(events[1].text, 'world');
+  assert.equal(events[2].type, 'done');
+  assert.equal(events[2].denied, false);
+});
+
+test('getReader stream handles partial lines across chunks', async () => {
+  const chunks = [
+    '{"type":"delta","tex',
+    't":"partial"}\n{"type":"done","denied":false}\n'
+  ];
+  let chunkIndex = 0;
+  const mockStream = {
+    pipeThrough() {
+      return {
+        getReader() {
+          return {
+            async read() {
+              if (chunkIndex >= chunks.length) return { done: true, value: undefined };
+              return { done: false, value: chunks[chunkIndex++] };
+            },
+            releaseLock() {}
+          };
+        }
+      };
+    }
+  };
+  let buffer = '';
+  const events = [];
+  const reader = mockStream.pipeThrough().getReader();
+  try {
+    while (true) {
+      const { done: streamDone, value: chunk } = await reader.read();
+      if (streamDone) break;
+      const lines = (buffer + chunk).split('\n');
+      buffer = lines.pop();
+      for (const line of lines) {
+        if (line.trim()) events.push(JSON.parse(line));
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  assert.equal(events.length, 2);
+  assert.equal(events[0].text, 'partial');
+  assert.equal(events[1].type, 'done');
 });
