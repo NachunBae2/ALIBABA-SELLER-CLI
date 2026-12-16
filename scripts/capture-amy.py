@@ -58,6 +58,7 @@ with sync_playwright() as pw:
             page.keyboard.press("Escape")
             screening = page.locator(".screening")
             screening.evaluate("n=>n.scrollIntoView({block:'start'})")
+            assert "바이어 직접 발신일 수" in screening.locator(".ranking > small").inner_text()
             ranks = screening.locator(".ranking .screen-row")
             picks = screening.locator(".shortlist .screen-row")
             assert ranks.count() == picks.count() == 10
@@ -75,6 +76,7 @@ with sync_playwright() as pw:
                 capture("screening-shortlist")
             ranks.first.click()
             breakdown = page.locator("dialog[open] .breakdown")
+            assert "마지막 발신일" in breakdown.locator(":scope > small").inner_text()
             assert breakdown.locator("details").count() == 6
             breakdown.locator("summary").last.click()
             assert breakdown.locator("details[open] tbody tr").count() == 2

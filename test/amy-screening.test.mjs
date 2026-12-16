@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {empty, ingest} from "../lib/amy/ledger.mjs";
+import {empty, hash, ingest} from "../lib/amy/ledger.mjs";
 import {analyze, reviews} from "../lib/amy/report.mjs";
 import {purposes} from "../lib/amy/funnel.mjs";
 import {screeningIdentity} from "../workspace/amy-view.js";
@@ -67,14 +67,63 @@ test("order deduplication, split payment, partial and late full refunds refresh 
   assert.equal(await score(),undefined);
 });
 
-test("ranking uses the latest scored evidence, then stable anonymous ID, not last activity",()=>{
-  const recent=member("z",{when:4});
-  const earlier=member("a",{when:2,stages:[stage(8,9,"inferred")]});
-  const same=member("b",{when:4});
-  const higher=member("y",{stages:[stage(4,1)]});
-  const list=reviews([earlier,recent,higher,same]).top10;
-  assert.deepEqual(list.map(m=>m.id),["y","b","z","a"]);
-  assert.equal(list.at(-1).latest,day(2));
+test("score precedes active dates, then last buyer date and anonymous ID for ties", () => {
+  const activity = (id, when, buyerMessageDays, lastBuyerDate) => ({
+    ...member(id, {when}), buyerMessageDays, lastBuyerDate
+  });
+  const rows = [
+    activity("a", 9, 1, "2025-01-09"),
+    activity("z", 1, 3, "2025-01-03"),
+    activity("c", 7, 2, "2025-01-06"),
+    activity("d", 3, 2, "2025-01-07"),
+    activity("b", 2, 2, "2025-01-07"),
+    member("higher", {stages:[stage(4,1)]})
+  ];
+  for (const input of [rows, rows.toReversed()]) {
+    assert.deepEqual(reviews(input).top10.map(m=>m.id), ["higher","z","b","d","c","a"]);
+  }
+});
+
+test("tied purchasers count direct buyer dates across rooms at KST midnight and ignore same-day time", async () => {
+  const db = empty("fixture","sample");
+  const meta = {account:db.account, customer:db.customer, from:"all", to:"all", observedAt:day(25)};
+  const id = buyer => hash([db.scope, buyer]).slice(0,12);
+  const buyers = ["many","early","late","single","inactive"];
+  const [first, second] = buyers.slice(1,3).sort((a,b)=>id(a).localeCompare(id(b)));
+  ingest(db, {...meta,kind:"orders", rows:buyers.map(buyer=>({id:buyer,buyer,at:day(1),currency:"EUR"}))});
+  ingest(db, {...meta,kind:"funds", rows:buyers.map((buyer,i)=>({
+    id:buyer,order:buyer,type:"payment",at:day(2+i),currency:"EUR",minor:100
+  }))});
+  const rows = [];
+  const send = (buyer, at, extra={}) => rows.push({
+    id:rows.length+1,buyer,at,cid:"one",role:"buyer",format:"text",body:"fixture",...extra
+  });
+  send("many","2025-01-02T14:59:59Z");
+  send("many","2025-01-02T15:00:00Z");
+  send("many",day(4));
+  for (const buyer of [first,second]) send(buyer,day(2));
+  send(first,"2025-01-07T00:00:00+09:00");
+  send(second,"2025-01-07T23:59:00+09:00");
+  send("single","2025-01-08T15:00:00Z");
+  send("single",day(9),{cid:"two"});
+  send("single",day(9));
+  for (const buyer of ["single","inactive"]) {
+    send(buyer,day(10),{auto:true});
+    send(buyer,day(11),{format:"system"});
+    send(buyer,day(12),{body:"  \n "});
+    send(buyer,day(13),{body:null});
+    send(buyer,day(14),{role:"seller"});
+    send(buyer,day(15),{role:"system"});
+  }
+  ingest(db,{...meta,kind:"messages",rows:rows.reverse()});
+  const run = await analyze(db);
+  for (const view of [run.confirmed,run.inferred]) {
+    const list = view.reviews.top10;
+    assert.ok(list.every(m=>m.score===20));
+    assert.deepEqual(list.map(m=>m.id),["many",first,second,"single","inactive"].map(id));
+    assert.deepEqual(list.map(m=>m.buyerMessageDays),[3,2,2,1,0]);
+    assert.deepEqual(list.map(m=>m.lastBuyerDate),["2025-01-04","2025-01-07","2025-01-07","2025-01-09",null]);
+  }
 });
 
 test("top ten is unrestricted while separate 5+5 uses existing eligibility",()=>{
@@ -102,7 +151,8 @@ test("confirmed-only evidence in both modes comes from the actual member timelin
   for(const view of [run.confirmed,run.inferred]){
     const row=view.reviews.top10[0];
     assert.equal(row.score,50);
-    assert.equal(row.latest,day(2));
+    assert.equal(row.lastBuyerDate,"2025-01-03");
+    assert.equal(row.points[1].evidence[0].at,day(2));
     assert.equal(row.points[0].evidence[0].ref,view.people[0].label.evidence);
     assert.equal(row.points[0].evidence[0].at,day(1));
   }

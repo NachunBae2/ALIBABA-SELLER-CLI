@@ -159,7 +159,7 @@ function sankey(){
   return div("scroll",draw());
 }
 function scoreBreakdown(row, member) {
-  if (!row?.points) return null;
+  if (!row?.points || row.buyerMessageDays == null) return null;
   function evidenceLink(e) {
     const order = member.orders.find(o => o.ref === e.order);
     const event = order?.events.find(t => t.ref === e.ref);
@@ -176,7 +176,7 @@ function scoreBreakdown(row, member) {
     return div("",link,info);
   }
   return div("breakdown", h("스크리닝 " + row.score + "점"),
-    hint("가장 최근 채점 근거   " + (row.latest ?? "미확인")),
+    hint("바이어 직접 발신 " + row.buyerMessageDays + "일 · 마지막 발신일 " + (row.lastBuyerDate ?? "미확인") + " (KST)"),
     row.points.map(item => {
       const summary = item.title + "   " + item.earned + " / " + item.max + "점";
       if (!item.earned) return div("unscored", summary + " · 확정 근거 없음");
@@ -188,7 +188,7 @@ function scoreBreakdown(row, member) {
 
 function screening() {
   const {distribution, candidates, top10, top} = data.reviews;
-  if (!distribution) return panel("바이어 스크리닝", "새 채점 기준을 적용하려면 분석을 다시 실행하세요.");
+  if (!distribution || candidates.some(c => c.buyerMessageDays == null)) return panel("바이어 스크리닝", "새 채점 기준을 적용하려면 분석을 다시 실행하세요.");
   const members = new Map([...people, ...(data.reviews.undated ?? [])].map(m => [m.id, m]));
   const histogram = div("histogram");
   const max = Math.max(1, ...distribution.map(d => d.count));
@@ -223,7 +223,7 @@ function screening() {
     data.reviews.undated?.length ? div("",hint("최초 유입일 미확인 구매자 "+data.reviews.undated.length+"명 포함 · 월별 집계 제외")) : null,
     h("점수별 인원 분포"), histogram,
     div("screen-lists",
-      list("전체 점수 상위 10명", "점수 높은 순 · 동점은 최근 채점 근거순 · 시각도 같으면 익명 ID순",top10,"ranking"),
+      list("전체 점수 상위 10명", "점수 높은 순 · 동점은 바이어 직접 발신일 수가 많은 순 → 마지막 발신일이 최근인 순(KST) → 익명 ID순",top10,"ranking"),
       list("후속 검토 · 구매 5 + 미주문 5", "구매 후 재문의한 회원과 수량·시한이 구체적인 미주문 회원을 기존 우선순위로 각각 최대 5명 선정",top,"shortlist")),
     fold("전체 리뷰 후보", ...candidates.map(c => buyer(members.get(c.id)))));
   section.classList.add("screening");
