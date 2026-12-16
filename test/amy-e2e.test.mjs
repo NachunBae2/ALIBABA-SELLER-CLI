@@ -90,3 +90,33 @@ test("partial judgments remain held, cache only completed buyers and retry unres
   await analyzeJob(path,{reports:f.reports});
   assert.equal(f.requests.length,21);
 });
+
+test("late refund relabels one buyer and leaves old ledger evidence and versioned labels intact",async t=>{
+  const f=await sandbox();
+  t.after(()=>f.close());
+  const customer="가상 A",path=f.paths[customer];
+  const execute=()=>analyzeJob(path,{reports:f.reports});
+  const first=await execute();
+  const job=JSON.parse(await readFile(path,"utf8"));
+  job.pages.push({kind:"funds",from:"2025-05-01",to:"2025-05-31",observedAt:"2025-06-03T00:00Z",
+    rows:[{id:"late",buyer:"visit",order:"visit-o0",type:"refund",at:"2025-06-02T01:00Z",minor:2000,currency:"EUR"}]});
+  await writeFile(path,JSON.stringify(job));
+  const second=await execute();
+  assert.equal(f.requests.length,16);
+  const read=id=>dashboard(f.reports,f.account,customer,id);
+  assert.equal((await read(first.id)).confirmed.values.buyers,6);
+  assert.equal((await read(second.id)).confirmed.values.buyers,5);
+  job.rules="v2";
+  await writeFile(path,JSON.stringify(job));
+  await execute();
+  assert.equal(f.requests.length,31);
+  await withStore(f.reports,sql=>{
+    const n=sql.prepare("SELECT count(*) n FROM evidence WHERE run=? AND kind=?");
+    assert.equal(n.get(first.id,"payment").n,7);
+    assert.equal(n.get(first.id,"refund").n,0);
+    assert.equal(n.get(second.id,"refund").n,1);
+    const cache=sql.prepare("SELECT count(*) n FROM label_cache WHERE rules=?");
+    assert.equal(cache.get("v1").n,16);
+    assert.equal(cache.get("v2").n,15);
+  });
+});
