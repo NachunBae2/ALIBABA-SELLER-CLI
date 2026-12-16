@@ -312,7 +312,7 @@ function render(){
     div("tabs",menus.map((name,i)=>button(name,()=>{index=i;render();root.scrollTop=0;},index===i?"chosen":""))),
     div("actions",hint(fmt(start)+" ~ "+fmt(end)+"  /  분석 "+run.now.slice(0,16).replace("T"," ")+" UTC · "+run.state),
       select("판정",["확정만","추정 포함"],mode==="confirmed"?"확정만":"추정 포함",v=>{mode=v==="확정만"?"confirmed":"inferred";render();})),
-    fold("누락 "+gaps.length+"구간   ·   "+["완료","미판정","실패"].map(s=>s+" "+people.filter(m=>m.state===s).length+"명").join("  /  "),
+    fold("누락 "+gaps.length+"구간   ·   "+["완료","미판정","검토 필요","실패"].filter(s=>s!=="검토 필요"||people.some(m=>m.state===s)).map(s=>s+" "+people.filter(m=>m.state===s).length+"명").join("  /  "),
       hint(run.rules+" · "+run.model+" · "+run.id.slice(0,12)),
       table(["자료","출처","시작","끝","페이지","행","조회 시점","상태"],run.coverage.map(p=>[labels[p.kind],p.source,p.from,p.to,p.page,p.count,p.observedAt,p.state]))),
     ...(index!==2&&!people.length&&!periods.some(p=>p.kind==="inquiries"&&p.state==="실제 0")?
