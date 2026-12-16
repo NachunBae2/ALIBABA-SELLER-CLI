@@ -56,6 +56,35 @@ with sync_playwright() as pw:
             page.wait_for_selector("dialog[open] details[open]")
             capture("evidence")
             page.keyboard.press("Escape")
+            screening = page.locator(".screening")
+            screening.evaluate("n=>n.scrollIntoView({block:'start'})")
+            ranks = screening.locator(".ranking .screen-row")
+            picks = screening.locator(".shortlist .screen-row")
+            assert ranks.count() == picks.count() == 10
+            assert picks.locator(".position").all_text_contents() == ["구매"]*5 + ["미주문"]*5
+            assert ranks.locator(".alias").all_text_contents() != picks.locator(".alias").all_text_contents()
+            assert screening.locator(".grade small").count() == 20
+            assert "미확인" in screening.locator(".screen-lists").inner_text()
+            scores = [int(v[:-1]) for v in ranks.locator(".score").all_text_contents()]
+            assert scores == sorted(scores, reverse=True) and scores[0] == 100
+            population = int(screening.locator(":scope > h3").first.inner_text().split()[-1][:-1])
+            assert sum(int(v[:-1]) for v in screening.locator(".score-bin b").all_text_contents()) == population
+            capture("screening")
+            if width == 390:
+                screening.locator(".shortlist").evaluate("n=>n.scrollIntoView({block:'center'})")
+                capture("screening-shortlist")
+            ranks.first.click()
+            breakdown = page.locator("dialog[open] .breakdown")
+            assert breakdown.locator("details").count() == 6
+            breakdown.locator("summary").last.click()
+            assert breakdown.locator("details[open] tbody tr").count() == 2
+            breakdown.locator("details[open] .event-link").first.click()
+            assert "환불 후 잔액" in breakdown.locator(".event-info:visible").inner_text()
+            capture("screening-evidence")
+            page.keyboard.press("Escape")
+            screening.locator(".histogram button").first.click()
+            page.wait_for_selector("dialog[open] .breakdown")
+            page.keyboard.press("Escape")
             for i, name in [(1, "country"), (2, "marketing")]:
                 page.locator(".tabs button").nth(i).click()
                 capture(name)

@@ -1,4 +1,4 @@
-import {menus,has,countries,monthlyCharts} from "./amy-view.js";
+import {menus,has,countries,monthlyCharts,screeningIdentity} from "./amy-view.js";
 
 const $=id=>document.getElementById(id);
 const root=$("amy"),tab=$("analysisTab"),account=$("account");
@@ -35,7 +35,7 @@ const rate=(n,total)=>hint(total?" ("+Number((100*n/total).toFixed(1))+"%)":" (�
 const dist=values=>Object.entries(Object.groupBy(values,x=>x??"미확인")).map(([k,v])=>k+" "+v.length).join(" · ");
 const labels={inquiries:"문의·대화방",messages:"메시지",profiles:"회원 프로필",terms:"상담 조건",orders:"주문서",funds:"자금",shipping:"배송",traffic:"스토어",ads:"광고"};
 let run,customers,customer,index=0,mode="confirmed",country="",shipping="전체",version=0;
-let data,people,names;
+let data,people,names,reviewById;
 const post=async body=>{
   const response=await fetch("/codex/analysis",{method:"POST",headers:{"Content-Type":"application/json"},
     body:JSON.stringify({account:account.value,...body})});
@@ -87,15 +87,18 @@ function detail(group,title){
 }
 function buyer(m,opened=false){
   const l=m.label;
-  const summary=[m.country,m.product,m.level,m.purchase?"구매":"구매 미확인",l?.primary].filter(Boolean).join(" · ");
+  const identity=screeningIdentity(m);
+  const row=reviewById.get(m.id);
+  const summary=[identity.country,m.product,identity.level+" (조회 "+identity.date+")",m.purchase?"구매":"구매 미확인",l?.primary].filter(Boolean).join(" · ");
   const content=fold(m.id+"   /   "+summary,
+    scoreBreakdown(row, m),
     div("facts",[
-      ["회원 국가 / 배송국",m.country+" / "+fmt(m.shipping)],["첫 유입",m.first],["마지막 바이어 텍스트 KST",m.lastKST],
-      ["공식 등급",m.level+" · "+fmt(m.levelSource)+" · "+fmt(m.observed)],
+      ["회원 국가 / 배송국",identity.country+" / "+fmt(m.shipping)],["첫 유입",m.first],["마지막 바이어 텍스트 KST",m.lastKST],
+      ["공식 등급",identity.level+" · "+fmt(m.levelSource)+" · "+identity.date],
       ["언급 상호",m.stated?"기재 · 소속 미확정":"미확인"],["공식 사업정보",m.verified?"검증됨":"미확인"],
       ["판정",l?[l.primary,...l.secondary,l.verdict].filter(Boolean).join(" · "):m.state+" · 미확인"],
       ["사업 근거",l?.evidence?.slice(0,12)],["검토 시점",m.reviewedAt],["요청",l?.request],["실제 답변",l?.reply],["결과",l?.summary],
-      ["아쉬운 점",l?.gap],["다음 제안",l?.next],["우선 근거",data.reviews.candidates.find(c=>c.id===m.id)?.priority.join(" · ")],
+      ["아쉬운 점",l?.gap],["다음 제안",l?.next],["우선 근거",row?.priority.join(" · ")],
       ["이탈",m.exit],["활동 조회일",m.activityAt],["활동 기간",m.period??"미확인 · 순위 제외"]
     ].map(([k,v])=>div("",hint(k),div("",fmt(v))))),
     m.activity?table(["상품 조회","유효 문의","답변 문의","로그인 일수","유효 RFQ"],[Object.values(m.activity)]):null,
@@ -155,6 +158,78 @@ function sankey(){
   });
   return div("scroll",draw());
 }
+function scoreBreakdown(row, member) {
+  if (!row?.points) return null;
+  function evidenceLink(e) {
+    const order = member.orders.find(o => o.ref === e.order);
+    const event = order?.events.find(t => t.ref === e.ref);
+    const info = div("event-info", e.at, div("", e.reason),
+      order ? div("", "주문 " + order.ref.slice(0,12) + " · " + order.currency +
+        " 최소 단위 · 거래액 " + fmt(event?.minor) + " · 환불 후 잔액 " + fmt(order.balance)) : null,
+      e.sentence ? div("", "근거 문장 " + e.sentence) : null);
+    info.hidden = true;
+    const link = button(e.ref.slice(0,12), () => {
+      info.hidden = !info.hidden;
+      link.setAttribute("aria-expanded", String(!info.hidden));
+    }, "event-link");
+    link.setAttribute("aria-expanded", "false");
+    return div("",link,info);
+  }
+  return div("breakdown", h("스크리닝 " + row.score + "점"),
+    hint("가장 최근 채점 근거   " + (row.latest ?? "미확인")),
+    row.points.map(item => {
+      const summary = item.title + "   " + item.earned + " / " + item.max + "점";
+      if (!item.earned) return div("unscored", summary + " · 확정 근거 없음");
+      return fold(summary + " · 근거 " + item.evidence.length + "건",
+        table(["익명 사건","근거 시각","문장","근거","연결 주문"], item.evidence.map(e =>
+          [evidenceLink(e), e.at, e.sentence, e.reason, e.order?.slice(0,12)])));
+    }));
+}
+
+function screening() {
+  const {distribution, candidates, top10, top} = data.reviews;
+  if (!distribution) return panel("바이어 스크리닝", "새 채점 기준을 적용하려면 분석을 다시 실행하세요.");
+  const members = new Map([...people, ...(data.reviews.undated ?? [])].map(m => [m.id, m]));
+  const histogram = div("histogram");
+  const max = Math.max(1, ...distribution.map(d => d.count));
+  for (const {score, count} of distribution) {
+    const bar = el("progress");
+    bar.max = max;
+    bar.value = count;
+    bar.setAttribute("aria-label", score + "점 " + count + "명");
+    const block = div("score-bin", hint(score+"점"), bar, el("b","",count+"명"));
+    histogram.append(button(block, () => detail(
+      candidates.filter(c => c.score === score).map(c => members.get(c.id)), score+"점")));
+  }
+  function list(title, rule, rows, kind) {
+    const box = div("screen-list " + kind, h(title), hint(rule));
+    if (!rows.length) box.append(div("none", "해당 회원 없음"));
+    rows.forEach((row, i) => {
+      const m = members.get(row.id);
+      const identity = screeningIdentity(m);
+      const rank = kind === "ranking" ? String(i+1).padStart(2,"0") : row.purchase ? "구매" : "미주문";
+      const content = div("screen-row",
+        el("span","position",rank), el("span","nation",identity.country),
+        el("span","alias",m.id), div("grade",identity.level,hint("조회 "+identity.date)),
+        el("strong","score",row.score+"점"), el("span","arrow","›"));
+      const open = button(content, () => detail([m], title + " · 채점 근거"));
+      open.title = "채점 근거와 거래 기록 보기";
+      box.append(open);
+    });
+    return box;
+  }
+  const section = panel("바이어 스크리닝 · "+candidates.length+"명",
+    hint("유효 바이어와 환불 후 실구매자를 중복 없이 집계합니다. 점수별 인원 또는 회원을 선택해 근거를 확인하세요."),
+    data.reviews.undated?.length ? div("",hint("최초 유입일 미확인 구매자 "+data.reviews.undated.length+"명 포함 · 월별 집계 제외")) : null,
+    h("점수별 인원 분포"), histogram,
+    div("screen-lists",
+      list("전체 점수 상위 10명", "점수 높은 순 · 동점은 최근 채점 근거순 · 시각도 같으면 익명 ID순",top10,"ranking"),
+      list("후속 검토 · 구매 5 + 미주문 5", "구매 후 재문의한 회원과 수량·시한이 구체적인 미주문 회원을 기존 우선순위로 각각 최대 5명 선정",top,"shortlist")),
+    fold("전체 리뷰 후보", ...candidates.map(c => buyer(members.get(c.id)))));
+  section.classList.add("screening");
+  return section;
+}
+
 function monthly(group) {
   const charts = monthlyCharts(group, run.coverage, names, data.fundsKnown);
   const grid = div("months");
@@ -184,13 +259,11 @@ function monthly(group) {
     div("scroll", grid));
 }
 function sales(){
-  const top=data.reviews.top.map(c=>people.find(m=>m.id===c.id));
   const buyers=people.filter(m=>m.purchase);
   return [panel("단계별 도달",funnel(people),h("실제 이동 경로"),hint("전체 / 유효 · 이탈은 전체 인원 기준"),sankey(),
     hint("유효 기준   "+run.purposes.join(" · ")+" 중 근거가 있는 주목적")),
     monthly(people),
-    panel("개별 사업 근거와 거래 기록",hint("후속 문의 구매자 "+top.filter(m=>m.purchase).length+"명 · 수량과 일정이 구체적인 미주문 "+top.filter(m=>!m.purchase).length+"명"),
-      top.map(m=>buyer(m)),fold("전체 리뷰 후보",...data.reviews.candidates.map(c=>buyer(people.find(m=>m.id===c.id))))),
+    screening(),
     data.fundsKnown?panel("구매자 등급별 후속 성과",table(["등급","구매","후속 반응","본 오더 논의","재결제"],Object.entries(Object.groupBy(buyers,m=>m.level))
       .map(([k,g])=>[k,g.length,...[7,8].map(n=>count(filterStage(g,n),g.length,n)),count(g.filter(m=>m.repeat),g.length,0,"재결제")])),
       hint("본 오더 성사 "+buyers.filter(m=>m.bulk).length+"명 · 재구매 "+buyers.filter(m=>m.repeat).length+"명")):panel("구매자 등급별 후속 성과","수금 원장 미확보"),
@@ -231,6 +304,7 @@ function metrics(){
 }
 function render(){
   data=run[mode];people=data.people;names=run.stageNames;
+  reviewById=new Map(data.reviews.candidates.map(c=>[c.id,c]));
   const gaps=run.coverage.filter(p=>!["확보","실제 0"].includes(p.state));
   const periods=run.coverage.filter(p=>!gaps.includes(p));
   const start=periods.map(p=>p.from).sort()[0],end=periods.map(p=>p.to).sort().at(-1);
@@ -242,5 +316,5 @@ function render(){
       hint(run.rules+" · "+run.model+" · "+run.id.slice(0,12)),
       table(["자료","출처","시작","끝","페이지","행","조회 시점","상태"],run.coverage.map(p=>[labels[p.kind],p.source,p.from,p.to,p.page,p.count,p.observedAt,p.state]))),
     ...(index!==2&&!people.length&&!periods.some(p=>p.kind==="inquiries"&&p.state==="실제 0")?
-      [panel("분석 대기","연결된 회원의 유입 근거가 없습니다."),metrics()]:[sales,geography,marketing][index]()));
+      [panel("분석 대기","연결된 회원의 유입 근거가 없습니다."), index===0 && reviewById.size ? screening() : "", metrics()]:[sales,geography,marketing][index]()));
 }

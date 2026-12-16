@@ -35,6 +35,11 @@ for(const [index,scope] of customers.entries()){
       if(order){
         rows.orders.push({...row,at:date(5),sample:true,shippingCountry:"JP",currency:"EUR",minor:4500});
         rows.funds.push({...row,at:date(6),order:buyer,type:"payment",currency:"EUR",minor:4500});
+        if (i===8 || i===24) {
+          const id=buyer+"-repeat";
+          rows.orders.push({...row,id,at:date(10),currency:"EUR",minor:2200});
+          rows.funds.push({...row,id,at:date(11),order:id,type:"payment",currency:"EUR",minor:2200});
+        }
       }
     }
   }

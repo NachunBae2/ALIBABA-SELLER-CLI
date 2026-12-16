@@ -1,0 +1,130 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {empty, ingest} from "../lib/amy/ledger.mjs";
+import {analyze, reviews} from "../lib/amy/report.mjs";
+import {purposes} from "../lib/amy/funnel.mjs";
+import {screeningIdentity} from "../workspace/amy-view.js";
+
+const day = n => new Date(Date.UTC(2025,0,n)).toISOString();
+const order = (ref,n) => ({ref, balance:100, events:[
+  {ref:ref+"-pay",at:day(n),type:"payment",minor:100}
+]});
+function member(id, opts={}) {
+  const {orders=[],qualified=true,signals=[],stages=[],when=1} = opts;
+  return {id,orders,qualified,purchase:orders.some(o=>o.balance>0),repeat:orders.length>1,
+    label:{qualified,primary:qualified?purposes[0]:null,verdict:"confirmed",
+      evidence:"purpose-"+id,evidenceAt:day(when),signals,stages}};
+}
+const stage = (n,when,verdict="confirmed") => ({stage:n,ref:"event-"+n,at:day(when),verdict,sentence:2});
+const candidate = m => reviews([m]).candidates[0];
+
+test("screening union counts a qualified purchaser once and distribution reconciles",()=>{
+  const both=member("both",{orders:[order("o",2)]});
+  const unqualified=member("buyer",{qualified:false,orders:[order("p",2)]});
+  const {candidates,distribution}=reviews([both,member("valid"),both,unqualified,member("none",{qualified:false})]);
+  assert.deepEqual(candidates.map(m=>m.id),["both","valid","buyer"]);
+  assert.deepEqual(distribution,[{score:55,count:1},{score:35,count:1},{score:20,count:1}]);
+  assert.equal(distribution.reduce((n,g)=>n+g.count,0),candidates.length);
+});
+
+test("100 points only with six confirmed facts, no inferred credit or premature reaction",()=>{
+  const m=member("all",{orders:[order("o",3),order("p",6)],stages:[stage(4,2),stage(7,4),stage(8,5)]});
+  const full=candidate(m);
+  assert.equal(full.score,100);
+  assert.deepEqual(full.points.map(p=>p.earned),[35,15,20,10,10,10]);
+  assert.ok(full.points.every(p=>p.evidence.every(e=>e.ref&&e.at)));
+  assert.deepEqual(full.points[5].evidence.map(e=>e.order),["o","p"]);
+  assert.equal(full.points[4].evidence[0].sentence,2);
+  m.label.stages[2].verdict="inferred";
+  assert.equal(candidate(m).score,90);
+  m.label.stages=[stage(4,2,"inferred"),stage(7,2),stage(8,8,"inferred")];
+  assert.equal(candidate(m).score,65);
+  m.label.verdict="inferred";
+  assert.equal(candidate(m).score,30);
+  m.orders[0].events=[];
+  m.orders[1].events[0].ref=null;
+  assert.equal(candidate(m).score,0);
+});
+
+test("order deduplication, split payment, partial and late full refunds refresh the screening",async()=>{
+  const db=empty("fixture","sample");
+  const add=(kind,id,n,extra={})=>ingest(db,{account:db.account,customer:db.customer,
+    observedAt:day(n),kind,from:"all",to:"all",
+    rows:[{id,buyer:"fiction",at:day(n),minor:100,currency:"EUR",...extra}]});
+  add("orders","order1",1);
+  add("orders","order1",1);
+  add("funds","splitA",2,{order:"order1",type:"payment"});
+  add("funds","splitB",3,{order:"order1",type:"payment"});
+  const score=async()=> (await analyze(db)).confirmed.reviews.top10[0]?.score;
+  assert.equal(await score(),20);
+  add("orders","order2",4);
+  add("funds","receive",5,{order:"order2",type:"receipt"});
+  add("funds","partial",6,{order:"order2",type:"refund",minor:25});
+  assert.equal(await score(),30);
+  add("funds","final",7,{order:"order2",type:"refund",minor:75});
+  assert.equal(await score(),20);
+  add("funds","full",8,{order:"order1",type:"refund",minor:200});
+  assert.equal(await score(),undefined);
+});
+
+test("ranking uses the latest scored evidence, then stable anonymous ID, not last activity",()=>{
+  const recent=member("z",{when:4});
+  const earlier=member("a",{when:2,stages:[stage(8,9,"inferred")]});
+  const same=member("b",{when:4});
+  const higher=member("y",{stages:[stage(4,1)]});
+  const list=reviews([earlier,recent,higher,same]).top10;
+  assert.deepEqual(list.map(m=>m.id),["y","b","z","a"]);
+  assert.equal(list.at(-1).latest,day(2));
+});
+
+test("top ten is unrestricted while separate 5+5 uses existing eligibility",()=>{
+  const paid=Array.from({length:12},(_,i)=>member("p"+i,{orders:[order("o"+i,2)],signals:["후속 문의"]}));
+  const open=Array.from({length:8},(_,i)=>member("n"+i,{signals:["구체 수량","시한"]}));
+  const {top10,top}=reviews([...paid,...open,member("no-signal")]);
+  assert.equal(top10.length,10);
+  assert.ok(top10.every(m=>m.purchase));
+  assert.equal(top.filter(m=>m.purchase).length,5);
+  assert.equal(top.filter(m=>!m.ordered).length,5);
+  assert.ok(!top.some(m=>m.id==="no-signal"));
+});
+
+test("confirmed-only evidence in both modes comes from the actual member timeline",async()=>{
+  const db=empty("fixture","sample");
+  ingest(db,{account:db.account,customer:db.customer,observedAt:day(10),kind:"messages",from:"all",to:"all",
+    rows:[1,2,3].map(n=>({id:n,buyer:"fiction",at:day(n),role:"buyer",format:"text",body:"fixture"}))});
+  const judge={model:"fixture",anonymize:s=>s,decide:({events})=>({
+    verdict:"confirmed",qualified:true,primary:purposes[0],secondary:[],evidence:events[0].ref,
+    signals:[],conditions:[],request:"",reply:"",summary:"",gap:"",next:"",
+    stages:[{stage:4,ref:events[1].ref,sentence:1,verdict:"confirmed",reason:"fixture"},
+      {stage:8,ref:events[2].ref,sentence:1,verdict:"inferred",reason:"fixture"}]
+  })};
+  const run=await analyze(db,{judge});
+  for(const view of [run.confirmed,run.inferred]){
+    const row=view.reviews.top10[0];
+    assert.equal(row.score,50);
+    assert.equal(row.latest,day(2));
+    assert.equal(row.points[0].evidence[0].ref,view.people[0].label.evidence);
+    assert.equal(row.points[0].evidence[0].at,day(1));
+  }
+});
+
+test("official grade and member country never fall back to shipping country or a low grade",()=>{
+  assert.deepEqual(screeningIdentity({country:"jp",level:"L0",observed:day(2)}),
+    {country:"🇯🇵 JP",level:"L0",date:"2025-01-02"});
+  for(const country of ["미상","ZZ",null,"unknown",""]){
+    assert.deepEqual(screeningIdentity({country,shipping:"DE",level:null,observed:day(3)}),
+      {country:"미확인",level:"미확인",date:"2025-01-03"});
+  }
+  assert.equal(screeningIdentity({}).date,"미확인");
+});
+
+test("purchaser with missing order date remains in screening without an invented month",async()=>{
+  const db=empty("fixture","sample");
+  const meta={account:db.account,customer:db.customer,from:"all",to:"all",observedAt:day(4)};
+  ingest(db,{...meta,kind:"orders",rows:[{id:"o",buyer:"fiction",currency:"EUR"}]});
+  ingest(db,{...meta,kind:"funds",rows:[{id:"p",order:"o",at:day(3),currency:"EUR",minor:75,type:"payment"}]});
+  const {confirmed}=await analyze(db);
+  assert.equal(confirmed.people.length,0);
+  assert.equal(confirmed.reviews.undated[0].month,null);
+  assert.deepEqual(confirmed.reviews.distribution,[{score:20,count:1}]);
+});
