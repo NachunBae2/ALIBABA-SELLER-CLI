@@ -48,7 +48,8 @@ async function main() {
     lastBuyerDate:row.lastBuyerDate, points:Object.fromEntries(row.points.map(p=>[p.key,p.earned]))
   });
   const {failureCounts,schemaFieldCounts,schemaAttemptCounts}=run;
-  const diagnostics={failureCounts,schemaFieldCounts,schemaAttemptCounts};
+  const diagnostics={failureCounts,schemaFieldCounts,schemaAttemptCounts,
+    stageDiagnostics:run.stageDiagnostics,droppedStageCount:run.droppedStageCount};
   if (reviews.status==="연결 불가") {
     console.log(JSON.stringify({status:reviews.status,...diagnostics}));
     process.exitCode=1;

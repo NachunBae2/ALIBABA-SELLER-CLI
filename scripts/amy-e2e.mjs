@@ -32,6 +32,10 @@ export async function sandbox(){
     }
     if(!judge){res.writeHead(502);return res.end();}
     const label=await judge.decide(input);
+    if(body.model==="stage-variants"){
+      label.stages[0].stage="4단계";
+      label.stages.push({stage:5,ref,reason:"discarded-fixture-text"},{stage:4,ref:"discarded-fixture-text"});
+    }
     if(body.model==="partial" && label.signals.includes("시한"))label.verdict="unknown";
     res.setHeader("Content-Type","application/json");
     res.end(JSON.stringify({choices:[{message:{content:JSON.stringify(label)}}]}));

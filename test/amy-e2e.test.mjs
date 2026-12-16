@@ -120,3 +120,22 @@ test("late refund relabels one buyer and leaves old ledger evidence and versione
     assert.equal(cache.get("v2").n,15);
   });
 });
+
+test("SQLite replay preserves dropped counts and ledger stages without storing rejected stage content",async t=>{
+  const f=await sandbox();
+  t.after(()=>f.close());
+  const path=f.paths["가상 B"];
+  const job=JSON.parse(await readFile(path,"utf8"));
+  job.judge.model="stage-variants";
+  await writeFile(path,JSON.stringify(job));
+  for(let i=0;i<2;i++){
+    const {id}=await analyzeJob(path,{reports:f.reports});
+    const view=await dashboard(f.reports,f.account,job.customer,id);
+    assert.equal(view.droppedStageCount,2);
+    assert.equal(view.confirmed.people[0].state,"완료");
+    assert.deepEqual(view.confirmed.people[0].path.filter(e=>[5,6].includes(e.stage)).map(e=>e.origin),["ledger","ledger"]);
+    assert.equal(view.confirmed.reviews.top10[0].score,100);
+  }
+  assert.equal(f.requests.length,1);
+  assert.ok(!(await readFile(join(f.reports,"amy.sqlite"))).includes("discarded-fixture-text"));
+});

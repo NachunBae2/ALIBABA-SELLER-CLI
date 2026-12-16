@@ -281,7 +281,7 @@ test("all failed returns disconnected diagnostics without rankings",async t=>{
   const {baseUrl}=await local(t,res=>res.end(key));
   const {code,out}=await run({AMY_CHAT_BASE:baseUrl,AMY_CHAT_MODEL:model});
   assert.equal(code,1);
-  assert.deepEqual(JSON.parse(out),{status:"연결 불가",failureCounts:{bad_json:15},schemaFieldCounts:{},schemaAttemptCounts:{}});
+  assert.deepEqual(JSON.parse(out),{status:"연결 불가",failureCounts:{bad_json:15},schemaFieldCounts:{},schemaAttemptCounts:{},stageDiagnostics:[],droppedStageCount:0});
 });
 
 async function checkFailure(judge,code) {
@@ -409,13 +409,15 @@ test("missing field gets one sanitized correction, then only the validated resul
   const {correction,...same}=retry;
   assert.deepEqual(same,original);
   assert.match(correction,/summary/);
+  assert.match(correction,/2, 3, 4, 7, 8/);
+  assert.match(correction,/ref는 입력 이벤트 ref 중 하나/);
   assert.ok(!JSON.stringify([retry,db]).includes(key));
 });
 
 test("second malformed result is held with only fixed nested field paths",async t=>{
   const {baseUrl,requests}=await local(t,(res,{body})=>{
     const sample=label(JSON.parse(body.messages[1].content).events[0].ref);
-    sample.stages=[{stage:4,ref:key,sentence:0,verdict:"confirmed",reason:key}];
+    sample.stages=[{stage:4,ref:sample.evidence,sentence:0,verdict:"confirmed",reason:key}];
     sample.conditions=[{ref:sample.evidence,topics:null,quantity:key}];
     sample[key]=key;
     reply(res,JSON.stringify(sample));
@@ -426,7 +428,7 @@ test("second malformed result is held with only fixed nested field paths",async 
   const m=report.confirmed.people[0];
   assert.equal(m.state,"검토 필요");
   assert.equal(m.failureCode,"schema");
-  assert.deepEqual(m.schemaFields,["stages.ref","stages.sentence","conditions.topics","conditions.quantity"]);
+  assert.deepEqual(m.schemaFields,["stages.sentence","conditions.topics","conditions.quantity"]);
   assert.deepEqual(report.failureCounts,{schema:1});
   assert.deepEqual(db.cache,{});
   assert.ok(!JSON.stringify([db,requests[1].body]).includes(key));
@@ -495,4 +497,69 @@ test("a correction shares the member deadline and timeout does not block later m
   assert.deepEqual(held.schemaAttempts,[["reply"]]);
   assert.equal((await classifyOne(fixture(),judge)).state,"완료");
   assert.equal(requests.length,3);
+});
+
+for(const spelling of ["4","4단계","stage 4"]){
+  test("normalizes "+spelling+" before validation without a correction",async t=>{
+    const {baseUrl,requests}=await local(t,(res,{body})=>{
+      const sample=label(JSON.parse(body.messages[1].content).events[0].ref);
+      sample.stages=[{stage:spelling,ref:sample.evidence,sentence:1,verdict:"confirmed",reason:"fixture"}];
+      reply(res,JSON.stringify(sample));
+    });
+    const report=await analyze(fixture(),{judge:judgeFor(baseUrl)});
+    const m=report.confirmed.people[0];
+    assert.equal(requests.length,1);
+    assert.equal(m.state,"완료");
+    assert.deepEqual(m.path.map(e=>e.stage),[1,4]);
+    assert.equal(report.confirmed.reviews.top10[0].score,50);
+    assert.equal(report.droppedStageCount,0);
+    assert.deepEqual(report.stageDiagnostics,[{type:"string",allowed:true,count:1}]);
+  });
+}
+
+test("drop invalid stages and unknown refs independently, retain the rest and never record rejected values",async t=>{
+  const {baseUrl,requests}=await local(t,(res,{body})=>{
+    const sample=label(JSON.parse(body.messages[1].content).events[0].ref);
+    const valid={stage:3,ref:sample.evidence,sentence:1,verdict:"confirmed",reason:"fixture"};
+    sample.stages=[valid,{...valid,stage:5,reason:key},{...valid,stage:8,ref:key,reason:key},
+      {stage:"4-7",ref:sample.evidence},{stage:{hidden:key},ref:key},{...valid,stage:"4단계"}];
+    sample.signals=["구체 수량"];
+    reply(res,JSON.stringify(sample));
+  });
+  const db=fixture(),judge=judgeFor(baseUrl);
+  for(let i=0;i<2;i++){
+    const report=await analyze(db,{judge});
+    const m=report.confirmed.people[0];
+    assert.equal(m.state,"완료");
+    assert.equal(m.qualified,true);
+    assert.deepEqual(m.label.signals,["구체 수량"]);
+    assert.deepEqual(m.path.map(e=>e.stage),[1,3,4]);
+    assert.deepEqual(report.failureCounts,{});
+    assert.deepEqual(report.schemaAttemptCounts,{});
+    assert.equal(report.droppedStageCount,4);
+    assert.deepEqual(report.stageDiagnostics,[
+      {type:"number",allowed:true,count:2},{type:"number",allowed:false,count:1},
+      {type:"string",allowed:false,count:1},{type:"other",allowed:false,count:1},
+      {type:"string",allowed:true,count:1}
+    ]);
+    assert.ok(!JSON.stringify(db).includes(key));
+    assert.ok(!JSON.stringify(db).includes("4-7"));
+  }
+  assert.equal(requests.length,1);
+});
+
+test("rehearsal reports safe stage counts even when every proposed stage is dropped",async t=>{
+  const {baseUrl,requests}=await local(t,(res,{body})=>{
+    const sample=label(JSON.parse(body.messages[1].content).events[0].ref);
+    sample.stages=[{stage:5,ref:sample.evidence},{stage:"stage 7",ref:key}];
+    reply(res,JSON.stringify(sample));
+  });
+  const {code,out,err}=await run({AMY_CHAT_BASE:baseUrl,AMY_CHAT_MODEL:model});
+  assert.equal(code,0);
+  assert.equal(requests.length,15);
+  const result=JSON.parse(out);
+  assert.equal(result.droppedStageCount,30);
+  assert.deepEqual(result.stageDiagnostics,[{type:"number",allowed:false,count:15},{type:"string",allowed:true,count:15}]);
+  assert.ok(result.cases.every(c=>c.state==="완료" && c.qualified));
+  assert.ok(!(out+err).includes(key));
 });
