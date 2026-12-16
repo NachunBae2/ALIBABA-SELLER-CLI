@@ -38,3 +38,19 @@ test("direct route, unpaid is not exit, latest unknown, KST, no inferred backfil
  assert.equal(Object.keys(db.cache).length,3);
  assert.equal(amyJudge({model:"external"}),null);
 });
+
+test("unverified event rejected, correction bound to input and rules",async()=>{
+ const db=empty("test","sample");
+ ingest(db,{account:"sample",customer:"test",kind:"messages",from:"all",to:"all",observedAt:"2025-01-01",
+   rows:[{buyer:"fiction",id:"m",role:"buyer",format:"text",body:"fiction",at:"2024-12-01"}]});
+ const rows=current(db),finance=finances(rows);
+ const label={verdict:"confirmed",primary:purposes[1],secondary:[],qualified:true,evidence:"absent",
+   stages:[],conditions:[],signals:[],request:"",reply:"",summary:"",gap:"",next:""};
+ const judge={model:"fixture",anonymize:s=>s,decide:async()=>label};
+ const [m]=await classify(db,rows,finance,{judge});
+ assert.equal(m.state,"실패");
+ const corrections=[{id:m.id,inputHash:m.inputHash,rules:"v1",at:"2025-02-01",label:{...label,evidence:rows[0].ref}}];
+ const [reviewed]=await classify(db,rows,finance,{corrections});
+ assert.equal(reviewed.reviewedAt,"2025-02-01");
+ assert.equal((await classify(db,rows,finance,{corrections,rules:"v2"}))[0].state,"미판정");
+});

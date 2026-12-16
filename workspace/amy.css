@@ -1,0 +1,47 @@
+#analysisTab {background:var(--tint);color:var(--accent);font-weight:650;padding:7px 12px;white-space:nowrap}
+#amy {flex:1;overflow:auto;padding:16px clamp(12px,3vw,44px) 80px;background:var(--side);font-size:14px;font-variant-numeric:tabular-nums}
+#amy :is(h2,h3){margin:0;letter-spacing:-.035em}
+#amy h2{font-size:24px}
+#amy h3{font-size:17px;margin:4px 0 10px}
+#amy .actions,#amy .tabs {display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+#amy .tabs{justify-content:flex-start;border-bottom:1px solid var(--line);margin:12px 0}
+#amy .tabs button{border-radius:0;padding:9px 12px;color:var(--muted);font-weight:600}
+#amy .tabs .chosen{color:var(--accent);box-shadow:inset 0 -3px var(--accent)}
+#amy label{font-size:12px;color:var(--muted);padding:0}
+#amy select,#amy .actions button {background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-weight:600}
+#amy .sheet,#amy dialog{background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:clamp(12px,2vw,24px);margin:16px 0}
+#amy dialog{color:var(--ink);width:min(94vw,960px);margin:auto;max-height:85dvh}
+#amy dialog::backdrop{background:#14292877}
+#amy dialog>.actions{position:sticky;top:0;background:var(--bg);z-index:3}
+#amy small{color:var(--muted);font-size:12px;font-weight:400}
+#amy .scroll{overflow-x:auto;margin:10px 0 20px}
+#amy table{border-collapse:collapse;width:100%;text-align:right;font-size:13px;white-space:nowrap}
+#amy th,#amy td{padding:8px 7px;border-bottom:1px solid var(--line)}
+#amy th{font-weight:500;background:var(--soft);font-size:12px;color:var(--muted)}
+#amy :is(th,td):first-child{position:sticky;left:0;text-align:left;background:var(--bg);font-weight:600}
+#amy tbody tr:nth-child(2) .count{color:var(--accent)}
+#amy .count{margin-left:auto;padding:1px 0;font-weight:650}
+#amy td:first-child .count{margin:0}
+#amy summary{padding:9px 0;display:list-item;font-size:13px}
+#amy details+details{border-top:1px solid var(--line)}
+#amy .facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(182px,1fr));gap:12px;overflow-wrap:anywhere}
+#amy svg{stroke:none;width:100%;height:auto;min-width:850px}
+#amy svg text{fill:currentColor;font:13px system-ui,sans-serif}
+#amy .months{min-width:max-content}
+#amy .barrow{display:flex;align-items:center;font-size:12px}
+#amy .barrow>*{width:76px;flex:auto;text-align:center}
+#amy .barrow>*:first-child{flex:0 0 96px;text-align:left;position:sticky;left:0;background:var(--bg);z-index:1}
+#amy .barrow small{display:block}
+#amy .bar{padding:0;justify-content:center;color:var(--muted);border-bottom:1px solid var(--line);border-radius:0}
+#amy .bar svg{min-width:0;width:48px;height:90px;fill:#adb6ba}
+#amy .peak,#amy .peak svg{fill:var(--accent);color:var(--accent)}
+#amy .peak text{font-weight:700}
+@media(max-width:760px){
+  #amy h2{font-size:19px}
+  #amy .tabs button{padding:9px 4px;font-size:12px}
+  #amy .tabs{gap:4px}
+  #amy .barrow>*{width:68px}
+  #amy .barrow>*:first-child{flex-basis:80px}
+  header #title{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+}
+#title[hidden]{display:none} #amy small{margin:0}
