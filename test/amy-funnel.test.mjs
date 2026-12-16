@@ -45,14 +45,42 @@ test("unverified event rejected, correction bound to input and rules",async()=>{
    rows:[{buyer:"fiction",id:"m",role:"buyer",format:"text",body:"fiction",at:"2024-12-01"}]});
  const rows=current(db),finance=finances(rows);
  const label={verdict:"confirmed",primary:purposes[1],secondary:[],qualified:true,evidence:"absent",
-   stages:[],conditions:[],signals:[],request:"",reply:"",summary:"",gap:"",next:""};
+   stages:[{stage:4,ref:rows[0].ref,verdict:"confirmed",reason:"가상",sentence:1}],conditions:[],signals:[],request:"",reply:"",summary:"",gap:"",next:""};
  const judge={model:"fixture",anonymize:s=>s,decide:async()=>label};
  const [m]=await classify(db,rows,finance,{judge});
  assert.equal(m.state,"검토 필요");
  assert.equal(m.failureCode,"schema");
  assert.deepEqual(m.schemaFields,["evidence"]);
+ const [held]=paths([m],"2025-01-02");
+ assert.equal(held.reviewHold,"보류(검토 필요: 항목 제외 1개)");
+ assert.equal(held.qualified,null);
+ assert.equal(held.reviewEvidence[0].ref,rows[0].ref);
+ assert.equal(held.label.evidence,null);
+ assert.ok(!JSON.stringify(held).includes("absent"));
  const corrections=[{id:m.id,inputHash:m.inputHash,rules:"v1",at:"2025-02-01",label:{...label,evidence:rows[0].ref}}];
  const [reviewed]=await classify(db,rows,finance,{corrections});
  assert.equal(reviewed.reviewedAt,"2025-02-01");
  assert.equal((await classify(db,rows,finance,{corrections,rules:"v2"}))[0].state,"미판정");
+});
+
+test("pre-payment and inferred responses cannot clear a missing follow-up reference",async()=>{
+ const db=empty("test","sample");
+ const add=(kind,rows)=>ingest(db,{account:"sample",customer:"test",kind,from:"all",to:"all",observedAt:"2025-01-10",rows});
+ const buyer="fixture";
+ add("messages",["2025-01-01","2025-01-05"].map((at,id)=>({buyer,id:id+1,role:"buyer",format:"text",body:"fixture",at})));
+ add("orders",[{buyer,id:1,at:"2025-01-02"}]);
+ add("funds",[{buyer,id:1,order:1,at:"2025-01-03",type:"receipt",minor:100,currency:"USD"}]);
+ const rows=current(db),finance=finances(rows);
+ assert.ok(finance.orders[0].purchase);
+ const judge={model:"fixture",anonymize:s=>s,async decide({events}){
+   const [before,after]=events.filter(e=>e.kind==="messages");
+   const response={stage:7,verdict:"confirmed",reason:"fixture",sentence:1};
+   return {verdict:"confirmed",primary:null,secondary:[],qualified:false,evidence:before.ref,
+     stages:[{...response,ref:before.ref},{...response,ref:after.ref,verdict:"inferred"},{...response,ref:"missing"}],
+     conditions:[],signals:["후속 문의"],request:"",reply:"",summary:"",gap:"",next:""};
+ }};
+ const [held]=paths(await classify(db,rows,finance,{judge}),"2025-01-10");
+ assert.equal(held.reviewHold,"보류(검토 필요: 항목 제외 1개)");
+ assert.equal(held.qualified,null);
+ assert.equal(held.reviewEvidence.length,2);
 });

@@ -64,6 +64,7 @@ async function main() {
   }));
   console.log(JSON.stringify({
     status:reviews.status, warning:reviews.warning, target, ...diagnostics,
+    signalMismatches:run.signalMismatches.map(row=>({...row,case:ids.get(row.id)})),
     pending:reviews.pending.map(row=>({...row,case:ids.get(row.id)})),
     cases:results, distribution:reviews.distribution, top10:reviews.top10.map(summarize),
     shortlist:{

@@ -1,9 +1,10 @@
 """Exercise the paired UI against the same private, temporary SQLite job as the CLI."""
 from pathlib import Path
 import subprocess
+import os
 from playwright.sync_api import sync_playwright
 
-out = Path("docs/evidence/amy-002")
+out = Path(os.environ.get("AMY_CAPTURE_DIR", "docs/evidence/amy-002"))
 out.mkdir(parents=True, exist_ok=True)
 
 
@@ -94,6 +95,30 @@ def check(page, url, width):
     assert root.locator(".ranking,.shortlist").count() == 0
     root.locator(".screening").evaluate("n=>n.scrollIntoView({block:'center'})")
     capture("failed")
+    selector.select_option(label="가상 D")
+    page.get_by_text("첫 분석을 실행하세요.", exact=False).first.wait_for()
+    execute()
+    held = root.locator(".hold-row")
+    assert held.count() == 2
+    assert all("보류(검토 필요: 항목 제외 1개)" in text for text in held.all_inner_texts())
+    ids = set(held.locator(".alias").all_inner_texts())
+    for block in [".ranking", ".shortlist"]:
+        assert not ids.intersection(root.locator(block+" .alias").all_inner_texts())
+    root.locator(".screen-holds").evaluate("n=>n.scrollIntoView({block:'start'})")
+    capture("holds")
+    held.first.click()
+    assert modal.locator(".retained tbody tr").count() == 2
+    assert "구매 후 재문의" in modal.inner_text()
+    assert "다음 도매 발주 조건 협의" in modal.inner_text()
+    assert modal.locator(".breakdown").count() == 0
+    assert "discarded-fixture-text" not in modal.inner_text()
+    capture("held-evidence")
+    page.keyboard.press("Escape")
+    root.locator(".mismatch-link").click()
+    assert modal.locator(".mismatch").count() == 2
+    assert "후속 문의 신호 없음" in modal.inner_text()
+    assert "주문서 없음" in modal.inner_text()
+    page.keyboard.press("Escape")
     selector.select_option(label="가상 A")
     root.locator(".ranking").wait_for()
     assert root.locator(".ranking .screen-row").count() == 10

@@ -98,7 +98,11 @@ function buyer(m,opened=false){
   const row=reviewById.get(m.id);
   const summary=[identity.country,m.product,identity.level+" (조회 "+identity.date+")",m.purchase?"구매":"구매 미확인",l?.primary].filter(Boolean).join(" · ");
   const content=fold(m.id+"   /   "+summary,
-    m.failureCode==="schema"?h("검토 필요 · 보류"):m.state==="미판정"?h("미판정 · 보류"):["실패","검토 필요"].includes(m.state) ? h("판정 실패 · 보류") : scoreBreakdown(row, m),
+    m.signalMismatch?div("mismatch",el("b","",m.signalMismatch.kind),m.signalMismatch.reason,
+      m.signalMismatch.ref?hint("근거 "+m.signalMismatch.ref.slice(0,12)):null):null,
+    m.reviewHold?h(m.reviewHold):m.failureCode==="schema"?h("검토 필요 · 보류"):m.state==="미판정"?h("미판정 · 보류"):["실패","검토 필요"].includes(m.state) ? h("판정 실패 · 보류") : scoreBreakdown(row, m),
+    m.reviewHold?div("retained",hint("남은 판정 근거 · "+(l?.signals?.join(" · ")||"선정 신호 없음")),
+      table(["단계","근거 사건","판정","사유"],m.reviewEvidence.map(e=>[names[e.stage-1],e.ref.slice(0,12),e.verdict,e.reason]))):null,
     div("facts",[
       ["회원 국가 / 배송국",identity.country+" / "+fmt(m.shipping)],["첫 유입",m.first],["마지막 바이어 텍스트 KST",m.lastKST],
       ["공식 등급",identity.level+" · "+fmt(m.levelSource)+" · "+identity.date],
@@ -200,6 +204,8 @@ function screening() {
     node.setAttribute("role","alert");
     return node;
   }
+  if(run.droppedStageCount>0 && !run.signalMismatches)
+    return panel("바이어 스크리닝",warningBanner("제외된 항목의 영향을 확인하려면 분석을 갱신하세요."));
   if (status==="연결 불가" || (!status && [...people,...(data.reviews.undated??[])].some(m=>["실패","검토 필요"].includes(m.state)))) {
     const section = panel("바이어 스크리닝", warningBanner(status ?? "판정 실패가 포함된 이전 결과입니다. 분석을 다시 실행하세요."));
     section.classList.add("screening");
@@ -242,12 +248,15 @@ function screening() {
       const identity=screeningIdentity(m);
       return button(div("hold-row",el("strong","",row.rank),el("span","alias",row.id),
         el("span","",identity.country+" · "+identity.level+" ("+identity.date+")"),
-        el("b","",[row.status,row.failureCode,m.schemaFields?.join(", ")].filter(Boolean).join(" · "))),()=>detail([m],"판정 대기"));
+        el("b","",row.reviewHold??[row.status,row.failureCode,m.schemaFields?.join(", ")].filter(Boolean).join(" · "))),()=>detail([m],"판정 대기"));
     })) : null;
+  const mismatches=[...members.values()].filter(m=>m.signalMismatch);
   const section = panel("바이어 스크리닝 · "+(warning?"채점 완료 ":"")+candidates.length+"명",
     hint("유효 바이어와 환불 후 실구매자를 중복 없이 집계합니다. 점수별 인원 또는 회원을 선택해 근거를 확인하세요."),
     data.reviews.undated?.length ? div("",hint("최초 유입일 미확인 구매자 "+data.reviews.undated.length+"명 포함 · 월별 집계 제외")) : null,
     h("점수별 인원 분포"), histogram, holds,
+    mismatches.length?button("신호-단계 불일치 "+mismatches.length+"명 · 근거 보기",
+      ()=>detail(mismatches,"신호-단계 불일치"),"mismatch-link"):null,
     div("screen-lists",
       list("전체 점수 상위 10명", "점수 높은 순 · 동점은 바이어 직접 발신일 수가 많은 순 → 마지막 발신일이 최근인 순(KST) → 익명 ID순",top10,"ranking"),
       list("후속 검토 · 구매 5 + 미주문 5", "구매 후 재문의한 회원과 수량·시한이 구체적인 미주문 회원을 기존 우선순위로 각각 최대 5명 선정",top,"shortlist")),

@@ -530,7 +530,8 @@ test("drop invalid stages and unknown refs independently, retain the rest and ne
   for(let i=0;i<2;i++){
     const report=await analyze(db,{judge});
     const m=report.confirmed.people[0];
-    assert.equal(m.state,"완료");
+    assert.equal(m.state,"검토 필요");
+    assert.equal(m.reviewHold,"보류(검토 필요: 항목 제외 4개)");
     assert.equal(m.qualified,true);
     assert.deepEqual(m.label.signals,["구체 수량"]);
     assert.deepEqual(m.path.map(e=>e.stage),[1,3,4]);
@@ -555,11 +556,15 @@ test("rehearsal reports safe stage counts even when every proposed stage is drop
     reply(res,JSON.stringify(sample));
   });
   const {code,out,err}=await run({AMY_CHAT_BASE:baseUrl,AMY_CHAT_MODEL:model});
-  assert.equal(code,0);
+  assert.equal(code,1);
   assert.equal(requests.length,15);
   const result=JSON.parse(out);
+  assert.equal(result.status,"불완전");
+  assert.equal(result.pending.length,15);
+  assert.deepEqual(result.top10,[]);
+  assert.deepEqual(result.shortlist,{purchased:[],unordered:[]});
   assert.equal(result.droppedStageCount,30);
   assert.deepEqual(result.stageDiagnostics,[{type:"number",allowed:false,count:15},{type:"string",allowed:true,count:15}]);
-  assert.ok(result.cases.every(c=>c.state==="완료" && c.qualified));
+  assert.ok(result.cases.every(c=>c.state==="검토 필요" && c.qualified && c.score===undefined));
   assert.ok(!(out+err).includes(key));
 });

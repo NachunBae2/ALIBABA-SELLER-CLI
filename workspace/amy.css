@@ -112,3 +112,8 @@
   #amy .job-controls select{max-width:42vw}
   #amy .tabs{margin-top:4px}
 }
+
+#amy .mismatch{display:grid;gap:4px;padding:12px;background:var(--side);border-left:3px solid var(--accent);margin:8px 0}
+#amy .mismatch-link{color:var(--accent);font-weight:650;margin-bottom:12px;text-decoration:underline}
+#amy .retained{padding:10px;background:var(--side);border-radius:8px}
+#amy .retained .scroll{margin-bottom:0}

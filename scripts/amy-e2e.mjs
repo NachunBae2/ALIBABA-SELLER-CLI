@@ -23,7 +23,7 @@ export async function sandbox(){
     const body=JSON.parse(raw);
     const input=JSON.parse(body.messages[1].content);
     const ref=input.events.find(e=>e.kind==="messages").ref;
-    const judge=judges.get(ref);
+    const {judge,buyer}=judges.get(ref)??{};
     const authorized=req.headers.authorization==="Bearer "+secret;
     requests.push({raw,authorized,url:req.url});
     if(!authorized || body.model==="blocked"){
@@ -35,6 +35,12 @@ export async function sandbox(){
     if(body.model==="stage-variants"){
       label.stages[0].stage="4단계";
       label.stages.push({stage:5,ref,reason:"discarded-fixture-text"},{stage:4,ref:"discarded-fixture-text"});
+    }
+    if(body.model==="review-holds"){
+      if(["bulk","quote-0"].includes(buyer))label.stages[0].ref="discarded-fixture-text";
+      if(buyer==="follow-0")label.stages.push({stage:7,ref:"discarded-fixture-text"});
+      if(buyer==="visit")label.signals=[];
+      if(buyer==="quote-1")label.signals.push("후속 문의");
     }
     if(body.model==="partial" && label.signals.includes("시한"))label.verdict="unknown";
     res.setHeader("Content-Type","application/json");
@@ -48,7 +54,7 @@ export async function sandbox(){
   await mkdir(jobs);
   await save(accountsFile,{[account]:{}});
   const paths={};
-  for(const [i,customer] of ["가상 A","가상 B","가상 C"].entries()){
+  for(const [i,customer] of ["가상 A","가상 B","가상 C","가상 D"].entries()){
     const db=fixture(customer,account);
     const subset=i===1?cases.slice(0,1):cases;
     const meta={customer,account,from:"2025-05-01",to:"2025-05-31",observedAt:at(31),zone:"UTC"};
@@ -60,7 +66,7 @@ export async function sandbox(){
       ingest(db,{...meta,kind,rows});
     }
     const judge=syntheticJudge(db);
-    for(const e of current(db))if(e.kind==="messages")judges.set(e.ref,judge);
+    for(const e of current(db))if(e.kind==="messages")judges.set(e.ref,{judge,buyer:e.buyer});
     const pages=[];
     for(const {meta,events} of db.history){
       const rows=events.map(e=>e.raw).filter(r=>!r.buyer||subset.some(s=>s.id===r.buyer));
@@ -70,7 +76,7 @@ export async function sandbox(){
       pages.push({kind:meta.kind,from:meta.from,to:meta.to,observedAt:meta.observedAt,zone:"UTC",file});
     }
     paths[customer]=join(jobs,i+".json");
-    await save(paths[customer],{account,customer,pages,judge:{baseUrl,keyEnv,model:i===2?"blocked":"fixture"}});
+    await save(paths[customer],{account,customer,pages,judge:{baseUrl,keyEnv,model:i===2?"blocked":i===3?"review-holds":"fixture"}});
   }
   return {paths,agent,account,requests,secret,reports,async close(){
     server.closeAllConnections();

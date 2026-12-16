@@ -139,3 +139,53 @@ test("SQLite replay preserves dropped counts and ledger stages without storing r
   assert.equal(f.requests.length,1);
   assert.ok(!(await readFile(join(f.reports,"amy.sqlite"))).includes("discarded-fixture-text"));
 });
+
+test("impactful drops hold both purchase groups with evidence, duplicate confirmation and mismatches keep existing rules",async t=>{
+  const f=await sandbox();
+  t.after(()=>f.close());
+  const customer="가상 D";
+  const path=f.paths[customer];
+  for(let i=0;i<2;i++){
+    const {id}=await analyzeJob(path,{reports:f.reports});
+    const run=await dashboard(f.reports,f.account,customer,id);
+    assert.equal(run.state,"부분 결과");
+    assert.equal(run.droppedStageCount,3);
+    assert.equal(run.signalMismatches.length,2);
+    assert.ok(run.signalMismatches.every(m=>m.kind==="신호-단계 불일치"));
+    for(const {people,reviews} of [run.confirmed,run.inferred]){
+      const held=people.filter(m=>m.reviewHold);
+      assert.equal(held.length,2);
+      assert.deepEqual(held.map(m=>m.purchase).sort(),[false,true]);
+      for(const m of held){
+        assert.equal(m.reviewHold,"보류(검토 필요: 항목 제외 1개)");
+        assert.equal(m.state,"검토 필요");
+        assert.ok(m.label.evidence);
+        assert.ok(reviews.pending.some(p=>p.id===m.id && p.reviewHold===m.reviewHold));
+        assert.ok(![...reviews.top10,...reviews.top,...reviews.candidates].some(c=>c.id===m.id));
+      }
+      assert.equal(reviews.distribution.reduce((s,g)=>s+g.count,0),12);
+      const paid=held.find(m=>m.purchase);
+      assert.deepEqual(paid.reviewEvidence.map(e=>e.stage),[7,8]);
+      assert.ok(paid.reviewEvidence.every(e=>e.ref));
+      const duplicate=people.find(m=>m.stageAudit.droppedStageCount && !m.reviewHold);
+      assert.equal(duplicate.state,"완료");
+      assert.equal(reviews.top10.find(c=>c.id===duplicate.id).score,80);
+      assert.ok(reviews.top.some(c=>c.id===duplicate.id));
+      const missing=people.find(m=>m.signalMismatch && m.purchase);
+      assert.equal(missing.signalMismatch.ref,missing.label.stages.find(s=>s.stage===7).ref);
+      assert.ok(!reviews.top.some(c=>c.id===missing.id));
+      assert.ok(reviews.top10.some(c=>c.id===missing.id));
+      const unexpected=people.find(m=>m.signalMismatch && !m.orders.length);
+      assert.ok(unexpected.label.signals.includes("후속 문의"));
+      assert.ok(reviews.top.some(c=>c.id===unexpected.id && !c.purchase));
+      assert.ok(run.signalMismatches.some(d=>d.id===unexpected.id && d.reason.includes("주문서 없음")));
+    }
+    await withStore(f.reports,sql=>{
+      const held=run.confirmed.people.find(m=>m.purchase && m.reviewHold);
+      assert.equal(sql.prepare("SELECT state FROM analysis_run WHERE run=?").get(id).state,"partial");
+      for(const e of held.reviewEvidence)assert.ok(sql.prepare("SELECT event FROM evidence WHERE run=? AND buyer=? AND raw_ref=?").get(id,held.id,e.ref));
+    });
+  }
+  assert.equal(f.requests.length,15);
+  assert.ok(!(await readFile(join(f.reports,"amy.sqlite"))).includes("discarded-fixture-text"));
+});
