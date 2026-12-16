@@ -1,8 +1,8 @@
-// The seller workspace panel may send one fixed synthetic question only. These tests pin that policy
+// The legacy bridge without an agent may send one synthetic question only. These tests pin that policy
 // on the real bridge over a real socket: only ask/approve are fakes, and no Codex process is started.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import * as local from "../lib/codex-local.mjs";
 import { request } from "node:http";
 import { fileURLToPath } from "node:url";
 import { FIXED_QUESTION, allowedQuestion, isFixedQuestion } from "../lib/codex-ask.mjs";
@@ -219,15 +219,33 @@ test("a wrong Host or Origin is refused before the fixed question is accepted", 
   assert.deepEqual(events, []);
 });
 
-// Production must keep the default policy: a permissive allowQuestion here would reopen free questions.
-test("the production createBridge call in codex-local.mjs keeps the fixed-question default", () => {
-  const file = fileURLToPath(new URL("../lib/codex-local.mjs", import.meta.url));
-  const source = readFileSync(file, "utf8");
-  const start = source.indexOf("createBridge({");
-  assert.ok(start !== -1, "codex-local.mjs calls createBridge");
-  const call_ = source.slice(start, source.indexOf("})", start));
-  assert.equal(call_.includes("allowQuestion"), false, "no permissive question policy is passed");
-  // The wired pieces are exactly the existing ones: the isolated runner and the terminal approval.
-  assert.match(call_, /ask: runIsolatedAsk/);
-  assert.match(call_, /approve: terminalApprove/);
+test("production Chat exchanges a link once, rejects other origins and expires cookies on restart", async t => {
+  const start = () => local.createSellerBridge({ port: 0, approve: async () => true });
+  let bridge = await start();
+  t.after(() => bridge.close());
+  const post = (route, cookie = "", origin = bridge.origin) => fetch(bridge.origin + "/codex/" + route, {
+    method: "POST", headers: { origin, cookie, "x-seller-bridge": bridge.token,
+      "content-type": "application/json" }, body: JSON.stringify({ label: "ABCDEF" }),
+  });
+  assert.match(await (await fetch(bridge.origin)).text(), /agent.js/);
+  assert.equal((await post("status")).status, 403);
+  assert.equal((await post("pair", "", "https://other.invalid")).status, 403);
+  const response = await post("pair");
+  assert.equal(response.status, 200);
+  const header = response.headers.get("set-cookie");
+  assert.ok(header?.includes("HttpOnly") && header.includes("SameSite=Strict"));
+  const cookie = header.split(";")[0];
+  assert.equal((await post("pair", cookie)).status, 403);
+  assert.equal((await post("status", cookie, "https://other.invalid")).status, 403);
+  assert.equal((await post("status", cookie)).status, 200);
+  await bridge.close();
+  bridge = await start();
+  assert.equal((await post("status", cookie)).status, 403);
+});
+test("agent opens on a new task with permissions and separate seller data", async t => {
+  const bridge = await local.createSellerBridge({port:0});
+  t.after(() => bridge.close());
+  const page = await (await fetch(bridge.origin)).text();
+  assert.ok(page.includes("새 작업") && page.includes("매번 확인") && !page.includes("settingsTab"));
+  assert.ok(!(await (await fetch(bridge.origin + "/demo")).text()).includes("codexQuestion"));
 });

@@ -124,6 +124,7 @@ alibaba-data login --account <계정키> --browser chrome --sign-in    # 전용 
 alibaba-data session status --account <계정키>                         # {"session":"valid|expired|wrong_account|none", ...}
 ```
 
+- `session status`는 세션이 유효하고 설정된 로그인 ID가 `kr`로 시작하며 뒤에 영문자·숫자·밑줄·하이픈만 있을 때 `loginId`도 반환한다. 이메일은 표시하지 않는다.
 - 그 프로필의 alibaba.com 쿠키만 읽어 저장한다. 화면에는 개수·도메인 수·출처(`chrome:Default`)·`route`(sqlite|cdp)·`store`(keychain|file600|dpapi)·저장 시각만 나온다.
 - 저장: macOS = `~/.aliops-ops/seller-report/cookies/<계정키>.bin`(AES-256-GCM, 키는 키체인 `alibaba-seller-cookies`). 쿠키 JSON 은 `security -i` 한 줄 한도(약 4 KB)를 넘어서 키만 키체인에 둔다. Windows = `%APPDATA%\alibaba-seller-cli\cookies\<계정키>.bin`(DPAPI).
 - `--profile` 을 빼면 로그인 쿠키가 있고 loginId 가 맞는 프로필을 고른다. 여러 개면 목록을 보이고 종료 코드 64, 없으면 프로필별 일치 여부만 보이고 종료 코드 3.

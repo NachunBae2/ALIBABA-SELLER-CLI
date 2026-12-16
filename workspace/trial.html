@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'">
+  <title>Seller Ops | 판매자 운영</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="model.js"></script>
+  <script defer src="app.js"></script>
+  <script defer src="bridge.js"></script>
+</head>
+<body>
+  <!-- Lucide 1.16.0, see LICENSE.lucide. Inline symbols also work on file://. -->
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-messages-square" viewBox="0 0 24 24"><path d="M16 10a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 14.286V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/><path d="M20 9a2 2 0 0 1 2 2v10.286a.71.71 0 0 1-1.212.502l-2.202-2.202A2 2 0 0 0 17.172 19H10a2 2 0 0 1-2-2v-1"/></symbol>
+    <symbol id="i-inbox" viewBox="0 0 24 24"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></symbol>
+    <symbol id="i-chart-no-axes-combined" viewBox="0 0 24 24"><path d="M12 16v5"/><path d="M16 14.639V21"/><path d="M20 10.656V21"/><path d="m22 3-8.646 8.646a.5.5 0 0 1-.708 0L9.354 8.354a.5.5 0 0 0-.707 0L2 15"/><path d="M4 18.463V21"/><path d="M8 14.656V21"/></symbol>
+    <symbol id="i-settings-2" viewBox="0 0 24 24"><path d="M14 17H5"/><path d="M19 7h-9"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></symbol>
+    <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></symbol>
+    <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"/><path d="M20 2v4"/><path d="M22 4h-4"/><circle cx="4" cy="20" r="2"/></symbol>
+    <symbol id="i-package" viewBox="0 0 24 24"><path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"/><path d="M12 22V12"/><polyline points="3.29 7 12 12 20.71 7"/><path d="m7.5 4.27 9 5.15"/></symbol>
+    <symbol id="i-key-round" viewBox="0 0 24 24"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/></symbol>
+    <symbol id="i-shield-check" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-circle-plus" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M8 12h8"/><path d="M12 8v8"/></symbol>
+    <symbol id="i-chevrons-up-down" viewBox="0 0 24 24"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></symbol>
+    <symbol id="i-users-round" viewBox="0 0 24 24"><path d="M18 21a8 8 0 0 0-16 0"/><circle cx="10" cy="8" r="5"/><path d="M22 20c0-3.37-2-6.5-4-8a5 5 0 0 0-.45-8.3"/></symbol>
+    <symbol id="i-megaphone" viewBox="0 0 24 24"><path d="M11 6a13 13 0 0 0 8.4-2.8A1 1 0 0 1 21 4v12a1 1 0 0 1-1.6.8A13 13 0 0 0 11 14H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/><path d="M6 14a12 12 0 0 0 2.4 7.2 2 2 0 0 0 3.2-2.4A8 8 0 0 1 10 14"/><path d="M8 6v8"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 5h16"/><path d="M4 12h16"/><path d="M4 19h16"/></symbol>
+  </svg>
+  <aside>
+    <button id="menu" title="메뉴" aria-label="메뉴" aria-controls="navigation" aria-expanded="false"><svg aria-hidden="true"><use href="#i-menu"/></svg></button>
+    <div class="brand"><svg aria-hidden="true"><use href="#i-package"/></svg>Seller Ops</div>
+    <label class="merchant">
+      <select id="seller" aria-label="판매자 전환">
+        <option value="studio">스튜디오 A</option>
+        <option value="market">마켓 B</option>
+      </select>
+      <svg aria-hidden="true"><use href="#i-chevrons-up-down"/></svg>
+    </label>
+    <nav id="navigation" aria-label="판매자 운영">
+      <a href="#chat" aria-current="page"><svg aria-hidden="true"><use href="#i-messages-square"/></svg>Chat</a>
+      <a href="#ops-data"><svg aria-hidden="true"><use href="#i-chart-no-axes-combined"/></svg>Ops Data</a>
+      <a href="#buyer-list"><svg aria-hidden="true"><use href="#i-users-round"/></svg>Buyer List</a>
+      <a href="#message-node"><svg aria-hidden="true"><use href="#i-inbox"/></svg>Message Node</a>
+      <a href="#product-data"><svg aria-hidden="true"><use href="#i-package"/></svg>Product Data</a>
+      <a href="#ads-data"><svg aria-hidden="true"><use href="#i-megaphone"/></svg>Ads Data</a>
+      <a href="#settings"><svg aria-hidden="true"><use href="#i-settings-2"/></svg>Settings</a>
+    </nav>
+    <small><svg aria-hidden="true"><use href="#i-shield-check"/></svg>오프라인 데모</small>
+  </aside>
+  <main>
+    <header>
+      <h1 tabindex="-1">Chat</h1>
+      <span id="status">Alibaba 미연결</span>
+      <button id="reset" title="새 대화" aria-label="새 대화"><svg aria-hidden="true"><use href="#i-circle-plus"/></svg></button>
+    </header>
+    <div class="collection">
+      <span id="collectionState" role="status"></span>
+      <button id="collect">전체 모의 수집</button>
+    </div>
+    <section id="chat" aria-label="운영 채팅">
+      <div id="intro">
+        <svg aria-hidden="true"><use href="#i-sparkles"/></svg>
+        <h2>무엇부터 살펴볼까요?</h2>
+        <p id="context"></p>
+      </div>
+      <div id="history" role="log" aria-label="대화 내역"></div>
+      <div class="composer">
+        <p id="applied" role="status"></p>
+        <div class="shortcuts">
+          <button data-topic="messages"><svg aria-hidden="true"><use href="#i-inbox"/></svg>미답변 문의</button>
+          <button data-topic="products"><svg aria-hidden="true"><use href="#i-package"/></svg>상품 현황</button>
+          <button data-topic="performance"><svg aria-hidden="true"><use href="#i-chart-no-axes-combined"/></svg>이번 주 성과</button>
+          <button id="draft" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-settings-2"/></svg>설정 초안</button>
+        </div>
+        <div class="entry">
+          <textarea rows="2" id="question" maxlength="300" autocomplete="off" spellcheck="false" aria-label="운영 질문" placeholder="판매 운영에 대해 질문하세요"></textarea>
+          <button class="primary" id="send" aria-label="보내기" title="보내기" disabled><svg aria-hidden="true"><use href="#i-arrow-up"/></svg></button>
+        </div>
+      </div>
+    </section>
+    <section id="ops-data" hidden aria-label="운영 지표">
+      <div class="filters" aria-label="집계 기간" role="group">
+        <button aria-pressed="true" data-period="week">최근 7일</button>
+        <button aria-pressed="false" data-period="month">최근 30일</button>
+      </div>
+      <div class="empty"><svg aria-hidden="true"><use href="#i-chart-no-axes-combined"/></svg><h2>운영 지표</h2><p>최근 7일</p></div>
+    </section>
+    <section id="buyer-list" hidden aria-label="바이어 목록">
+      <div class="empty"><svg aria-hidden="true"><use href="#i-users-round"/></svg><h2>바이어 목록</h2><p>문의와 연결된 바이어</p></div>
+    </section>
+    <section id="message-node" hidden aria-label="메시지 흐름과 목록">
+      <div class="filters" aria-label="메시지 보기" role="group">
+        <button aria-pressed="true">메시지 흐름</button>
+        <button aria-pressed="false">전체 메시지</button>
+        <button aria-pressed="false">미답변</button>
+      </div>
+      <div id="flowPanel">
+        <div class="flow-controls">
+          <label>검토 전 단계<select id="step"><option value="">단계 선택</option></select></label>
+          <label>단계 실행 조건<select id="branch"></select></label>
+        </div>
+        <p id="flowVersion" role="status"></p>
+        <div class="actions">
+          <button id="flowRestore">직전 흐름 복구</button>
+          <button id="flowCancel">취소</button>
+          <button id="flowConfirm" class="primary">변경 확정</button>
+        </div>
+        <figure id="flowFigure" hidden>
+          <ol id="flowSteps" role="list" aria-label="모의 메시지 경로"></ol>
+          <figcaption>모든 경로에 담당자 검토가 필요합니다. 실제 발송은 없습니다.</figcaption>
+        </figure>
+      </div>
+      <div class="empty"><svg aria-hidden="true"><use href="#i-inbox"/></svg><h2>설정된 메시지 흐름이 없습니다</h2><p>등록된 노드와 연결 없음</p></div>
+    </section>
+    <section id="product-data" hidden aria-label="제품 데이터">
+      <div class="empty"><svg aria-hidden="true"><use href="#i-package"/></svg><h2>제품 현황</h2><p>제품별 노출·클릭·문의</p></div>
+    </section>
+    <section id="ads-data" hidden aria-label="광고 데이터">
+      <div class="empty"><svg aria-hidden="true"><use href="#i-megaphone"/></svg><h2>광고 성과</h2><p>캠페인별 비용·전환 · 읽기 전용</p></div>
+    </section>
+    <section id="settings" hidden aria-label="연결 설정">
+      <h2><svg aria-hidden="true"><use href="#i-key-round"/></svg>연결 설정</h2>
+      <p>데모 전용입니다. 실제 키나 계정 정보는 입력하지 마세요.</p>
+      <fieldset>
+        <legend>Alibaba</legend>
+        <label>App Key<input type="password" maxlength="64" autocomplete="off" id="appKey"></label>
+        <label>App Secret<input type="password" maxlength="64" autocomplete="off" id="appSecret"></label>
+      </fieldset>
+      <div class="actions">
+        <button id="fill">테스트 값 입력</button>
+        <button class="primary" id="check">모의 확인</button>
+      </div>
+      <p id="notice" role="status"></p>
+      <h3>화면 표시</h3>
+      <dl><div><dt>공통 시간대</dt><dd id="timezone"></dd></div></dl>
+      <h3>이 화면의 개인 모델 연결</h3>
+      <dl>
+        <div id="codexRow"><dt>Codex</dt><dd>미연결 · 사용 불가</dd></div>
+        <div><dt>Claude</dt><dd>미연결 · 사용 불가</dd></div>
+      </dl>
+      <p>Codex 기기 로그인: 로컬 CLI의 브라우저 또는 기기 코드 방식. 이 화면에서는 기기 인증 상태를 조회하지 않습니다.</p>
+      <div id="codexBridge">
+        <h4>Codex 단건 질문 (이 기기 전용)</h4>
+        <label for="codexQuestion">고정 시험 질문 (이것만 보낼 수 있습니다)</label>
+        <textarea id="codexQuestion" rows="3" maxlength="2000" autocomplete="off" spellcheck="false" readonly disabled></textarea>
+        <p id="codexPreviewText"></p>
+        <div class="actions">
+          <button id="codexPreview" disabled>미리보기</button>
+          <button id="codexSend" class="primary" disabled>요청 만들기</button>
+          <button id="codexCancel" disabled>취소</button>
+        </div>
+        <p id="codexStatus" role="status"></p>
+        <pre id="codexAnswer"></pre>
+      </div>
+      <p>Claude Code: 개인 기기의 claude-local 명령에서만 기존 구독으로 질문할 수 있습니다. 이 화면과 대화나 인증 상태를 공유하지 않습니다.</p>
+    </section>
+  </main>
+  <dialog id="editor" aria-labelledby="draftTitle">
+    <h2 id="draftTitle">설정 초안</h2>
+    <p id="draftSeller"></p>
+    <label>변경 항목<select id="field" autofocus><option value="">항목 선택</option></select></label>
+    <label>변경할 값<select id="choice" disabled></select></label>
+    <p id="preview" role="status"></p>
+    <div class="actions">
+      <button id="restore" disabled>직전 설정 복구</button>
+      <button id="cancel">취소</button>
+      <button id="confirm" class="primary" disabled>확정</button>
+    </div>
+  </dialog>
+</body>
+</html>

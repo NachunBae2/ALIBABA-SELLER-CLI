@@ -71,7 +71,7 @@ for (const end of ['refusal', 'expired', 'cancelled']) {
 const source = name => readFileSync(new URL('../workspace/' + name, import.meta.url), 'utf8');
 
 test('refusal and withdrawal restore idle controls and preserve seven populated tabs', async () => {
-  const html = source('index.html');
+  const html = source('trial.html');
   const tabs = [...html.matchAll(/<section id="([^"]+)"/g)].map(m => m[1]);
   assert.equal(tabs.length, 7);
   const elements = {};
@@ -145,7 +145,7 @@ test('refusal and withdrawal restore idle controls and preserve seven populated 
 // A bridge boot with a controllable clock and XHRs: a mint is only answered when the test says so, so
 // the page's own deadline can be advanced without real time passing.
 function mintHarness(protocol = 'http:') {
-  const html = source('index.html');
+  const html = source('trial.html');
   const elements = {};
   for (const [, id] of html.matchAll(/\bid="([^"]+)"/g)) {
     elements[id] = {
@@ -286,7 +286,7 @@ test('cancel during the mint aborts it, sends nothing, and ignores a late key', 
 });
 
 test('the panel shows the fixed question read-only and sends only that text', async () => {
-  const html = source('index.html');
+  const html = source('trial.html');
   assert.ok(html.includes('고정 시험 질문 (이것만 보낼 수 있습니다)'), 'the fixed-question label is shown');
   const textarea = /<textarea id="codexQuestion"[^>]*>/.exec(html)[0];
   assert.match(textarea, /\breadonly\b/, 'the textarea is read-only');
