@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {mkdtemp,rm,stat} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {collect,current,empty,hash,ingest,reconcile,update} from "../lib/amy/ledger.mjs";
+import {collect,current,empty,ingest,reconcile,update} from "../lib/amy/ledger.mjs";
 const p={account:"fake",customer:"studio",from:"2024-01",to:"2024-02",kind:"inquiries",observedAt:"2024-03-01Z"};
 test("resume only denied and failed pages, keep zero distinct",async()=>{
   const db=empty(p.customer,p.account),jobs=[1,2,3,4].map(page=>({...p,page}));
@@ -22,7 +22,7 @@ test("private account and customer boundaries",async t=>{
   const dir=await mkdtemp(join(tmpdir(),"amy-"));
   t.after(()=>rm(dir,{recursive:true}));
   await update(dir,"studio","fake",db=>ingest(db,{...p,rows:[{id:"x"}]}));
-  assert.equal((await stat(join(dir,hash(["studio","fake"])+".json"))).mode&511,384);
+  assert.equal((await stat(join(dir,"amy.sqlite"))).mode&511,384);
   for(const pair of [["studio","b"],["b","fake"]]) await update(dir,...pair,db=>{
     assert.equal(current(db).length,0);
     assert.throws(()=>ingest(db,p));

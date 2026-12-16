@@ -5,3 +5,7 @@ __pycache__/
 out/
 # Gateway result files can contain live-account responses.
 accio/gateway-server/runs/
+
+# Private Amy analysis database and SQLite journals
+amy.sqlite
+amy.sqlite-*

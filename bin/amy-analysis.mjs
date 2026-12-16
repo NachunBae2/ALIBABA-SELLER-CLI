@@ -7,7 +7,6 @@ import {resolve,dirname} from "node:path";
 import {update,ingest,keyOf,success} from "../lib/amy/ledger.mjs";
 import {privateExport,reportRows} from "../lib/amy/import.mjs";
 import {analyze} from "../lib/amy/report.mjs";
-import {publish} from "../lib/amy/publish.mjs";
 
 export async function analyzeJob(path,config){
   const read=async file=>JSON.parse(await readFile(resolve(dirname(path),file),"utf8"));
@@ -15,28 +14,32 @@ export async function analyzeJob(path,config){
   const dir=dirname(resolve(path));
   const reports=process.env.AMY_REPORTS;
   if(!reports)throw Error();
-  const commit=fn=>update(dir,customer,account,fn);
-  for(const job of pages){
-    const meta={customer,account,...job};
-    if(meta.account!==account||meta.customer!==customer)throw Error();
-    if(job.resume&&!job.refresh&&await commit(db=>success(db.pages[keyOf(meta)])))continue;
-    if(job.privateExport){
-      await commit(db=>privateExport(db,resolve(dir,job.privateExport),meta));
-      continue;
-    }
-    let rows=job.rows;
-    if(job.file||job.dump){
-      try{
-        rows=job.dump?await readDump(dir,meta):extract(await read(job.file),meta);
-      }catch{
-        await commit(db=>ingest(db,{...meta,rows:[],state:"조회 실패"}));
+  const judge=amyJudge(config);
+  const run=await update(reports,customer,account,async db=>{
+    for(const job of pages){
+      const meta={customer,account,...job};
+      if(meta.account!==account||meta.customer!==customer)throw Error();
+      if(job.resume&&!job.refresh&&success(db.pages[keyOf(meta)]))continue;
+      if(job.privateExport){
+        await privateExport(db,resolve(dir,job.privateExport),meta);
+        db.checkpoint();
         continue;
       }
+      let rows=job.rows;
+      if(job.file||job.dump){
+        try{
+          rows=job.dump?await readDump(dir,meta):extract(await read(job.file),meta);
+        }catch{
+          ingest(db,{...meta,rows:[],state:"조회 실패"});
+          db.checkpoint();
+          continue;
+        }
+      }
+      ingest(db,{...meta,rows:(job.report||job.dump)&&rows?reportRows(db,job.kind,rows,meta):rows});
+      db.checkpoint();
     }
-    await commit(db=>ingest(db,{...meta,rows:(job.report||job.dump)&&rows?reportRows(db,job.kind,rows,meta):rows}));
-  }
-  const run=await commit(db=>analyze(db,{rules,days,stageNames,delayMinutes,corrections,judge:amyJudge(config)}));
-  await publish(reports,customer,account,run);
+    return analyze(db,{rules,days,stageNames,delayMinutes,corrections,judge});
+  },{path:resolve(path),model:judge?.model,rules});
   return {id:run.id,state:run.state};
 }
 if(process.argv[1]===fileURLToPath(import.meta.url)){

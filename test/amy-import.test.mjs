@@ -6,6 +6,7 @@ import {join,resolve} from "node:path";
 import {spawnSync} from "node:child_process";
 import {exportInquiries} from "../engine/inquiry_export.mjs";
 import {dashboard} from "../lib/amy/publish.mjs";
+import {withStore} from "../lib/amy/store.mjs";
 import {empty,scopeKey} from "../lib/amy/ledger.mjs";
 import {reportRows} from "../lib/amy/import.mjs";
 import {marketing,reportHour} from "../lib/amy/metrics.mjs";
@@ -28,7 +29,6 @@ test("private export + existing report dump → versioned dashboard without send
     {replay:{kind:"inquiry"},json:{list:[item]}},
     {replay:{kind:"inquiry-extra"},json:{list:[{tradeId:11,userNewLevel:"L0"}]}}
   ].map(x=>JSON.stringify(x)).join("\n")+"\n");
-  await save("customers.json",[{customer,account}]);
   const p={from:"2024-05-01",to:"2024-05-31",observedAt:"2024-06-01T00:00Z"};
   await save("job.json",{customer,account,pages:[{...p,privateExport:"."},{...p,kind:"profiles",dump:"."},
     {...p,kind:"orders",file:"unavailable.json"}]});
@@ -42,9 +42,12 @@ test("private export + existing report dump → versioned dashboard without send
   assert.equal(data.confirmed.people[0].state,"미판정");
   assert.equal(data.coverage.find(p=>p.kind==="orders").state,"조회 실패");
   assert.doesNotMatch(JSON.stringify(data),/synthetic-person|fiction-text/);
-  const db=JSON.parse(await readFile(join(dir,scopeKey(customer,account)+".json"),"utf8"));
-  assert.equal(db.runs.length,2);
-  assert.deepEqual(db.runs[1].changes,[]);
+  assert.deepEqual(await dashboard(dir,account),{customers:[customer]});
+  const runs=await withStore(dir,sql=>sql.prepare("SELECT run FROM analysis_run WHERE scope=? ORDER BY rowid").all(scopeKey(customer,account)));
+  assert.equal(runs.length,2);
+  assert.notEqual(runs[0].run,data.id);
+  assert.equal((await dashboard(dir,account,customer,runs[0].run)).id,runs[0].run);
+  assert.deepEqual(data.changes,[]);
   await assert.rejects(dashboard(dir,"other",customer));
   await assert.rejects(dashboard(dir,account,"another"));
 });

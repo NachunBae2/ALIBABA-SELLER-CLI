@@ -3,9 +3,8 @@ import {mkdtemp,rm,writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {createBridge} from "../lib/codex-bridge.mjs";
-import {empty,ingest} from "../lib/amy/ledger.mjs";
+import {update,ingest} from "../lib/amy/ledger.mjs";
 import {analyze} from "../lib/amy/report.mjs";
-import {publish} from "../lib/amy/publish.mjs";
 import {purposes,reasons} from "../lib/amy/funnel.mjs";
 import {channels} from "../lib/amy/metrics.mjs";
 
@@ -13,9 +12,10 @@ const dir=await mkdtemp(join(tmpdir(),"amy-demo-"));
 const accountsFile=join(dir,"accounts.json");
 const customers=[{account:"Demo",customer:"가상 스튜디오 A"},{account:"Demo",customer:"가상 스튜디오 B"},{account:"Other",customer:"가상 마켓 C"}];
 await writeFile(accountsFile,JSON.stringify({Demo:{},Other:{}}));
-await writeFile(join(dir,"customers.json"),JSON.stringify(customers));
 for(const [index,scope] of customers.entries()){
-  const db=empty(scope.customer,scope.account);
+  await update(dir,scope.customer,scope.account,db=>demo(db,index,scope),{});
+}
+async function demo(db,index,scope){
   const now="2025-09-16T05:30:00Z";
   const base={...scope,from:"2025-01-01",to:"2025-09-15",observedAt:now,zone:"UTC"};
   const rows={inquiries:[],messages:[],profiles:[],orders:[],funds:[],ads:[],traffic:[]};
@@ -71,7 +71,7 @@ for(const [index,scope] of customers.entries()){
       exit:reasons[n%3],conditions:[],request:"샘플 규격과 도착 일정 문의",reply:"규격별 납기 안내",summary:"조건 확인",
       gap:"운임 미확인",next:"운임과 수량별 견적 확인",signals:["구체 수량","시한",...(n%4===0&&n%9!==0?["후속 문의"]:[])]};
   }};
-  await publish(dir,scope.customer,scope.account,await analyze(db,{judge,now}));
+  return analyze(db,{judge,now});
 }
 process.env.SELLER_ACCOUNT="Demo";
 const bridge=await createBridge({root:"workspace",agent:{accountsFile,reports:dir,launch:()=>{throw Error("demo");}}});
