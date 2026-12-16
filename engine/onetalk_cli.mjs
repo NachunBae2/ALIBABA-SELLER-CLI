@@ -132,7 +132,7 @@ export function reader(client, { now = Date.now } = {}) {
     async messages(conv, count = 20, cursor = null) {
       const d = await ot("/message/listRecentMessage.htm", { contactAliId: conv.contactAliId, pointTimeStamp: cursor || now(), forward: false, count });
       if (!Array.isArray(d.messageList)) throw new CliError("메시지 목록 응답 오류");
-      return { rows: d.messageList, cursor: d.nextTimeStamp ?? d.pointTimeStamp ?? null, more: d.hasMore ?? d.more };
+      return { rows: d.messageList, cursor: d.nextPointTimeStamp ?? d.nextTimeStamp ?? d.pointTimeStamp ?? null, more: d.hasMore ?? d.more };
     },
     async inquiries(page = 1, size = 20) {
       const d = (await mc("/message/ajax/feedback/subjectList.htm", { listType: "all", pagination: { nextPage: page, pageSize: size },
@@ -230,7 +230,7 @@ async function* conversationPages(r, maxPages = Infinity) {
   }
 }
 
-async function history(r, conv, { count = 20, cursor = null } = {}) {
+async function history(r, conv, { count = 50, cursor = null } = {}) {
   const rows = new Map(), cursors = new Set();
   if (cursor != null) cursors.add(String(cursor));
   while (true) {

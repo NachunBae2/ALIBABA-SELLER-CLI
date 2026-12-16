@@ -13,12 +13,12 @@ import shape from "./fixtures/inquiry-shape.json" with { type: "json" };
 const subjects = MESSAGE + "/message/ajax/feedback/subjectList.htm";
 const chats = ONETALK + "/message/pageListRecentConversation.htm";
 const history = ONETALK + "/message/listRecentMessage.htm";
-const inquiries = shape.inquiryToConversation.map((i, n) => ({ id: "q" + n, sender: { alitalkId: "a" + i } }));
+const inquiries = shape.inquiryToConversation.map((i, n) => ({ id: "q" + n, sender: { accountId: "a" + i } }));
 const conversations = shape.conversations.map((_, i) => ({ cid: "c" + i, contactAccountId: "a" + i, contactAliId: String(i) }));
 const body = "가".repeat(310) + " buyer@example.org +1 555 010 0000 end";
-function mock(fail = () => false) {
+function mock(fail = () => false, pageLimit = 20) {
   let active = 0;
-  const state = { calls: [], peak: 0, contacts: [] };
+  const state = { calls: [], peak: 0, contacts: [], requests: [] };
   async function form(url, p) {
     state.calls.push(url);
     if (url === subjects) {
@@ -34,20 +34,43 @@ function mock(fail = () => false) {
     assert.equal(p.forward, false);
     const i = Number(p.contactAliId), start = 10000 - p.pointTimeStamp;
     state.contacts.push(i);
+    state.requests.push([p.count, p.pointTimeStamp]);
     state.peak = Math.max(state.peak, ++active);
     await setImmediate();
     active--;
     if (fail(i, start)) return { code: 429 };
     const [count, empty] = shape.conversations[i];
-    const messageList = Array.from({ length: Math.min(count - start, 20) }, (_, j) => ({
+    const size = Math.min(p.count, pageLimit);
+    const messageList = Array.from({ length: Math.min(count - start, size) }, (_, j) => ({
       messageId: i + "-" + (start + j), messageType: start + j < empty ? 57 : 1,
       isAutoReply: j === 0, content: start + j < empty ? "" : body
     }));
-    return { code: 200, data: { messageList, pointTimeStamp: start + 20 < count ? 9980 - start : null } };
+    const hasMore = start + size < count;
+    return { code: 200, data: { messageList, hasMore, nextPointTimeStamp: 10000 - start - size } };
   }
   state.r = reader({ form, mtop: form }, { now: () => 10000 });
   return state;
 }
+
+test("messages --all follows nextPointTimeStamp alone and stops on hasMore=false", async () => {
+  const w = mock(undefined, 50);
+  const result = await run("messages", { buyerAliId: "142", all: true }, w.r);
+  assert.deepEqual(result.messages.map(m => m.messageId), Array.from({ length: 112 }, (_, i) => "142-" + i));
+  assert.deepEqual(w.requests, [[50, 10000], [50, 9950], [50, 9900]]);
+  assert.deepEqual(new Set(w.calls), new Set([chats, history]));
+});
+
+test("message cursor priority and legacy fallbacks", async () => {
+  for (const [fields, expected] of [
+    [{ nextPointTimeStamp: 1, nextTimeStamp: 2, pointTimeStamp: 3 }, 1],
+    [{ nextTimeStamp: 2, pointTimeStamp: 3 }, 2],
+    [{ pointTimeStamp: 3 }, 3],
+    [{}, null]
+  ]) {
+    const r = reader({ form: async () => ({ code: 200, data: { messageList: [], ...fields } }) });
+    assert.equal((await r.messages(conversations[0])).cursor, expected);
+  }
+});
 
 test("messages --all across every inquiry including page 43", async (t) => {
   const { r } = mock(), ids = new Set(), cids = new Set(), empty = new Set();
@@ -93,12 +116,16 @@ const exportTo = (w, out, options = {}) => run("export", { account: "fixture", o
 
 test("export once per list, exact IDs and links, only three read endpoints, resume", async (t) => {
   const out = folder(t), w = mock();
-  assert.equal((await exportTo(w, out)).status, "ok");
+  const result = await exportTo(w, out);
+  const { inquiries, conversations, unique_messages, links: linkCount, empty_bodies, incomplete_conversations } = result;
+  t.diagnostic(JSON.stringify([inquiries, conversations, unique_messages, linkCount, empty_bodies, incomplete_conversations.length]));
+  assert.equal(result.status, "ok");
   assert.deepEqual(new Set(w.calls), new Set([subjects, chats, history]));
   assert.equal(w.calls.filter(x => x === subjects).length, 43);
   assert.equal(w.calls.filter(x => x === chats).length, 15);
   assert.equal(w.contacts.length, shape.conversations.reduce((n, [count]) => n + Math.ceil(count / 20), 0));
   assert.equal(w.peak, 10);
+  assert.ok(w.requests.every(([count]) => count === 50));
   const summary = JSON.parse(read(out, "summary.json"));
   assert.deepEqual(summary, { inquiries: 843, conversations: 742, unique_messages: 9464, links: 11760,
     empty_bodies: 443, incomplete_conversations: [], unmatched_inquiries: [] });
@@ -126,6 +153,7 @@ test("export once per list, exact IDs and links, only three read endpoints, resu
   const resumed = mock();
   await exportTo(resumed, interrupted, { resume: true });
   assert.deepEqual([...new Set(resumed.contacts)], [142]);
+  for (const run of [broken, resumed]) assert.deepEqual(new Set(run.calls), new Set([subjects, chats, history]));
   for (const file of ["summary.json", "messages-unique.jsonl", "inquiry-messages.jsonl", "inquiry-map.jsonl"])
     assert.ok(read(out, file) === read(interrupted, file), file);
 });
