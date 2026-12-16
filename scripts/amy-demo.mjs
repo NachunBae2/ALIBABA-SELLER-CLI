@@ -31,7 +31,7 @@ for(const [index,scope] of customers.entries()){
       const order=i%4===0||i%9===0;
       const path=i%9===0?[]:i%4===0?[2,3,4,7,...(i%8===0?[8]:[])]:[2,3,4].slice(0,i%4);
       rows.messages.push({...row,role:"buyer",format:"text",body:"fixture "+i});
-      for(const stage of path) rows.messages.push({...row,id:buyer+"-"+stage,at:date(stage),role:"buyer",format:"text",body:String(stage)});
+      for(const stage of path) rows.messages.push({...row,id:buyer+"-"+stage,at:date(stage===8 && i===8 ? 42 : stage),role:"buyer",format:"text",body:String(stage)});
       if(order){
         rows.orders.push({...row,at:date(5),sample:true,shippingCountry:"JP",currency:"EUR",minor:4500});
         rows.funds.push({...row,at:date(6),order:buyer,type:"payment",currency:"EUR",minor:4500});
@@ -41,7 +41,19 @@ for(const [index,scope] of customers.entries()){
   channels.forEach((channel,j)=>rows[j<2?"traffic":"ads"].push({channel,id:j,day:"2025-01-01",reported:"2025-01-02",
     impressions:250+j*120,clicks:25+j,visits:j===1?null:14,currency:"EUR",costMinor:j>1?270+j*30:null,
     actions:[{type:"inquiry",event:"i"+j,buyer:"demo-0"},{type:"chat",event:"c"+j}]}));
-  for(const [kind,items] of Object.entries(rows))ingest(db,{...base,kind,rows:items});
+  for(const [kind,items] of Object.entries(rows)){
+    if(kind!=="inquiries"||index){
+      ingest(db,{...base,kind,rows:items});
+      continue;
+    }
+    // Leave a real coverage gap in the synthetic series, distinct from collected zeros.
+    for(const month of ["01","02","03","04","05","06","07","08","09"]){
+      const from="2025-"+month+"-01";
+      const to=month==="09"?base.to:new Date(Date.UTC(2025,Number(month),0)).toISOString().slice(0,10);
+      ingest(db,{...base,kind,from,to,rows:items.filter(row=>row.at.slice(0,7)===from.slice(0,7)),
+        state:month==="05"?"조회 실패":undefined});
+    }
+  }
   const judge={model:"가상 판정기",anonymize:v=>v,async decide({events}){
     const texts=events.filter(e=>e.text);
     const n=Number(texts[0].text.split(" ")[1]);

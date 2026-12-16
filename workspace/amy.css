@@ -27,21 +27,32 @@
 #amy .facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(182px,1fr));gap:12px;overflow-wrap:anywhere}
 #amy svg{stroke:none;width:100%;height:auto;min-width:850px}
 #amy svg text{fill:currentColor;font:13px system-ui,sans-serif}
-#amy .months{min-width:max-content}
-#amy .barrow{display:flex;align-items:center;font-size:12px}
-#amy .barrow>*{width:76px;flex:auto;text-align:center}
-#amy .barrow>*:first-child{flex:0 0 96px;text-align:left;position:sticky;left:0;background:var(--bg);z-index:1}
-#amy .barrow small{display:block}
-#amy .bar{padding:0;justify-content:center;color:var(--muted);border-bottom:1px solid var(--line);border-radius:0}
-#amy .bar svg{min-width:0;width:48px;height:90px;fill:#adb6ba}
-#amy .peak,#amy .peak svg{fill:var(--accent);color:var(--accent)}
+#amy .months{display:flex;gap:20px;min-width:max-content}
+#amy .month-chart{flex:1 0 max-content;min-width:max-content}
+#amy .month-chart.all{--highlight:#508AFF}
+#amy .month-chart.qualified{--highlight:#79DBFF}
+#amy .month-chart h4{margin:0;background:#191919;border-radius:8px;padding:8px 12px;font-size:15px;color:var(--highlight)}
+#amy .month-chart h4 span{position:sticky;left:12px}
+#amy .barrow,#amy .month-axis{display:flex;align-items:center;font-size:12px}
+#amy .barrow{border-bottom:1px solid var(--line)}
+#amy :is(.barrow,.month-axis)>*{flex:1 0 42px;text-align:center}
+#amy :is(.barrow,.month-axis)>:first-child{flex:0 0 88px;text-align:left;position:sticky;left:0;background:var(--bg);z-index:1}
+#amy .barrow b{align-self:stretch;display:flex;align-items:center}
+#amy .month-axis{align-items:start;padding-top:9px}
+#amy .month-axis small{display:block;font-size:11px}
+#amy .bar{padding:0;justify-content:center;color:var(--ink);border-radius:4px}
+#amy .bar svg{min-width:0;width:38px;height:71.25px;fill:#b3b3b3}
+#amy .bar text{font-size:15px}
+#amy .bar:disabled,#amy .bar:has(rect[height="0"]){color:var(--muted)}
+#amy .peak rect{fill:var(--highlight)}
 #amy .peak text{font-weight:700}
 @media(max-width:760px){
   #amy h2{font-size:19px}
   #amy .tabs button{padding:9px 4px;font-size:12px}
   #amy .tabs{gap:4px}
-  #amy .barrow>*{width:68px}
-  #amy .barrow>*:first-child{flex-basis:80px}
+  #amy .months{gap:12px}
+  #amy .bar svg{width:32px;height:60px}
+  #amy .bar text{font-size:18px}
   header #title{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 }
 #title[hidden]{display:none} #amy small{margin:0}

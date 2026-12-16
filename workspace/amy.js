@@ -1,4 +1,4 @@
-import {menus,has,countries,bars,evidence,months} from "./amy-view.js";
+import {menus,has,countries,monthlyCharts} from "./amy-view.js";
 
 const $=id=>document.getElementById(id);
 const root=$("amy"),tab=$("analysisTab"),account=$("account");
@@ -34,7 +34,7 @@ function table(headers,rows){
 const rate=(n,total)=>hint(total?" ("+Number((100*n/total).toFixed(1))+"%)":" (—)");
 const dist=values=>Object.entries(Object.groupBy(values,x=>x??"미확인")).map(([k,v])=>k+" "+v.length).join(" · ");
 const labels={inquiries:"문의·대화방",messages:"메시지",profiles:"회원 프로필",terms:"상담 조건",orders:"주문서",funds:"자금",shipping:"배송",traffic:"스토어",ads:"광고"};
-let run,customers,customer,index=0,mode="confirmed",country="",shipping="전체",version=0,valid=false;
+let run,customers,customer,index=0,mode="confirmed",country="",shipping="전체",version=0;
 let data,people,names;
 const post=async body=>{
   const response=await fetch("/codex/analysis",{method:"POST",headers:{"Content-Type":"application/json"},
@@ -61,7 +61,7 @@ async function load(selected){
   tab.setAttribute("aria-pressed","true");
   root.replaceChildren(h("분석 결과 조회 중…"));
   root.scrollTop=0;
-  country="";shipping="전체";valid=false;
+  country="";shipping="전체";
   try{
     if(!account.value)throw Error();
     const list=selected?customers:(await post({})).customers;
@@ -155,31 +155,33 @@ function sankey(){
   });
   return div("scroll",draw());
 }
-function monthly(group){
-  const periods=months(group,run.coverage);
-  const grid=div("months");
-  for(const [n,label,q] of [[1,"문의 전체",false],[1,"유효 바이어",true],[6,names[5]],[7,names[6]],[8,names[7]]]){
-    const groups=periods.map(p=>evidence(group,p.month,n,q||valid));
-    const row=div("barrow",el("b","",label));
-    bars(periods.map((p,i)=>p.known&&(n!==6||data.fundsKnown)?groups[i].length:null)).forEach(({label:value,height,peak},i)=>{
-      const bar=svg(48,90);
-      bar("rect",{x:9,y:87-height,width:30,height,rx:3});
-      bar("text",{x:24,y:81-height,"text-anchor":"middle"},value);
-      const b=button(bar(),()=>detail(groups[i],periods[i].month+" · "+label),"bar"+(peak?" peak":""));
-      b.disabled=value==="—";
-      b.setAttribute("aria-label",periods[i].month+" "+label+" "+value);
-      row.append(b);
-    });
-    grid.append(row);
+function monthly(group) {
+  const charts = monthlyCharts(group, run.coverage, names, data.fundsKnown);
+  const grid = div("months");
+  for (const {title, qualified, columns, rows} of charts) {
+    const chart = el("section", "month-chart " + (qualified ? "qualified" : "all"), el("h4", "", el("span", "", title)));
+    for (const {name, cells} of rows) {
+      const row = div("barrow", el("b", "", name));
+      for (const {month, members, label, height, peak} of cells) {
+        const bar = svg(48, 90);
+        bar("rect", {x:10, y:87-height, width:28, height, rx:3});
+        bar("text", {x:24, y:81-height, "text-anchor":"middle"}, label);
+        const caption = [title, month, name].join(" · ");
+        const b = button(bar(), () => detail(members, caption), peak ? "bar peak" : "bar");
+        b.disabled = label === "—";
+        b.setAttribute("aria-label", caption + (b.disabled ? " 미수집" : " " + label + "명"));
+        row.append(b);
+      }
+      chart.append(row);
+    }
+    chart.append(div("month-axis", hint("첫 문의 월"), columns.map(({month, age}) =>
+      div("", month.slice(2).replace("-", "."), age < run.days ? hint(age + "일") : null)
+    )));
+    grid.append(chart);
   }
-  grid.append(div("barrow",hint("첫 문의 월"),periods.map(({month})=>{
-    const ages=group.filter(m=>m.month===month).map(m=>m.age);
-    return div("",month,ages.length&&Math.min(...ages)<run.days?hint("최소 "+Math.min(...ages)+"일"):null);
-  })));
-  return panel("첫 문의 월별 성과",div("actions",hint("유입 후 "+run.days+"일 기준 · 행별 최댓값 강조 · 미수집 —"),
-    button(valid?"전체로":"유효만",()=>{valid=!valid;render();})),div("scroll",grid),
-    fold("월별 8단계 상세",...periods.map(({month,known})=>fold(month,known?
-      funnel(group.filter(m=>m.month===month&&(!valid||m.qualified)).map(m=>({...m,path:m.cohort}))):"미수집"))));
+  return panel("첫 문의 월별 성과",
+    hint("전체 기간 도달 기준 · 행별 최댓값 강조 · 미수집 — · 최근 유입은 최소 관찰 일수 표시"),
+    div("scroll", grid));
 }
 function sales(){
   const top=data.reviews.top.map(c=>people.find(m=>m.id===c.id));

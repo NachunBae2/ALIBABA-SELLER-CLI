@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 import {fileURLToPath} from "node:url";
 import {amyJudge} from "../lib/amy/funnel.mjs";
 import {extract,readDump} from "../lib/amy/reader.mjs";

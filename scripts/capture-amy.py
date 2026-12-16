@@ -18,7 +18,23 @@ with sync_playwright() as pw:
             page.wait_for_selector("#logo")
             page.click("#analysisTab")
             page.wait_for_selector(".bar")
-            assert page.locator(".barrow .peak").count() > 0
+            charts = page.locator(".month-chart")
+            assert charts.count() == 2
+            assert charts.first.bounding_box()["x"] < charts.last.bounding_box()["x"]
+            assert page.locator(".months .bar:disabled").count() == 16
+            assert page.locator(".months table, .months line, .months path").count() == 0
+            for idx, hue in enumerate(["rgb(80, 138, 255)", "rgb(121, 219, 255)"]):
+                chart = charts.nth(idx)
+                assert chart.locator("h4").evaluate("n=>getComputedStyle(n).color") == hue
+                assert chart.locator(".barrow").count() == 8
+                totals = page.locator(".sheet").first.locator("tbody tr").nth(idx).locator(".count").all_inner_texts()
+                for stage, row in enumerate(chart.locator(".barrow").all()):
+                    values = [int(v) if v != "—" else None for v in row.locator("text").all_text_contents()]
+                    numbers = [v for v in values if v is not None]
+                    assert sum(numbers) == int(totals[stage].split()[0])
+                    fills = row.locator("rect").evaluate_all("ns=>ns.map(n=>getComputedStyle(n).fill)")
+                    assert fills == [hue if len(set(numbers)) > 1 and v == max(numbers)
+                                     else "rgb(179, 179, 179)" for v in values]
 
             def capture(name):
                 page.mouse.move(0, 0)
@@ -27,9 +43,16 @@ with sync_playwright() as pw:
                 page.screenshot(path=out / f"{name}-{width}.png")
 
             capture("sales")
-            page.locator(".months").evaluate("n=>n.scrollIntoView({block:'center'})")
+            page.locator(".months").evaluate("n=>n.closest('.sheet').scrollIntoView({block:'center'})")
             capture("monthly")
-            page.locator(".bar").first.click()
+            if width == 390:
+                charts.last.evaluate("n=>n.scrollIntoView({block:'nearest',inline:'start'})")
+                capture("monthly-qualified")
+            charts.last.locator(".bar").first.click()
+            page.wait_for_selector("dialog[open] details[open]")
+            assert "유효 바이어" in page.locator("dialog[open] > .actions h3").inner_text()
+            page.keyboard.press("Escape")
+            charts.first.locator(".bar").first.click()
             page.wait_for_selector("dialog[open] details[open]")
             capture("evidence")
             page.keyboard.press("Escape")
