@@ -1,4 +1,5 @@
-export const menus=["Sales Funnel","국가별 바이어 분석","Marketing Funnel"];
+export const menus=["Sales Intelligence","Marketing Funnel"];
+export const salesTabs=["Sales Funnel","국가별 바이어 분석"];
 export const has=(m,n)=>m.path.some(e=>e.stage===n);
 export function countries(ms){
   return Object.entries(Object.groupBy(ms,m=>m.country||"미상")).sort((a,b)=>b[1].length-a[1].length);

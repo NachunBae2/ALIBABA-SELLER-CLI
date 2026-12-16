@@ -42,6 +42,9 @@ with sync_playwright() as pw:
                 assert page.evaluate('document.querySelector("#amy").scrollWidth <= document.querySelector("#amy").clientWidth')
                 page.screenshot(path=out / f"{name}-{width}.png")
 
+            assert page.locator(".primary-menu button").all_text_contents() == ["Sales Intelligence", "Marketing Funnel"]
+            assert page.locator(".tabs button").all_text_contents() == ["Sales Funnel", "국가별 바이어 분석"]
+            capture("menu-sales")
             capture("sales")
             page.locator(".months").evaluate("n=>n.closest('.sheet').scrollIntoView({block:'center'})")
             capture("monthly")
@@ -88,7 +91,10 @@ with sync_playwright() as pw:
             page.wait_for_selector("dialog[open] .breakdown")
             page.keyboard.press("Escape")
             for i, name in [(1, "country"), (2, "marketing")]:
-                page.locator(".tabs button").nth(i).click()
+                page.locator(".tabs button" if i == 1 else ".primary-menu button").last.click()
+                if i == 2:
+                    assert page.locator(".tabs").count() == 0
+                    capture("menu-marketing")
                 capture(name)
                 if i == 1:
                     page.locator(".count").first.click()

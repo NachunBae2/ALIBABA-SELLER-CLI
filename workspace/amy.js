@@ -1,4 +1,4 @@
-import {menus,has,countries,monthlyCharts,screeningIdentity} from "./amy-view.js";
+import {menus,salesTabs,has,countries,monthlyCharts,screeningIdentity} from "./amy-view.js";
 
 const $=id=>document.getElementById(id);
 const root=$("amy"),tab=$("analysisTab"),account=$("account");
@@ -307,6 +307,12 @@ function geography(){
     ...(country?[h(country),monthly(subset),panel("개별 리뷰",subset.filter(m=>m.qualified||m.purchase).map(m=>buyer(m)))]:[])];
 }
 function marketing(){
+  function factLink(d){
+    const ref=d.refs[0], ids=new Set(run.attribution?.[ref]?.map(l=>l.buyer));
+    if(!ids.size)return ref.slice(0,12);
+    const group=[...people,...data.reviews.undated].filter(m=>ids.has(m.id));
+    return button(ref.slice(0,12),()=>detail(group,"귀속 근거 · "+ref.slice(0,12)),"event-link");
+  }
   const columns=["노출","클릭","방문","일별 방문자 합","문의 건","채팅 건","문의자","채팅 인원","연결 인원","유효","구매","미연결 건","미연결 인원","비용","CTR","CPC","문의자 단가","연결률","유효 단가","구매 단가"];
   const values=a=>[a.impressions,a.clicks,a.visits,a.dailyVisitors,a.inquiries,a.chats,a.inquirers,a.chatters,a.people,a.qualified,a.purchases,a.unlinked,a.unlinkedPeople,a.cost,a.ctr,a.cpc,a.cpi,a.linked,a.cpq,a.cpp];
   return [hint("채널별 집계와 회원 연결 구간 분리 · 비용은 통화 최소 단위 · 방문자 일별 합은 기간 고유 인원과 다름"),
@@ -314,7 +320,7 @@ function marketing(){
       const groups=data.ads.filter(a=>a.channel===c);
       return panel(c,groups.length?groups.map(a=>div("",hint([a.from,a.to,a.currency,a.zone,a.level??"전체",a.partialRank?"부분 순위":""].map(fmt).join(" · ")),
         table(columns,[values(a)]),fold("캠페인 · 상품 · 검색어 · 국가 · 기간별 근거",table(["출처","사건","발생일","요일·시각","보고일","캠페인","상품","검색어","국가",...columns],
-          a.details.map(d=>[d.source,d.refs[0].slice(0,12),d.day,d.hour,d.reported,d.campaign,d.product,d.keyword,d.country,...values(d)]))))):hint("— 미제공"));
+          a.details.map(d=>[d.source,factLink(d),d.day,d.hour,d.reported,d.campaign,d.product,d.keyword,d.country,...values(d)]))))):hint("— 미제공"));
     }),metrics()];
 }
 function metrics(){
@@ -331,7 +337,16 @@ function metrics(){
 function controls(){
   const refresh=button(run.confirmed?"분석 갱신":"분석 실행",()=>load(customer,true),"refresh");
   refresh.disabled=!run.canRefresh || run.state==="running";
-  return div("actions",el("h2","","Sales Intelligence"),select("고객사",customers,customer,load),refresh);
+  const choose=(label,next,active)=>{
+    const b=button(label,()=>{index=next;render();root.scrollTop=0;},active?"chosen":"");
+    b.setAttribute("aria-pressed",String(active));
+    b.disabled=!run.confirmed;
+    return b;
+  };
+  const nav=el("nav","primary-menu",choose(menus[0],0,index!==2),choose(menus[1],2,index===2));
+  nav.setAttribute("aria-label","분석 메뉴");
+  const tabs=index===2?null:div("tabs",salesTabs.map((name,i)=>choose(name,i,index===i)));
+  return div("analysis-header",div("actions",nav,div("job-controls",select("고객사",customers,customer,load),refresh)),tabs);
 }
 function render(){
   data=run[mode];people=data.people;names=run.stageNames;
@@ -341,7 +356,6 @@ function render(){
   const start=periods.map(p=>p.from).sort()[0],end=periods.map(p=>p.to).sort().at(-1);
   const causes=Object.entries(run.failureCounts??{}).map(([code,n])=>code+" "+n+"명");
   root.replaceChildren(controls(),
-    div("tabs",menus.map((name,i)=>button(name,()=>{index=i;render();root.scrollTop=0;},index===i?"chosen":""))),
     div("actions",hint(fmt(start)+" ~ "+fmt(end)+"  /  분석 "+run.now.slice(0,16).replace("T"," ")+" UTC · "+run.state),
       select("판정",["확정만","추정 포함"],mode==="confirmed"?"확정만":"추정 포함",v=>{mode=v==="확정만"?"confirmed":"inferred";render();})),
     ...(causes.length?[hint("판정 오류 · "+causes.join(" / "))]:[]),

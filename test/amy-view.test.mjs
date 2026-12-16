@@ -2,9 +2,10 @@ import {stages} from "../lib/amy/funnel.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {bars,months,evidence,countries,menus,monthlyCharts} from "../workspace/amy-view.js";
+import {bars,months,evidence,countries,menus,salesTabs,monthlyCharts} from "../workspace/amy-view.js";
 test("menu order in paired workspace",()=>{
- assert.equal(menus.join("/"),"Sales Funnel/국가별 바이어 분석/Marketing Funnel");
+ assert.deepEqual(menus,["Sales Intelligence","Marketing Funnel"]);
+ assert.deepEqual(salesTabs,["Sales Funnel","국가별 바이어 분석"]);
  assert.match(readFileSync("workspace/agent.html","utf8"),/id="analysisTab"/);
 });
 test("only tied maxima, never fixed one, flat or missing",()=>{

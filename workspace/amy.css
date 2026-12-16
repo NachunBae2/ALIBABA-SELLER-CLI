@@ -98,3 +98,17 @@
   #amy .hold-row .alias{grid-area:1/2/2/3}
   #amy .hold-row span:nth-child(3){grid-area:2/2/3/4;color:var(--muted)}
 }
+
+#amy .analysis-header{margin-bottom:14px}
+#amy .primary-menu,#amy .job-controls{display:flex;gap:6px;align-items:center;max-width:100%}
+#amy .primary-menu{padding:4px;border:1px solid var(--line);background:var(--bg);border-radius:12px}
+#amy .primary-menu button{font-size:15px;color:var(--muted);border:0;padding:9px 14px;justify-content:center}
+#amy .primary-menu .chosen,#amy .refresh:enabled{background:var(--accent);color:var(--bg)}
+#amy .refresh:disabled{opacity:.55}
+#amy .job-controls select{max-width:210px;text-overflow:ellipsis}
+@media(max-width:650px){
+  #amy .primary-menu,#amy .job-controls{width:100%;justify-content:space-between}
+  #amy .primary-menu button{font-size:13px;padding:9px 4px;flex:1}
+  #amy .job-controls select{max-width:42vw}
+  #amy .tabs{margin-top:4px}
+}
