@@ -98,12 +98,12 @@ function buyer(m,opened=false){
   const row=reviewById.get(m.id);
   const summary=[identity.country,m.product,identity.level+" (조회 "+identity.date+")",m.purchase?"구매":"구매 미확인",l?.primary].filter(Boolean).join(" · ");
   const content=fold(m.id+"   /   "+summary,
-    m.state==="미판정"?h("미판정 · 보류"):["실패","검토 필요"].includes(m.state) ? h("판정 실패 · 보류") : scoreBreakdown(row, m),
+    m.failureCode==="schema"?h("검토 필요 · 보류"):m.state==="미판정"?h("미판정 · 보류"):["실패","검토 필요"].includes(m.state) ? h("판정 실패 · 보류") : scoreBreakdown(row, m),
     div("facts",[
       ["회원 국가 / 배송국",identity.country+" / "+fmt(m.shipping)],["첫 유입",m.first],["마지막 바이어 텍스트 KST",m.lastKST],
       ["공식 등급",identity.level+" · "+fmt(m.levelSource)+" · "+identity.date],
       ["언급 상호",m.stated?"기재 · 소속 미확정":"미확인"],["공식 사업정보",m.verified?"검증됨":"미확인"],
-      ["판정",l?[l.primary,...l.secondary,l.verdict].filter(Boolean).join(" · "):[m.state,m.failureCode,"미확인"].filter(Boolean).join(" · ")],
+      ["판정",l?[l.primary,...l.secondary,l.verdict].filter(Boolean).join(" · "):[m.state,m.failureCode,m.schemaFields?.join(", "),"미확인"].filter(Boolean).join(" · ")],
       ["사업 근거",l?.evidence?.slice(0,12)],["검토 시점",m.reviewedAt],["요청",l?.request],["실제 답변",l?.reply],["결과",l?.summary],
       ["아쉬운 점",l?.gap],["다음 제안",l?.next],["우선 근거",row?.priority.join(" · ")],
       ["이탈",m.exit],["활동 조회일",m.activityAt],["활동 기간",m.period??"미확인 · 순위 제외"]
@@ -242,7 +242,7 @@ function screening() {
       const identity=screeningIdentity(m);
       return button(div("hold-row",el("strong","",row.rank),el("span","alias",row.id),
         el("span","",identity.country+" · "+identity.level+" ("+identity.date+")"),
-        el("b","",row.status+" · "+row.failureCode)),()=>detail([m],"판정 대기"));
+        el("b","",[row.status,row.failureCode,m.schemaFields?.join(", ")].filter(Boolean).join(" · "))),()=>detail([m],"판정 대기"));
     })) : null;
   const section = panel("바이어 스크리닝 · "+(warning?"채점 완료 ":"")+candidates.length+"명",
     hint("유효 바이어와 환불 후 실구매자를 중복 없이 집계합니다. 점수별 인원 또는 회원을 선택해 근거를 확인하세요."),
@@ -355,10 +355,12 @@ function render(){
   const periods=run.coverage.filter(p=>!gaps.includes(p));
   const start=periods.map(p=>p.from).sort()[0],end=periods.map(p=>p.to).sort().at(-1);
   const causes=Object.entries(run.failureCounts??{}).map(([code,n])=>code+" "+n+"명");
+  const fields=Object.entries(run.schemaFieldCounts??{}).map(([field,n])=>field+" "+n+"명");
   root.replaceChildren(controls(),
     div("actions",hint(fmt(start)+" ~ "+fmt(end)+"  /  분석 "+run.now.slice(0,16).replace("T"," ")+" UTC · "+run.state),
       select("판정",["확정만","추정 포함"],mode==="confirmed"?"확정만":"추정 포함",v=>{mode=v==="확정만"?"confirmed":"inferred";render();})),
     ...(causes.length?[hint("판정 오류 · "+causes.join(" / "))]:[]),
+    ...(fields.length?[hint("형식 검토 필요 · "+fields.join(" / "))]:[]),
     fold("누락 "+gaps.length+"구간   ·   "+["완료","미판정","검토 필요","실패"].filter(s=>s!=="검토 필요"||people.some(m=>m.state===s)).map(s=>s+" "+people.filter(m=>m.state===s).length+"명").join("  /  "),
       hint(run.rules+" · "+run.model+" · "+run.id.slice(0,12)),
       table(["자료","출처","시작","끝","페이지","행","조회 시점","상태"],run.coverage.map(p=>[labels[p.kind],p.source,p.from,p.to,p.page,p.count,p.observedAt,p.state]))),

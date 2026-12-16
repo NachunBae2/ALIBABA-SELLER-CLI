@@ -48,7 +48,9 @@ test("unverified event rejected, correction bound to input and rules",async()=>{
    stages:[],conditions:[],signals:[],request:"",reply:"",summary:"",gap:"",next:""};
  const judge={model:"fixture",anonymize:s=>s,decide:async()=>label};
  const [m]=await classify(db,rows,finance,{judge});
- assert.equal(m.state,"실패");
+ assert.equal(m.state,"검토 필요");
+ assert.equal(m.failureCode,"schema");
+ assert.deepEqual(m.schemaFields,["evidence"]);
  const corrections=[{id:m.id,inputHash:m.inputHash,rules:"v1",at:"2025-02-01",label:{...label,evidence:rows[0].ref}}];
  const [reviewed]=await classify(db,rows,finance,{corrections});
  assert.equal(reviewed.reviewedAt,"2025-02-01");

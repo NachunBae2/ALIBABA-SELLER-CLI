@@ -1,3 +1,4 @@
+import {localJudge} from "../lib/amy/local-judge.mjs";
 import {analyze} from "../lib/amy/report.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -95,12 +96,12 @@ test("invalid envelope, invalid JSON content and tool replies require review, re
   const {baseUrl}=await local(t,(res,{body},n)=>{
     if(n===1)return res.end("not JSON "+key);
     if(n===2)return reply(res,"not a label "+key);
-    if(n===4)return reply(res,"{}");
+
     const text=JSON.stringify(label(JSON.parse(body.messages[1].content).events[0].ref));
     reply(res,text,n===3?{tool_calls:[{type:"function"}]}:{});
   });
   const judge=judgeFor(baseUrl),db=fixture();
-  for(let i=0;i<4;i++) {
+  for(let i=0;i<3;i++) {
     const m=await classifyOne(db,judge);
     assert.equal(m.state,"검토 필요");
     assert.equal(m.failureCode,"bad_json");
@@ -276,11 +277,11 @@ test("failed paid and unassessed members are held out of both selections",async 
   }
 });
 
-test("all failed returns only the disconnected status",async t=>{
+test("all failed returns disconnected diagnostics without rankings",async t=>{
   const {baseUrl}=await local(t,res=>res.end(key));
   const {code,out}=await run({AMY_CHAT_BASE:baseUrl,AMY_CHAT_MODEL:model});
   assert.equal(code,1);
-  assert.deepEqual(JSON.parse(out),{status:"연결 불가"});
+  assert.deepEqual(JSON.parse(out),{status:"연결 불가",failureCounts:{bad_json:15},schemaFieldCounts:{},schemaAttemptCounts:{}});
 });
 
 async function checkFailure(judge,code) {
@@ -372,3 +373,126 @@ for(const [status,cause] of [[401,"auth"],[429,"rate_limit"]]){
     assert.equal(requests.length,1);
   });
 }
+
+for(const [name,wrap] of [
+  ["JSON fence",text=>"```json\n"+text+"\n```"],
+  ["prose and a second object",text=>"판정 결과\n"+text+"\n설명입니다. "+JSON.stringify({summary:key})]
+]){
+  test(name+" parses only the first object, including escaped quotes and braces",async t=>{
+    const {baseUrl,requests}=await local(t,(res,{body})=>{
+      const sample=label(JSON.parse(body.messages[1].content).events[0].ref);
+      sample.summary='a "}" { \\';
+      reply(res,wrap(JSON.stringify(sample)));
+    });
+    const member=await classifyOne(fixture(),judgeFor(baseUrl));
+    assert.equal(member.state,"완료");
+    assert.equal(member.label.summary,'a "}" { \\');
+    assert.equal(requests.length,1);
+  });
+}
+
+test("missing field gets one sanitized correction, then only the validated result is cached",async t=>{
+  const {baseUrl,requests}=await local(t,(res,{body},n)=>{
+    const sample=label(JSON.parse(body.messages[1].content).events[0].ref);
+    if(n===1){delete sample.summary;sample.gap=key;}
+    reply(res,JSON.stringify(sample));
+  });
+  const db=fixture(),judge=judgeFor(baseUrl);
+  const report=await analyze(db,{judge});
+  assert.equal(report.confirmed.people[0].state,"완료");
+  assert.deepEqual(report.failureCounts,{});
+  assert.deepEqual(report.schemaAttemptCounts,{summary:1});
+  assert.deepEqual(report.schemaFieldCounts,{});
+  assert.equal((await classifyOne(db,judge)).state,"완료");
+  assert.equal(requests.length,2);
+  const [original,retry]=requests.map(r=>JSON.parse(r.body.messages[1].content));
+  const {correction,...same}=retry;
+  assert.deepEqual(same,original);
+  assert.match(correction,/summary/);
+  assert.ok(!JSON.stringify([retry,db]).includes(key));
+});
+
+test("second malformed result is held with only fixed nested field paths",async t=>{
+  const {baseUrl,requests}=await local(t,(res,{body})=>{
+    const sample=label(JSON.parse(body.messages[1].content).events[0].ref);
+    sample.stages=[{stage:4,ref:key,sentence:0,verdict:"confirmed",reason:key}];
+    sample.conditions=[{ref:sample.evidence,topics:null,quantity:key}];
+    sample[key]=key;
+    reply(res,JSON.stringify(sample));
+  });
+  const db=fixture();
+  const report=await analyze(db,{judge:judgeFor(baseUrl)});
+  assert.equal(requests.length,2);
+  const m=report.confirmed.people[0];
+  assert.equal(m.state,"검토 필요");
+  assert.equal(m.failureCode,"schema");
+  assert.deepEqual(m.schemaFields,["stages.ref","stages.sentence","conditions.topics","conditions.quantity"]);
+  assert.deepEqual(report.failureCounts,{schema:1});
+  assert.deepEqual(db.cache,{});
+  assert.ok(!JSON.stringify([db,requests[1].body]).includes(key));
+});
+
+test("rehearsal reports terminal codes separately from per-field correction attempts",async t=>{
+  const {baseUrl,requests}=await local(t,(res,{body},n)=>{
+    if(n===1){res.writeHead(502);return res.end(key);}
+    const sample=label(JSON.parse(body.messages[1].content).events[0].ref);
+    if(n<=4)delete sample.next;
+    reply(res,JSON.stringify(sample));
+  });
+  const {code,out,err}=await run({AMY_CHAT_BASE:baseUrl,AMY_CHAT_MODEL:model,AMY_CHAT_API_KEY:key});
+  assert.equal(code,1);
+  assert.equal(requests.length,17);
+  const result=JSON.parse(out);
+  assert.deepEqual(result.failureCounts,{upstream:1,schema:1});
+  assert.deepEqual(result.schemaFieldCounts,{next:1});
+  assert.deepEqual(result.schemaAttemptCounts,{next:3});
+  assert.deepEqual(result.cases[1].schemaFields,["next"]);
+  assert.ok(!(out+err).includes(key));
+});
+
+test("job timeoutMs aborts slow replies and a longer timeout accepts them",{timeout:5000},async t=>{
+  const {baseUrl,requests}=await local(t,(res,{body})=>{
+    const sample=label(JSON.parse(body.messages[1].content).events[0].ref);
+    setTimeout(()=>reply(res,JSON.stringify(sample)),350);
+  });
+  const db=fixture();
+  const short=localJudge({baseUrl,model,timeoutMs:150},db);
+  assert.equal((await classifyOne(db,short)).failureCode,"timeout");
+  const long=localJudge({baseUrl,model,timeoutMs:1500},db);
+  assert.equal((await classifyOne(db,long)).state,"완료");
+  assert.equal(requests.length,2);
+});
+
+test("rehearsal honors AMY_CHAT_TIMEOUT_MS without retrying transport failures",{timeout:5000},async t=>{
+  const {baseUrl,requests}=await local(t,(res,req,n)=>{
+    if(n>1)fixtureReply(res,req,n);
+  });
+  const {code,out}=await run({AMY_CHAT_BASE:baseUrl,AMY_CHAT_MODEL:model,AMY_CHAT_TIMEOUT_MS:"250"});
+  assert.equal(code,1);
+  assert.equal(requests.length,15);
+  assert.deepEqual(JSON.parse(out).failureCounts,{timeout:1});
+});
+
+test("deadline defaults to five minutes and caps at ten minutes",t=>{
+  const timer=t.mock.method(AbortSignal,"timeout",()=>new AbortController().signal);
+  const settings={baseUrl:"http://127.0.0.1",model};
+  localJudge(settings,fixture()).deadline();
+  localJudge({...settings,timeoutMs:900000},fixture()).deadline();
+  assert.deepEqual(timer.mock.calls.map(c=>c.arguments[0]),[300000,600000]);
+  assert.throws(()=>localJudge({...settings,timeoutMs:0},fixture()));
+});
+
+test("a correction shares the member deadline and timeout does not block later members",async t=>{
+  const {baseUrl,requests}=await local(t,(res,{body},n)=>{
+    const sample=label(JSON.parse(body.messages[1].content).events[0].ref);
+    if(n===1)delete sample.reply;
+    setTimeout(()=>reply(res,JSON.stringify(sample)),n===1?150:n===2?310:0);
+  });
+  const judge=localJudge({baseUrl,model,timeoutMs:400},fixture());
+  const held=await classifyOne(fixture(),judge);
+  assert.equal(held.failureCode,"timeout");
+  assert.equal(held.state,"검토 필요");
+  assert.deepEqual(held.schemaAttempts,[["reply"]]);
+  assert.equal((await classifyOne(fixture(),judge)).state,"완료");
+  assert.equal(requests.length,3);
+});

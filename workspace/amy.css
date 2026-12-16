@@ -91,7 +91,7 @@
 #amy .screen-holds>small{display:block;margin:8px 0}
 #amy .screen-holds button{width:100%;padding:10px 4px;border-radius:0;border-bottom:1px solid var(--line)}
 #amy .hold-row{width:100%;display:grid;grid-template-columns:60px 1fr 2fr 1fr;gap:6px;text-align:left;align-items:center;font-size:13px}
-#amy .hold-row b{text-align:right}
+#amy .hold-row b{text-align:right;overflow-wrap:anywhere;min-width:0}
 @media(max-width:680px){
   #amy .hold-row{grid-template-columns:36px 1fr auto;font-size:12px}
   #amy .hold-row strong{grid-row:1/3}

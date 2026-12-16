@@ -29,7 +29,8 @@ function rehearsalJudge() {
   const allowlist = rehearsalAllowlist(process.env.AMY_CHAT_ALLOW);
   const launch = createChatLauncher({baseUrl,model,apiKey,allowlist,paid:false});
   // Identity transform is confined to the fixed, synthetic conversations above.
-  const judge = amyJudge({model,launch,paid:false,route:"Hermes+Qoder",anonymize:text=>text});
+  const timeoutMs=process.env.AMY_CHAT_TIMEOUT_MS===undefined?undefined:Number(process.env.AMY_CHAT_TIMEOUT_MS);
+  const judge = amyJudge({model,launch,timeoutMs,paid:false,route:"Hermes+Qoder",anonymize:text=>text});
   return {judge,target:{hostname:new URL(baseUrl).hostname,model}};
 }
 
@@ -46,8 +47,10 @@ async function main() {
     case:ids.get(row.id), id:row.id, score:row.score, buyerMessageDays:row.buyerMessageDays,
     lastBuyerDate:row.lastBuyerDate, points:Object.fromEntries(row.points.map(p=>[p.key,p.earned]))
   });
+  const {failureCounts,schemaFieldCounts,schemaAttemptCounts}=run;
+  const diagnostics={failureCounts,schemaFieldCounts,schemaAttemptCounts};
   if (reviews.status==="연결 불가") {
-    console.log(JSON.stringify({status:reviews.status}));
+    console.log(JSON.stringify({status:reviews.status,...diagnostics}));
     process.exitCode=1;
     return;
   }
@@ -55,11 +58,11 @@ async function main() {
   const results = people.map(m=>({
     ...(ranked.has(m.id)?summarize(ranked.get(m.id)):{}),
     signals:m.label?.signals ?? [],
-    case:ids.get(m.id),state:m.state,failureCode:m.failureCode,qualified:m.qualified,purchase:m.purchase,repeat:m.repeat,
+    case:ids.get(m.id),state:m.state,failureCode:m.failureCode,schemaFields:m.schemaFields,qualified:m.qualified,purchase:m.purchase,repeat:m.repeat,
     bulkVerdicts:m.label?.stages.filter(s=>s.stage===8).map(s=>s.verdict) ?? []
   }));
   console.log(JSON.stringify({
-    status:reviews.status, warning:reviews.warning, target,
+    status:reviews.status, warning:reviews.warning, target, ...diagnostics,
     pending:reviews.pending.map(row=>({...row,case:ids.get(row.id)})),
     cases:results, distribution:reviews.distribution, top10:reviews.top10.map(summarize),
     shortlist:{
