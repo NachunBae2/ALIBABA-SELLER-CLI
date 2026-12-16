@@ -289,8 +289,11 @@ test("private raw is explicit, separate, owner-only and preserved across resume"
   await assert.rejects(exportTo(w, out, { ...req, resume: true }), /옵션 불일치/);
   const result = await exportTo(w, out, req);
   assert.deepEqual(lines(out, raw), rows);
-  assert.equal(statSync(join(out, raw + ".jsonl")).mode & 0o777, 0o600);
-  assert.equal(statSync(join(out, "private-conversations")).mode & 0o777, 0o700);
+  // Windows stat does not expose POSIX owner/group/other permissions.
+  if (process.platform !== "win32") {
+    assert.equal(statSync(join(out, raw + ".jsonl")).mode & 0o777, 0o600);
+    assert.equal(statSync(join(out, "private-conversations")).mode & 0o777, 0o700);
+  }
   assert.doesNotMatch(JSON.stringify(result) + read(out, "messages-unique.jsonl"), /buyer@example.org|syntheticAgent/);
   assert.deepEqual(lines(out, "messages-unique").map(m => m.message_id), rows.map(m => m.messageId));
   w.r.messages = async () => { throw new Error("unexpected fetch"); };
