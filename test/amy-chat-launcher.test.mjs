@@ -186,7 +186,7 @@ test("rehearsal rejects malformed entries and scheme, host or port mismatches be
 });
 
 test("production CLI, judge and transport never read the rehearsal allowlist",async()=>{
-  for(const file of ["bin/amy-analysis.mjs","lib/amy/funnel.mjs","lib/amy/chat-launcher.mjs"])
+  for(const file of ["bin/amy-analysis.mjs","lib/amy/local-judge.mjs","lib/amy/funnel.mjs","lib/amy/chat-launcher.mjs"])
     assert.doesNotMatch(readFileSync(file,"utf8"),/AMY_CHAT_ALLOW/);
   const env={AMY_CHAT_ALLOW:"https://example.invalid",AMY_CHAT_BASE:"https://example.invalid",AMY_CHAT_MODEL:model};
   const {code}=await invoke(env,["--input-type=module","--eval",`

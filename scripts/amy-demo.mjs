@@ -74,7 +74,7 @@ async function demo(db,index,scope){
   return analyze(db,{judge,now});
 }
 process.env.SELLER_ACCOUNT="Demo";
-const bridge=await createBridge({root:"workspace",agent:{accountsFile,reports:dir,launch:()=>{throw Error("demo");}}});
+const bridge=await createBridge({root:"workspace",agent:{accountsFile,reports:dir,jobs:"",launch:()=>{throw Error("demo");}}});
 console.log(bridge.url);
 async function stop(){await bridge.close();await rm(dir,{recursive:true,force:true});}
 process.once("SIGINT",stop);

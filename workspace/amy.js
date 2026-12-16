@@ -80,7 +80,7 @@ async function load(selected,refresh=false){
         run.state==="running"?button("결과 다시 조회",()=>load(customer)):null));
     }else render();
   }catch{
-    if(token===version)root.replaceChildren(h("계정 선택 또는 분석 결과 연결 필요"),
+    if(token===version)root.replaceChildren(h(refresh?"연결 불가 · 작업 설정과 원본을 확인하세요.":"계정 선택 또는 분석 결과 연결 필요"),
       customers?.includes(selected)?select("고객사",customers,selected,load):"",
       refresh?button("분석 다시 실행",()=>load(selected,true)):"");
   }
