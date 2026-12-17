@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fork, spawn } from 'node:child_process';
@@ -178,93 +180,80 @@ test('permissions reach app-server and invalid settings are rejected', async t =
   }
 });
 
-// Safari 호환: getReader() 기반 ndjson 스트림 파싱 회귀 시험
-test('getReader-based stream parsing handles ndjson without async iteration', async () => {
-  const chunks = [
-    '{"type":"delta","text":"hello "}\n{"type":"delta","text":"world"}\n',
-    '{"type":"done","denied":false}\n'
-  ];
-  let chunkIndex = 0;
-  // ReadableStream 모의: getReader()만 지원, Symbol.asyncIterator 없음
-  const mockStream = {
-    pipeThrough(transform) {
-      return {
-        getReader() {
-          return {
-            async read() {
-              if (chunkIndex >= chunks.length) return { done: true, value: undefined };
-              return { done: false, value: chunks[chunkIndex++] };
-            },
-            releaseLock() {}
-          };
-        }
-      };
-    }
+// Run the actual form handler and inspect the answer nodes after the final render.
+async function submitChat(chunks, cancelFails = false) {
+  const calls = [];
+  const reader = {
+    async read() {
+      const value = chunks.shift();
+      if (value instanceof Error) throw value;
+      return { value, done: value === undefined };
+    },
+    async cancel() {
+      calls.push('cancel');
+      if (cancelFails) throw Error('cancel failed');
+    },
+    releaseLock() { calls.push('release'); },
   };
-  // agent.js와 동일한 파싱 로직
-  let buffer = '';
-  const events = [];
-  const reader = mockStream.pipeThrough({}).getReader();
-  try {
-    while (true) {
-      const { done: streamDone, value: chunk } = await reader.read();
-      if (streamDone) break;
-      const lines = (buffer + chunk).split('\n');
-      buffer = lines.pop();
-      for (const line of lines) {
-        if (line.trim()) events.push(JSON.parse(line));
-      }
-    }
-  } finally {
-    reader.releaseLock();
+  // Safari exposes getReader without Symbol.asyncIterator on the decoded stream.
+  const body = { pipeThrough: () => ({ getReader: () => reader }) };
+  const noop = () => {};
+  const element = () => ({
+    value: '', hidden: true, options: [], form: {}, children: [],
+    add: noop, focus: noop, setAttribute: noop,
+    append(...nodes) { this.children.push(...nodes); },
+    replaceChildren(...nodes) { this.children = nodes; },
+  });
+  const nodes = new Map();
+  function getElementById(id) {
+    if (!nodes.has(id)) nodes.set(id, element());
+    return nodes.get(id);
   }
-  assert.equal(events.length, 3);
-  assert.equal(events[0].type, 'delta');
-  assert.equal(events[0].text, 'hello ');
-  assert.equal(events[1].type, 'delta');
-  assert.equal(events[1].text, 'world');
-  assert.equal(events[2].type, 'done');
-  assert.equal(events[2].denied, false);
-});
+  const storage = { removeItem: noop };
+  runInNewContext(readFileSync(new URL('../workspace/agent.js', import.meta.url), 'utf8'), {
+    document: { getElementById, createElement: element, createElementNS: element,
+      addEventListener: noop, querySelectorAll: () => [] },
+    window: { addEventListener: noop, markdownit: () => ({ renderer: { rules: {} }, render: text => text }) },
+    location: { hash: '' }, history: { replaceState: noop }, localStorage: storage, sessionStorage: storage,
+    URLSearchParams, TextDecoderStream, Option: class {}, setInterval: noop, clearInterval: noop,
+    setTimeout: noop, clearTimeout: noop,
+    fetch: async path => path === '/codex/status'
+      ? { ok: true, json: async () => ({ accounts: [] }) }
+      : { ok: path === '/codex/turn', body },
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  const question = getElementById('question');
+  question.value = 'test';
+  question.oninput();
+  assert.equal(getElementById('send').disabled, false);
+  await question.form.onsubmit({ preventDefault: noop });
+  const answers = getElementById('log').children.flatMap(article =>
+    article.children.filter(node => node.className === 'answer').map(node => node.innerHTML));
+  return { answers, calls };
+}
 
-test('getReader stream handles partial lines across chunks', async () => {
-  const chunks = [
-    '{"type":"delta","tex',
-    't":"partial"}\n{"type":"done","denied":false}\n'
-  ];
-  let chunkIndex = 0;
-  const mockStream = {
-    pipeThrough() {
-      return {
-        getReader() {
-          return {
-            async read() {
-              if (chunkIndex >= chunks.length) return { done: true, value: undefined };
-              return { done: false, value: chunks[chunkIndex++] };
-            },
-            releaseLock() {}
-          };
-        }
-      };
-    }
-  };
-  let buffer = '';
-  const events = [];
-  const reader = mockStream.pipeThrough().getReader();
-  try {
-    while (true) {
-      const { done: streamDone, value: chunk } = await reader.read();
-      if (streamDone) break;
-      const lines = (buffer + chunk).split('\n');
-      buffer = lines.pop();
-      for (const line of lines) {
-        if (line.trim()) events.push(JSON.parse(line));
-      }
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  assert.equal(events.length, 2);
-  assert.equal(events[0].text, 'partial');
-  assert.equal(events[1].type, 'done');
-});
+const reply = '{"type":"message","id":"a","text":"답변"}\n{"type":"done"}\n';
+for (const [name, chunks] of [
+  ['complete', [reply]],
+  ['fragmented', [reply.slice(0, 8), reply.slice(8, 21), reply.slice(21)]],
+]) {
+  test('chat stream renders ' + name + ' lines without async iteration', async () => {
+    const { answers, calls } = await submitChat(chunks);
+    assert.deepEqual(answers, ['답변']);
+    assert.deepEqual(calls, ['release']);
+  });
+}
+
+for (const [name, chunk, cancelFails] of [
+  ['server error', '{"type":"error"}\n'],
+  ['invalid JSON', '{broken\n'],
+  ['read error', Error('read failed')],
+  ['cancel rejection', '{"type":"error"}\n', true],
+]) {
+  test('chat stream cancels before release on ' + name, async () => {
+    const { answers, calls } = await submitChat([chunk], cancelFails);
+    assert.deepEqual(calls, ['cancel', 'release']);
+    assert.equal(answers.length, 1);
+    assert.match(answers[0], /응답을 완료하지 못했습니다/);
+  });
+}

@@ -358,6 +358,9 @@
             else append(entry);
           }
         }
+      } catch (error) {
+        try { await reader.cancel(); } catch { /* Preserve the original stream error. */ }
+        throw error;
       } finally {
         reader.releaseLock();
       }
