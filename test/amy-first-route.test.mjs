@@ -133,3 +133,26 @@ test("all missing tiers reconcile across known and unknown clocks",()=>{
   }
   console.log("submissions",out.submitted,"linked",out.linked,"unlinked",out.unlinked,"source and KST totals 2");
 });
+
+test("late unproven or disputed quotes never override an earlier inquiry",()=>{
+  for(const messages of [[],[marker,{...marker,buyer:"other"}]]){
+    const b=first({inquiries:[{buyer,at:early}],messages,rfqQuotes:[{buyer,quoteId:"Q1",at:"2025-06-30 00:00:00"}]});
+    assert.equal(b.route,"inquiry");
+    assert.equal(b.laterContacts[0].reason,messages.length?"buyer_conflict":"missing_proof");
+  }
+  assert.equal(first({inquiries:[ask],rfqQuotes:[{...quote,buyer}]}).reason,"missing_proof");
+});
+test("zone-free inquiries, messages and orders span all possible offsets",()=>{
+  const at="2026-03-01 03:00:00";
+  for(const kind of ["inquiries","messages","orders"]){
+    const rows={rfqQuotes:[{...quote,at:"2026-03-01 10:00:00",zone:"Asia/Seoul"}],messages:[marker]};
+    rows[kind]=[...(rows[kind]??[]),{...reply,at}];
+    assert.equal(first(rows).reason,"time_zone_unknown");
+    rows[kind].at(-1).zone="UTC";
+    assert.equal(first(rows).route,"rfq");
+  }
+});
+test("quote identifiers reject unsafe numbers and non-scalar coercions",()=>{
+  for(const quoteId of [2**53,1.5,true,{},["Q"]])assert.throws(()=>seed({rfqQuotes:[{...quote,quoteId}]}),/견적번호/);
+  assert.equal(run(seed({rfqQuotes:[Number.MAX_SAFE_INTEGER,"9007199254740992","9007199254740993"].map(quoteId=>({...quote,quoteId}))})).submitted,3);
+});

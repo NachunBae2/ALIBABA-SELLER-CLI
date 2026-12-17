@@ -21,7 +21,7 @@ test("five disjoint channel filters and independent totals",()=>{
 });
 
 class Element {
-  constructor(tag){this.tag=tag;this.nodes=[];}
+  constructor(tag){this.tag=tag;this.nodes=[];this.style={};}
   append(...args){this.nodes.push(...args);}
   replaceChildren(...args){this.nodes=args;}
   setAttribute(key,value){this[key]=value;}
@@ -62,4 +62,18 @@ for(const width of [390,1440])test("synthetic DOM, scroll wrappers and channel f
   assert.match(render(width,{collected:false}).text(),/RFQ 견적 이력 미수집/);
   assert.match(render(width,quotes,{...routeTotals,purchase:0}).text(),/합계 불일치/);
   assert.match(render(width,{...quotes,submitted:7}).text(),/합계 불일치/);
+});
+
+test("Korean reason labels and readable evidence at narrow width",()=>{
+  const saved=routeBuyers[0];
+  try{
+    routeBuyers[0]={...saved,reason:"time_zone_unknown",laterContacts:[{route:"rfq",reason:"quote_match",ref:"r".repeat(64)}]};
+    for(const width of [390,1440]){
+      const panel=render(width);
+      assert.match(panel.text(),/시간대 미확인/);
+      assert.match(panel.text(),/견적번호 일치/);
+      assert.doesNotMatch(panel.text(),/time_zone_unknown|quote_match|auto_outreach/);
+      if(width===390)assert.ok(panel.all().some(n=>n.tag==="details"&&n.text().includes("buyer-0")&&n.text().includes("r".repeat(64))&&!n.all().some(c=>c.tag==="table")));
+    }
+  }finally{routeBuyers[0]=saved;}
 });

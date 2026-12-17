@@ -358,8 +358,16 @@ function controls(){
   const tabs=index===2?null:div("tabs",salesTabs.map((name,i)=>choose(name,i,index===i)));
   return div("analysis-header",div("actions",nav,div("job-controls",select("고객사",customers,customer,load),refresh)),tabs);
 }
+const routeReasons={
+  buyer_inquiry:"바이어 문의",buyer_message:"바이어 직접 발신",order:"주문",official_contact:"기타 공식 접점",
+  visitor_auto_reception:"방문객 자동 응대",auto_outreach:"자동 안내 선발신",auto_flag_unknown:"자동 여부 미확인",
+  auto_source_unknown:"자동 안내 출처 미확인",quote_match:"견적번호 일치",buyer_conflict:"견적 바이어 충돌",
+  missing_proof:"견적 연결 근거 부족",missing_source:"출처 미확인",coverage_partial:"전 기간 수집 미완료",
+  missing_timestamp:"시각 미확인",time_zone_unknown:"시간대 미확인",tie_routes:"동시 접점 경로 충돌"
+};
+const routeReason=code=>routeReasons[code]??"사유 미확인";
 function routeEvidence(contact){
-  const describe=e=>div("facts",hint([routeLabels[e.route],e.reason,e.at,e.zone,e.zoneSource,
+  const describe=e=>div("facts",hint([routeLabels[e.route],routeReason(e.reason),e.at,e.zone,e.zoneSource,
     e.source,e.ref,e.quoteId&&"견적 "+e.quoteId,e.inquiry&&"문의 "+e.inquiry,e.cid&&"대화 "+e.cid,
     e.linkRef,e.observedAt&&"관찰 "+e.observedAt].filter(Boolean).join(" · ")));
   return fold("최초 접점 근거",describe(contact),
@@ -397,8 +405,18 @@ function routePanel(){
   }
   const list=div("");
   function show(label){
-    list.replaceChildren(table(["바이어","경로","사유","상세"],filterRoutes(rows,label).map(r=>
-      [r.id,routeLabels[r.route],r.reason,routeEvidence(r)])));
+    const filtered=filterRoutes(rows,label);
+    if(window.innerWidth<640){
+      const cards=filtered.map(r=>{
+        const card=fold(r.id+" · "+routeLabels[r.route],routeReason(r.reason),routeEvidence(r));
+        card.style.cssText="white-space:normal;overflow-wrap:anywhere;text-align:left";
+        return [card];
+      });
+      list.replaceChildren(table(["바이어 · 경로 및 근거"],cards));
+    }else{
+      list.replaceChildren(table(["바이어","경로","사유","상세"],filtered.map(r=>
+        [r.id,routeLabels[r.route],routeReason(r.reason),routeEvidence(r)])));
+    }
   }
   show("전체");
   summary.append(fold("바이어별 최초 접점",select("경로",["전체",...Object.values(routeLabels)],"전체",show),list));
