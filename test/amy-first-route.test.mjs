@@ -27,7 +27,7 @@ for(const [name,rows,route,reason] of [
   ["buyer direct",{messages:[reply]},"inquiry","buyer_message"],
   ["order only",{orders:[ask]},"other","order"],
   ["missing time",{inquiries:[{buyer}]},"unknown","missing_timestamp"],
-  ["missing proof",{rfqQuotes:[{...quote,buyer}]},"unknown","missing_proof"],
+  ["missing proof",{inquiries:[ask],rfqQuotes:[{...quote,buyer}]},"unknown","missing_proof"],
   ["tie",{rfqQuotes:[quote],messages:[marker],inquiries:[{buyer,at:early}]},"unknown","tie_routes"],
   ["visitor then reply",{messages:[guide,reply]},"message_guide","visitor_auto_reception"],
   ["buyer then visitor",{inquiries:[{buyer,at:early}],messages:[{...guide,at:late}]},"inquiry","buyer_inquiry"],
@@ -155,4 +155,42 @@ test("zone-free inquiries, messages and orders span all possible offsets",()=>{
 test("quote identifiers reject unsafe numbers and non-scalar coercions",()=>{
   for(const quoteId of [2**53,1.5,true,{},["Q"]])assert.throws(()=>seed({rfqQuotes:[{...quote,quoteId}]}),/견적번호/);
   assert.equal(run(seed({rfqQuotes:[Number.MAX_SAFE_INTEGER,"9007199254740992","9007199254740993"].map(quoteId=>({...quote,quoteId}))})).submitted,3);
+});
+
+test("a history buyer hint alone cannot create a buyer",async()=>{
+  const db=seed({rfqQuotes:[{...quote,buyer,approved:true}]});
+  const report=await analyze(db);
+  const out=run(db);
+  assert.deepEqual([out.submitted,out.unlinked,out.unlinkedApproved,out.byBuyer.size],[1,1,1,0]);
+  for(const mode of ["confirmed","inferred"])
+    assert.deepEqual(report[mode].routeTotals,{buyers:0,qualified:0,purchase:0});
+});
+test("embedded offsets settle chronology without certifying the Korean month",()=>{
+  for(const at of [early,"2025-01-01T09:00:00+09:00","2024-12-31T19:00:00-0500"]){
+    const out=run(seed({rfqQuotes:[{quoteId:"Q1",at}],messages:[marker],inquiries:[{buyer,at:"2025-01-01T01:00:00Z"}]}));
+    assert.equal(out.byBuyer.get(buyer).route,"rfq");
+    assert.equal(out.submissions[0].kstMonth,"한국시간 미확정");
+  }
+});
+test("message quote IDs cannot match by object or numeric coercion",()=>{
+  for(const quoteId of [["Q1"],{},true,2**53,1.5]){
+    const out=run(seed({rfqQuotes:[{...quote,quoteId:String(quoteId)}],messages:[{...marker,quoteId}]}));
+    assert.equal(out.linked,0);
+  }
+  assert.equal(run(seed({rfqQuotes:[{...quote,quoteId:"7"}],messages:[{...marker,quoteId:7}]})).linked,1);
+});
+test("reject nonexistent calendar dates before applying offsets",()=>{
+  for(const suffix of ["Z","+09:00"]){
+    const out=run(seed({messages:[marker],rfqQuotes:[{...quote,at:"2025-02-30T00:00:00"+suffix}]}));
+    assert.equal(out.submissions[0].sourceMonth,"월 미확인");
+    assert.equal(out.byBuyer.get(buyer).route,"unknown");
+  }
+  assert.equal(run(seed({rfqQuotes:[{...quote,at:"2025-12-31T23:59:59-05:00"}]})).submissions[0].sourceMonth,"2025-12");
+});
+test("fractional wall seconds retain their order against UTC instants",()=>{
+  for(const zone of ["UTC","+00:00"]){
+    const rows={messages:[marker],inquiries:[{buyer,at:"2025-01-01T00:00:00.500Z"}]};
+    for(const [fraction,expected] of [["9","inquiry"],["50","unknown"],["099","rfq"]])
+      assert.equal(first({...rows,rfqQuotes:[{...quote,zone,at:"2025-01-01 00:00:00."+fraction}]}).route,expected);
+  }
 });
