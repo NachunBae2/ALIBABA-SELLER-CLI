@@ -5,7 +5,8 @@ import { mkdtempSync, writeFileSync, readdirSync, readFileSync, statSync, rmSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withStore } from "../lib/amy/store.mjs";
-import { scopeKey } from "../lib/amy/ledger.mjs";
+import { analyze } from "../lib/amy/report.mjs";
+import { empty, ingest, scopeKey } from "../lib/amy/ledger.mjs";
 import { stages } from "../lib/amy/funnel.mjs";
 
 const dir = mkdtempSync(join(tmpdir(), "amy-server-"));
@@ -16,14 +17,34 @@ const weekly = "amy_weekly_brief", ads = "amy_ads_review", funnel = "amy_sales_f
 const call = (name, args = dates) => ({ method: "tools/call", params: { name, arguments: args } });
 const secret = "private@example.invalid";
 writeFileSync(cli, `
-import { writeFileSync } from "node:fs";
+import { writeFileSync, mkdirSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { dirname } from "node:path";
 import { join } from "node:path";
 const args = process.argv.slice(2), opt = key => args[args.indexOf(key)+1];
 const mode = process.env.FAKE, account = mode === "wrong" ? "other" : "sample";
 const start = opt("--start"), end = opt("--end");
 const raw = { email: "${secret}", cookie: "hidden-cookie", body: "raw-message" };
 if (opt("--account") !== "sample" || opt("--transport") !== "api" || !args.includes("--json")) process.exit(1);
-if (mode === "timeout") setTimeout(() => {}, 3000);
+if (mode === "cache") {
+  const { dumpWindows } = await import(process.env.CLI_MODULE);
+  const root = opt("--dump-dir"), sibling = join(dirname(root),"sellercentral-raw-other");
+  mkdirSync(join(sibling,"raw"),{recursive:true});
+  writeFileSync(join(sibling,"raw","analytics-product.jsonl"),"");
+  const range = {start:"2025-01-01",end:"2025-01-31"};
+  writeFileSync(join(sibling,"manifest.json"),JSON.stringify({...range,account:"other",generatedAt:new Date().toISOString(),
+    pages:[{key:"analytics-product",status:"ok"}]}));
+  const collect = fresh => dumpWindows({account:{name:account},configPath:"fixture.json",pages:["analytics-product"],
+    range,root,opt:{fresh},granularity:"month",run:()=>0}).dirs;
+  if (!collect(false).includes(sibling) || collect(args.includes("--fresh")).includes(sibling)) process.exit(1);
+}
+if (mode === "tree") {
+  const folder = opt("--dump-dir");
+  const child = spawn(process.execPath, ["-e", 'setTimeout(()=>require("node:fs").mkdirSync(process.argv[1],{recursive:true}),1800)', folder],
+    {stdio:"ignore"});
+  writeFileSync(process.env.MARK,JSON.stringify({pid:child.pid,folder}));
+  setTimeout(()=>{},5000);
+} else if (mode === "timeout") setTimeout(() => {}, 3000);
 else if (mode === "wrong-auth") {
   console.error(JSON.stringify({...raw,auth_reason:"wrong_account"})); process.exit(3);
 } else if (mode === "deny" || mode === "fail") {
@@ -145,4 +166,66 @@ test("dashboard is scoped, read-only and returns only saved confirmed counts and
   assert.equal(running.data.state,"running");
   assert.equal(failed.data.state,"failed");
   assert.deepEqual(files(), before);
+});
+
+test("analyzed snapshots distinguish inaccessible inputs from real zero", async () => {
+  for (const [i,state] of ["권한 제한","조회 실패","실제 0"].entries()) {
+    const db = empty("fixture","sample");
+    for (const kind of ["inquiries","messages","orders","funds","terms"]) {
+      ingest(db,{kind,customer:db.customer,account:db.account,from:"all",to:"all",source:secret,
+        observedAt:"2025-01-01",state:kind==="inquiries"?state:"실제 0",rows:[],complete:true});
+    }
+    const snapshot = await analyze(db);
+    const id = "coverage"+i;
+    await withStore(dir,sql=>{
+      sql.prepare("INSERT INTO analysis_run VALUES(?,?,?,?,?,?)").run(db.scope,id,"v","m","r","ready");
+      sql.prepare("INSERT INTO dashboard_snapshot VALUES(?,?,?)").run(db.scope,id,JSON.stringify({...snapshot,id}));
+    });
+    const [{data}] = request([call(funnel,{run:id})]);
+    assert.deepEqual(data.coverage.find(p=>p.kind==="inquiries"),{kind:"inquiries",state,provisional:false});
+    assert.equal(data.stages[0].count,i===2?0:null);
+    if (i!==2) {
+      assert.equal(data.stages[0].reason,state);
+      assert.equal(data.transitions,null);
+      assert.equal(data.stalled,null);
+      assert.equal(data.flowReason,state);
+    } else assert.deepEqual(data.transitions,[]);
+  }
+});
+
+test("real dumpWindows bypasses a reusable sibling from another account", () => {
+  const env = {FAKE:"cache",TMPDIR:dir,TEMP:dir,TMP:dir,ALIBABA_SELLER_PYTHON:"python3",
+    CLI_MODULE:new URL("../lib/cli.mjs",import.meta.url).href};
+  assert.equal(request([call(ads)],env)[0].success,true);
+});
+
+test("timeout stops grandchildren before removing their dump", async () => {
+  const mark = join(dir,"child.json");
+  const [result] = request([call(ads)],{FAKE:"tree",MARK:mark,AMY_TIMEOUT_MS:"1000",TMPDIR:dir,TEMP:dir,TMP:dir});
+  assert.equal(result.reason,"timeout");
+  const {pid,folder} = JSON.parse(readFileSync(mark));
+  await new Promise(resolve=>setTimeout(resolve,1300));
+  assert.equal(statSync(folder,{throwIfNoEntry:false}),undefined);
+  assert.throws(()=>process.kill(pid,0),{code:"ESRCH"});
+});
+
+test("reader waits for an exclusive writer", async () => {
+  const {DatabaseSync} = await import("node:sqlite");
+  const db = new DatabaseSync(join(dir,"amy.sqlite"));
+  try {
+    db.exec("BEGIN EXCLUSIVE");
+    const start = Date.now();
+    assert.equal(request([call(funnel,{run:"one"})])[0].reason,"query_failed");
+    assert.ok(Date.now()-start>=4900);
+  } finally { db.close(); }
+});
+
+test("invalid RPC IDs and protocol versions cannot break the next ping", () => {
+  const deep = "[".repeat(15000)+"0"+"]".repeat(15000);
+  const input = ['{"id":'+deep+',"method":"ping"}','{"id":false,"method":"ping"}',
+    '{"id":"v","method":"initialize","params":{"protocolVersion":'+deep+'}}','{"id":1,"method":"ping"}'].join("\n")+"\n";
+  const proc = spawnSync(process.execPath,["bin/alibaba-amy-mcp.mjs"],{input,encoding:"utf8",timeout:10000});
+  assert.equal(proc.status,0);
+  const replies = proc.stdout.trim().split("\n").map(line=>JSON.parse(line));
+  assert.deepEqual(replies.map(r=>[r.id,r.error?.code]),[[null,-32600],[null,-32600],["v",-32602],[1,undefined]]);
 });

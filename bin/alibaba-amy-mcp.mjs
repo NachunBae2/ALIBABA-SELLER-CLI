@@ -23,7 +23,16 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
     console.log(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse_error" } }));
     continue;
   }
-  if (request?.id == null) continue;
+  if (request?.id === undefined) continue;
+  if (typeof request.id !== "string" && !Number.isFinite(request.id)) {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "invalid_request" } }));
+    continue;
+  }
+  if (request.method === "initialize" && request.params?.protocolVersion !== undefined &&
+      typeof request.params.protocolVersion !== "string") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: request.id, error: { code: -32602, message: "invalid_params" } }));
+    continue;
+  }
   const result = await dispatch(request);
   const response = result === undefined ? { error: { code: -32601, message: "method_not_found" } } : { result };
   console.log(JSON.stringify({ jsonrpc: "2.0", id: request.id, ...response }));
