@@ -41,8 +41,10 @@ if (mode === "cache") {
 }
 if (mode === "orphan") {
   const folder = opt("--dump-dir");
+  // On Windows libuv otherwise puts the child in a kill-on-parent-exit job.
+  // Keep the inherited streams open after the forced exit on both platforms.
   const child = spawn(process.execPath, ["-e", 'setTimeout(()=>require("node:fs").mkdirSync(process.argv[1],{recursive:true}),8000)', folder],
-    {stdio:["ignore","inherit","inherit"]});
+    {detached:process.platform==="win32",stdio:["ignore","inherit","inherit"]});
   writeFileSync(process.env.MARK,JSON.stringify({pid:child.pid,folder}));
   process.kill(process.pid,"SIGKILL");
 } else if (mode === "tree") {
