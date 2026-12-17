@@ -89,3 +89,31 @@ test("negative spend is invalid even when the breakdown agrees", () => {
 test("reported spend must match the single currency amount", () => {
   assert.throws(() => brief({ ad_spend: 5, ad_spend_by_currency: { USD: 9 } }), { code: "invalid_weekly" });
 });
+
+test("weekly account keys are nonempty and matched verbatim without disclosing mismatches", () => {
+  const run = (account, actual) => buildWeeklyBrief({ weekly: [{ ...row, account: actual }] }, { ...request, account });
+  for (const key of ["ShopA", "매장 A.1"]) assert.equal(run(key, key).account, key);
+  for (const key of ["", null, 12]) assert.throws(() => run(key, key), { code: "account_mismatch" });
+  assert.throws(() => run("ShopA", "shopa"), error =>
+    error.code === "account_mismatch" && !/shopa/i.test(String(error)));
+});
+
+for (const [reason, breakdown] of [
+  ["unknown_currency", { "": 100, USD: 1 }],
+  ["currency_unparsed", { CNY: 2, USD: 1 }],
+]) {
+  test("unmeasured multi-currency spend preserves " + reason, () => {
+    const result = brief({ ad_spend: null, ad_spend_currency: null,
+      ad_spend_reason: reason, ad_spend_by_currency: breakdown });
+    assert.equal(result.status, "partial");
+    assert.deepEqual(result.metrics.ad_spend, { value: null, currency: null, reason });
+  });
+}
+
+test("only absent or unrecognized multi-currency reasons use the safe fallback", () => {
+  for (const reason of [undefined, "", "private-text"]) {
+    const result = brief({ ad_spend: null, ad_spend_currency: null,
+      ad_spend_reason: reason, ad_spend_by_currency: { CNY: 2, USD: 1 } });
+    assert.deepEqual(result.metrics.ad_spend, { value: null, currency: null, reason: "mixed_currency" });
+  }
+});
