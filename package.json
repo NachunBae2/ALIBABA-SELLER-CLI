@@ -11,6 +11,7 @@
     "alibaba-accio": "bin/alibaba-accio.mjs",
     "alibaba-ads": "bin/alibaba-ads.mjs",
     "alibaba-manage": "bin/alibaba-manage.mjs",
+    "alibaba-amy-mcp": "bin/alibaba-amy-mcp.mjs",
     "alibaba-readonly-mcp": "bin/alibaba-readonly-mcp.mjs"
   },
   "engines": {
