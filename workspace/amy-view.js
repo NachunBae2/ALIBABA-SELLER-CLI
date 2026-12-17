@@ -76,3 +76,18 @@ export function screeningIdentity(member) {
     date:Number.isFinite(Date.parse(member.observed)) ? member.observed.slice(0,10) : "미확인"
   };
 }
+
+export const routeLabels={inquiry:"문의 유입",message_guide:"메시지 안내 유입",rfq:"RFQ",other:"기타",unknown:"미확인"};
+export function filterRoutes(rows,label){
+  return label==="전체"?rows:rows.filter(r=>routeLabels[r.route]===label);
+}
+export function routeGroups(rows,totals){
+  if(!totals||new Set(rows.map(r=>r.id)).size!==rows.length)return null;
+  const groups=Object.entries(routeLabels).map(([route,label])=>{
+    const members=filterRoutes(rows,label);
+    return {route,buyers:members.length,qualified:members.filter(m=>m.qualified===true).length,
+      purchase:members.filter(m=>m.purchase).length,pending:members.filter(m=>m.qualified==null).length};
+  });
+  return ["buyers","qualified","purchase"].every(key=>groups.reduce((n,g)=>n+g[key],0)===totals[key])
+    &&rows.length===totals.buyers?groups:null;
+}
