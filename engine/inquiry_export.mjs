@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const jsonl = rows => rows.map(row => JSON.stringify(row) + "\n").join("");
 
-async function save(path, data) {
+export async function save(path, data) {
   const tmp = path + "." + randomUUID() + ".tmp";
   await writeFile(tmp, data, { mode: 0o600, flag: "wx" });
   await rename(tmp, path);
@@ -90,12 +90,14 @@ export async function exportInquiries({ account, out, concurrency = 10, resume, 
     }
   }
   const jobs = new Map(), mapping = [];
+  const privateInquiries = [];
   for await (const items of source.inquiryPages) {
     for (const item of items) {
       const conv = source.senderKeys.map(k => item.sender?.[k]).filter(v => v != null && v !== "")
         .map(v => byAccount.get(String(v))).find(Boolean);
       const key = conv ? String(conv.cid) : null;
       if (conv) jobs.set(key, conv);
+      if (privateRaw) privateInquiries.push({ item, id: source.inquiryKey(item), buyer: conv ? String(conv.contactAliId) : null, cid: key });
       mapping.push({ inquiry_id: source.inquiryKey(item), conversation_key: key });
     }
   }
@@ -125,6 +127,7 @@ export async function exportInquiries({ account, out, concurrency = 10, resume, 
     unmatched_inquiries: mapping.filter(row => row.conversation_key == null).map(row => row.inquiry_id)
   };
   if (privateRaw) {
+    await save(join(out, "inquiries-private.jsonl"), jsonl(privateInquiries));
     await save(join(out, "messages-private-raw.jsonl"), jsonl(messages.map(m => m.raw)));
     for (const m of messages) delete m.raw;
   }

@@ -249,7 +249,8 @@
     }
     return { update, timer };
   }
-  function show(thread) {
+  function show(thread, keepDashboard = false) {
+    if (!keepDashboard && !$("amy").hidden) window.dispatchEvent(new Event("amy-close"));
     selected = thread;
     $('shade').hidden = true;
     if (thread?.account !== undefined) $('account').value = thread.account;
@@ -266,7 +267,7 @@
   $('fresh').onclick = () => { question.value = ''; show(); question.focus(); };
   $('account').onchange = () => {
     const draft = question.value;
-    if (selected) show();
+    if (selected) show(undefined, true);
     question.value = draft;
     $('notice').textContent = '';
     controls();
