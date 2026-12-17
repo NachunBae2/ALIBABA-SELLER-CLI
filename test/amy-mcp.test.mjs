@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -38,7 +39,13 @@ if (mode === "cache") {
     range,root,opt:{fresh},granularity:"month",run:()=>0}).dirs;
   if (!collect(false).includes(sibling) || collect(args.includes("--fresh")).includes(sibling)) process.exit(1);
 }
-if (mode === "tree") {
+if (mode === "orphan") {
+  const folder = opt("--dump-dir");
+  const child = spawn(process.execPath, ["-e", 'setTimeout(()=>require("node:fs").mkdirSync(process.argv[1],{recursive:true}),8000)', folder],
+    {stdio:["ignore","inherit","inherit"]});
+  writeFileSync(process.env.MARK,JSON.stringify({pid:child.pid,folder}));
+  process.kill(process.pid,"SIGKILL");
+} else if (mode === "tree") {
   const folder = opt("--dump-dir");
   const child = spawn(process.execPath, ["-e", 'setTimeout(()=>require("node:fs").mkdirSync(process.argv[1],{recursive:true}),1800)', folder],
     {stdio:"ignore"});
@@ -228,4 +235,88 @@ test("invalid RPC IDs and protocol versions cannot break the next ping", () => {
   assert.equal(proc.status,0);
   const replies = proc.stdout.trim().split("\n").map(line=>JSON.parse(line));
   assert.deepEqual(replies.map(r=>[r.id,r.error?.code]),[[null,-32600],[null,-32600],["v",-32602],[1,undefined]]);
+});
+
+async function analyzedFunnel(id, { denied=false, order=false, refunds=false, judge }={}) {
+  const db = empty("fixture","sample");
+  const event = {buyer:"sample-buyer",at:"2025-01-01T10:00:00Z",id:"event"};
+  for (const kind of ["inquiries","messages","orders","funds"]) {
+    const rows = kind==="orders" && order ? [{...event,id:"o",at:"2025-01-02T10:00:00Z"}] :
+      kind==="messages" ? [{...event,role:"buyer",format:"text",body:secret}] : [];
+    ingest(db,{kind,customer:db.customer,account:db.account,from:"all",to:"all",rows,complete:true,
+      observedAt:"2025-01-03",source:kind==="funds" && refunds ? "orders refunds" : "fixture",
+      state:kind==="inquiries" && denied ? "권한 제한" : undefined});
+  }
+  const snapshot = await analyze(db,{judge,now:"2025-04-01T00:00:00Z"});
+  await withStore(dir,sql=>{
+    sql.prepare("INSERT INTO analysis_run VALUES(?,?,?,?,?,?)").run(db.scope,id,"v","m","r","ready");
+    sql.prepare("INSERT INTO dashboard_snapshot VALUES(?,?,?)").run(db.scope,id,JSON.stringify({...snapshot,id}));
+  });
+  return request([call(funnel,{run:id})])[0].data;
+}
+
+test("missing inquiries preserve observed buyers, orders and flows", async () => {
+  const data = await analyzedFunnel("limited",{denied:true,order:true});
+  assert.equal(data.stages[4].count,1);
+  assert.equal(data.stages[0].count,1);
+  assert.equal(data.stages[0].complete,false);
+  assert.equal(data.stages[0].reason,"권한 제한");
+  const edge = data.transitions.find(e=>e.from===1 && e.to===5);
+  assert.equal(edge.all,1);
+  assert.equal(edge.complete,false);
+  assert.equal(edge.reason,"권한 제한");
+});
+
+const judge = {model:"fixture",anonymize:()=>"sample",async decide({events}) {
+  return {verdict:"confirmed",primary:"기업 구매·원료 조달",secondary:[],qualified:true,evidence:events[0].ref,
+    stages:[],conditions:[],signals:[],request:"",reply:"",summary:"",gap:"",next:""};
+}};
+
+test("refunds alone do not establish payment coverage or invalidate stage eight", async () => {
+  const data = await analyzedFunnel("refundOnly",{refunds:true,judge});
+  assert.deepEqual(data.stages.map(s=>s.count),[1,0,0,0,0,null,null,0]);
+  assert.equal(data.stages[5].reason,"수금 미확인");
+  assert.equal(data.stalled[0].complete,false);
+  assert.equal(data.stalled[0].all,1);
+});
+
+test("unjudged buyers only invalidate judgment-dependent stages", async () => {
+  const data = await analyzedFunnel("unjudged");
+  assert.deepEqual(data.stages.map(s=>s.count),[1,null,null,null,0,0,0,null]);
+  assert.equal(data.stages[1].reason,"판정 미완료");
+  assert.equal(data.transitions,null);
+  assert.equal(data.flowReason,"판정 미완료");
+  const done = await analyzedFunnel("judged",{judge});
+  assert.deepEqual(done.stages.map(s=>s.count),[1,0,0,0,0,0,0,0]);
+  assert.deepEqual(done.transitions,[]);
+});
+
+test("timeout reaps inherited output holders after the CLI dies", () => {
+  const mark = join(dir,"orphan.json"), start = Date.now();
+  const [result] = request([call(ads)],{FAKE:"orphan",MARK:mark,AMY_TIMEOUT_MS:"1500",TMPDIR:dir,TEMP:dir,TMP:dir});
+  const {pid,folder} = JSON.parse(readFileSync(mark));
+  assert.equal(result.reason,"timeout");
+  assert.ok(Date.now()-start<7500);
+  assert.throws(()=>process.kill(pid,0),{code:"ESRCH"});
+  assert.equal(statSync(folder,{throwIfNoEntry:false}),undefined);
+});
+
+test("busy timeout is set even when SQLite ignores constructor timeout", () => {
+  const preload = join(dir,"sqlite-compat.mjs");
+  writeFileSync(preload,`
+import { DatabaseSync } from "node:sqlite";
+const prepare = DatabaseSync.prototype.prepare;
+const exec = DatabaseSync.prototype.exec;
+let configured = false;
+DatabaseSync.prototype.exec = function(sql) {
+  if (/busy_timeout/i.test(sql)) configured = true;
+  return exec.call(this,sql);
+};
+DatabaseSync.prototype.prepare = function(...args) {
+  if (!configured || prepare.call(this,"PRAGMA busy_timeout").get().timeout !== 5000) throw Error("timeout missing");
+  return prepare.apply(this,args);
+};
+`);
+  const [result] = request([call(funnel,{run:"one"})],{NODE_OPTIONS:'--import="'+pathToFileURL(preload).href+'"'});
+  assert.equal(result.data?.run,"one");
 });
