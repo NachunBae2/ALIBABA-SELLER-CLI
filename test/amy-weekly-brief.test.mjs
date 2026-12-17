@@ -61,8 +61,7 @@ test("requires exactly one weekly object and valid typed measurements", () => {
 
 test("never combines currencies or accepts unverified spend", () => {
   for (const patch of [{ ad_spend_by_currency: { USD: 1, CNY: 2 } },
-    { ad_spend_currency: "CNY" }, { ad_spend_currency: null },
-    { ad_spend: null, ad_spend_currency: null, ad_spend_by_currency: { USD: 1, CNY: 2 }, ad_spend_reason: "mixed_currency" }])
+    { ad_spend_currency: "CNY" }, { ad_spend_currency: null }])
     assert.throws(() => brief(patch), { code: "currency_mismatch" });
 });
 
@@ -72,4 +71,21 @@ test("untrusted extra fields and free text never reach the brief or exception", 
   const result = brief({ orders: null, orders_reason: "private-token" });
   assert.equal(result.metrics.orders.reason, "unavailable");
   assert.throws(() => brief({ account: "private-token" }), error => !String(error).includes("private-token"));
+});
+
+test("mixed currency with no spend preserves the other four metrics without exposing amounts", () => {
+  const result = brief({ ad_spend: null, ad_spend_currency: null, ad_spend_reason: "mixed_currency",
+    ad_spend_by_currency: { USD: 1, KRW: 2000 } });
+  assert.deepEqual(result, {
+    ...brief(), status: "partial",
+    metrics: { ...brief().metrics, ad_spend: { value: null, currency: null, reason: "mixed_currency" } },
+  });
+});
+
+test("negative spend is invalid even when the breakdown agrees", () => {
+  assert.throws(() => brief({ ad_spend: -5, ad_spend_by_currency: { USD: -5 } }), { code: "invalid_weekly" });
+});
+
+test("reported spend must match the single currency amount", () => {
+  assert.throws(() => brief({ ad_spend: 5, ad_spend_by_currency: { USD: 9 } }), { code: "invalid_weekly" });
 });
