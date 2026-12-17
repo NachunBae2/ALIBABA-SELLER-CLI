@@ -1,4 +1,6 @@
 import { createInterface } from 'node:readline';
+// Direct discovery by node --test has no RPC parent to close stdin.
+if (process.env.NODE_TEST_CONTEXT && !process.send) process.stdin.push(null);
 const send = value => console.log(JSON.stringify(value));
 let instructions, context, mode, sandbox, policy;
 for await (const line of createInterface({ input: process.stdin })) {

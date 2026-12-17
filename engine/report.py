@@ -383,6 +383,7 @@ class Dump:
                 "device": device, "product_id": direct, "product_id_reason": ia.product_id_reason(it, direct), "inflow": ia.inflow_of(it, direct),
                 "buyer_country": it.get("buyerCountry") or profile.get("country") or "", "buyer_level": level_code(profile.get("growthLevel")) or level_code(self.inquiry_extra.get(str(it.get("tradeId")), {}).get("userNewLevel")) or buyer_level(it),
                 "buyer_level_source": "queryCustomerInfo.buyerInfo.growthLevelInfo.growthLevel" if level_code(profile.get("growthLevel")) else "subjectListExtraInfo.sender.userNewLevel / subjectList buyerAttrs",
+                "inquiry_extra_level": level_code(self.inquiry_extra.get(str(it.get("tradeId")), {}).get("userNewLevel")),
                 "buyer_level_reason": "" if level_code(profile.get("growthLevel")) or level_code(self.inquiry_extra.get(str(it.get("tradeId")), {}).get("userNewLevel")) or buyer_level(it) else "바이어 등급 응답 없음",
                 "viewed_product_ids": [str(p["productId"]) for p in profile.get("productVisitHistory") or [] if p.get("productId")],
                 "viewed_products_reason": profile.get("viewedProductsReason") or profile.get("reason") or ("" if profile.get("productVisitHistory") else "고객 패널 미수집"),
