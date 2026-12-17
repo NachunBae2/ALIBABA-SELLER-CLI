@@ -22,7 +22,10 @@ test("private account and customer boundaries",async t=>{
   const dir=await mkdtemp(join(tmpdir(),"amy-"));
   t.after(()=>rm(dir,{recursive:true}));
   await update(dir,"studio","fake",db=>ingest(db,{...p,rows:[{id:"x"}]}));
-  assert.equal((await stat(join(dir,"amy.sqlite"))).mode&511,384);
+  // Windows stat does not expose POSIX owner/group/other permissions.
+  if (process.platform !== "win32") {
+    assert.equal((await stat(join(dir,"amy.sqlite"))).mode&511,384);
+  }
   for(const pair of [["studio","b"],["b","fake"]]) await update(dir,...pair,db=>{
     assert.equal(current(db).length,0);
     assert.throws(()=>ingest(db,p));

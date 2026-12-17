@@ -69,7 +69,10 @@ test("product CLI and dashboard share SQLite snapshots, evidence, attribution an
     }
   });
   const file=join(reports,"amy.sqlite");
-  assert.equal((await stat(file)).mode&0o777,0o600);
+  // Windows stat does not expose POSIX owner/group/other permissions.
+  if (process.platform !== "win32") {
+    assert.equal((await stat(file)).mode&0o777,0o600);
+  }
   assert.ok(!(await readFile(file)).includes(secret));
   assert.ok(!JSON.stringify([a,denied]).includes(secret));
 });
