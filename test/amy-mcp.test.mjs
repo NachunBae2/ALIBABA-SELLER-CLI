@@ -54,7 +54,11 @@ if (mode === "orphan" || mode === "deny-orphan" || mode === "auth-orphan") {
   process.kill(process.pid,"SIGKILL");
 } else if (mode === "tree") {
   const folder = opt("--dump-dir");
-  const child = spawn(process.execPath, ["-e", 'setTimeout(()=>require("node:fs").mkdirSync(process.argv[1],{recursive:true}),1800)', folder],
+  // Under parallel load Node startup can take longer than one second.
+  // A surviving process will recreate the dump as soon as cleanup removes it.
+  const child = spawn(process.execPath, ["-e", 'const fs=require("node:fs"),dir=process.argv[1];' +
+    'setInterval(()=>{if(!fs.existsSync(dir)){fs.mkdirSync(dir,{recursive:true});process.exit()}},50);' +
+    'setTimeout(()=>process.exit(),8000)', folder],
     {stdio:"ignore"});
   writeFileSync(process.env.MARK,JSON.stringify({pid:child.pid,folder}));
   setTimeout(()=>{},5000);
@@ -215,7 +219,7 @@ test("real dumpWindows bypasses a reusable sibling from another account", () => 
 
 test("timeout stops grandchildren before removing their dump", async () => {
   const mark = join(dir,"child.json");
-  const [result] = request([call(ads)],{FAKE:"tree",MARK:mark,AMY_TIMEOUT_MS:"1000",TMPDIR:dir,TEMP:dir,TMP:dir});
+  const [result] = request([call(ads)],{FAKE:"tree",MARK:mark,AMY_TIMEOUT_MS:"3000",TMPDIR:dir,TEMP:dir,TMP:dir});
   assert.equal(result.reason,"timeout");
   const {pid,folder} = JSON.parse(readFileSync(mark));
   await new Promise(resolve=>setTimeout(resolve,1300));
