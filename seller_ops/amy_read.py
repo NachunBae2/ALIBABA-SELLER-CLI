@@ -81,7 +81,7 @@ def board(reader):
         run = latest.get(cid, {})
         state = run.get("state")
         deal = row["deal_stage"]
-        if deal == "order_confirmed":
+        if deal == "order_confirmed" or reader.s.get("case", cid).get("status", "open") != "open":
             continue
         if state == "failed":
             category = "failed"
@@ -130,7 +130,8 @@ def detail(reader, cid):
             steps.append({"sequence": seq, "kind": kind if kind in KINDS_ALLOWED else "unknown",
                           "status": status if status in STATES | {"skipped"} else "unknown",
                           "at": timestamp(step.get("created_at"))})
-        if steps and steps[-1]["status"] in ("waiting", "needs_review") and steps[-1]["kind"] != "unknown":
+        if (run.get("state") in ("waiting", "needs_review") and steps
+                and steps[-1]["status"] in ("waiting", "needs_review") and steps[-1]["kind"] != "unknown"):
             current = steps[-1]["kind"]
         timeline.append({"sequence": index, "status": run["state"] if run["state"] in STATES else "unknown",
                          "at": timestamp(run.get("created_at")), "steps": steps})

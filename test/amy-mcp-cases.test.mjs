@@ -37,6 +37,9 @@ from pathlib import Path
 import os
 with Store("two") as s:
     pass
+with Store("closed") as s:
+    cid = "case_0000000000000003"
+    s.put("case",cid,{"id":cid,"status":"closed","cid":"PRIVATE"})
 with Store("one") as s:
     old = "2020-01-01T01:00:00Z"
     for key in ["phone", "PRIVATE"]:
@@ -169,7 +172,7 @@ def event(body, number=1):
 try:
     if company != "idle":
         flow = ops.flow_create("PRIVATE")["id"]
-        if company == "freight":
+        if company in ("freight", "confirmed"):
             ops.flow_step_add(flow, "ask_missing", {"fields":["street","city","postal_code","country","recipient","phone"],
                 "question":"Provide shipping details"})
             ops.flow_step_add(flow, "wait_for_reply", {"follow_up_after":172800})
@@ -181,11 +184,16 @@ try:
                 shipping_fee=dict(amount=5,currency="USD"), incoterm="FOB", valid_until="2026-02-01",
                 create_quote=company=="quote"))
         ops.flow_activate(flow)
-    if company == "freight":
+    if company in ("freight", "confirmed"):
         first = event("Please quote delivery for 3 samples to Toronto, Canada")
         assert first["run"]["state"] == "waiting"
         result = event("street: 10 King St, postal code: M5H 1A1, recipient: Ada Buyer, phone: +1 416 555 0100", 2)
         assert result["run"]["next_action"] == "freight_check"
+        if company == "confirmed":
+            order = ops.order_draft_create(result["run"]["case_id"],
+                [dict(name="a", qty=1, unit_price=10, currency="USD")],
+                dict(amount=5, currency="USD"), "FOB", "2026-02-01", "draft")
+            ops.order_confirm(order["id"], "2026-01-03T00:00:00Z", "manual", "confirm")
     else:
         result = event("Please send me a price quote for 100 pcs")
         assert result.get("run", {}).get("state") == {"idle":None,"failure":"failed"}.get(company,"completed")
@@ -221,4 +229,20 @@ test("freight review takes precedence over the following flow step",async () => 
   const id = workflow("freight");
   const {data} = await call(review,{case_id:id},{AMY_COMPANY_ID:"freight"});
   assert.equal(data.current_stage,"freight_check");
+});
+
+test("confirmed order retains freight history without an active freight review",async () => {
+  const id = workflow("confirmed");
+  const {data} = await call(review,{case_id:id},{AMY_COMPANY_ID:"confirmed"});
+  assert.equal(data.deal_stage,"order_confirmed");
+  assert.equal(data.timeline.at(-1).status,"completed");
+  assert.equal(data.timeline.at(-1).steps.at(-1).kind,"freight_check");
+  assert.notEqual(data.current_stage,"freight_check");
+});
+
+test("closed case without runs is excluded from outstanding work",async () => {
+  const {data:{cases}} = await call(inbox,{...dates,status:"대기"},{AMY_COMPANY_ID:"closed"});
+  assert.equal(cases.state,"ok");
+  assert.equal(cases.count,0);
+  assert.equal(cases.counts.unstarted,0);
 });
