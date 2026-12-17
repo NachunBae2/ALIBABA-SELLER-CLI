@@ -39,13 +39,18 @@ if (mode === "cache") {
     range,root,opt:{fresh},granularity:"month",run:()=>0}).dirs;
   if (!collect(false).includes(sibling) || collect(args.includes("--fresh")).includes(sibling)) process.exit(1);
 }
-if (mode === "orphan") {
+if (mode === "orphan" || mode === "deny-orphan" || mode === "auth-orphan") {
   const folder = opt("--dump-dir");
   // On Windows libuv otherwise puts the child in a kill-on-parent-exit job.
   // Keep the inherited streams open after the forced exit on both platforms.
   const child = spawn(process.execPath, ["-e", 'setTimeout(()=>require("node:fs").mkdirSync(process.argv[1],{recursive:true}),8000)', folder],
-    {detached:process.platform==="win32",stdio:["ignore","inherit","inherit"]});
+    {detached:process.platform==="win32",stdio:mode === "orphan" ? ["ignore","inherit","inherit"] : "ignore"});
   writeFileSync(process.env.MARK,JSON.stringify({pid:child.pid,folder}));
+  if (mode === "deny-orphan") process.exit(77);
+  if (mode === "auth-orphan") {
+    console.error(JSON.stringify({auth_reason:"wrong_account"}));
+    process.exit(3);
+  }
   process.kill(process.pid,"SIGKILL");
 } else if (mode === "tree") {
   const folder = opt("--dump-dir");
@@ -239,7 +244,7 @@ test("invalid RPC IDs and protocol versions cannot break the next ping", () => {
   assert.deepEqual(replies.map(r=>[r.id,r.error?.code]),[[null,-32600],[null,-32600],["v",-32602],[1,undefined]]);
 });
 
-async function analyzedFunnel(id, { denied=false, order=false, refunds=false, judge }={}) {
+async function analyzedFunnel(id, { denied=false, order=false, refunds=false, failedPage, judge }={}) {
   const db = empty("fixture","sample");
   const event = {buyer:"sample-buyer",at:"2025-01-01T10:00:00Z",id:"event"};
   for (const kind of ["inquiries","messages","orders","funds"]) {
@@ -247,7 +252,12 @@ async function analyzedFunnel(id, { denied=false, order=false, refunds=false, ju
       kind==="messages" ? [{...event,role:"buyer",format:"text",body:secret}] : [];
     ingest(db,{kind,customer:db.customer,account:db.account,from:"all",to:"all",rows,complete:true,
       observedAt:"2025-01-03",source:kind==="funds" && refunds ? "orders refunds" : "fixture",
-      state:kind==="inquiries" && denied ? "권한 제한" : undefined});
+      state:kind==="orders" && failedPage==="orders" ? "조회 실패" :
+        kind==="inquiries" && denied ? "권한 제한" : undefined});
+    if (kind==="funds" && failedPage==="funds") {
+      ingest(db,{kind,customer:db.customer,account:db.account,from:"all",to:"all",page:2,
+        observedAt:"2025-01-03",source:"fixture",state:"조회 실패",rows:[]});
+    }
   }
   const snapshot = await analyze(db,{judge,now:"2025-04-01T00:00:00Z"});
   await withStore(dir,sql=>{
@@ -284,8 +294,9 @@ test("refunds alone do not establish payment coverage or invalidate stage eight"
 
 test("unjudged buyers only invalidate judgment-dependent stages", async () => {
   const data = await analyzedFunnel("unjudged");
-  assert.deepEqual(data.stages.map(s=>s.count),[1,null,null,null,0,0,0,null]);
+  assert.deepEqual(data.stages.map(s=>s.count),[1,null,null,null,0,0,null,null]);
   assert.equal(data.stages[1].reason,"판정 미완료");
+  assert.equal(data.stages[6].reason,"판정 미완료");
   assert.equal(data.transitions,null);
   assert.equal(data.flowReason,"판정 미완료");
   const done = await analyzedFunnel("judged",{judge});
@@ -321,4 +332,30 @@ DatabaseSync.prototype.prepare = function(...args) {
 `);
   const [result] = request([call(funnel,{run:"one"})],{NODE_OPTIONS:'--import="'+pathToFileURL(preload).href+'"'});
   assert.equal(result.data?.run,"one");
+});
+
+test("a failed second funds page overrides fundsKnown", async () => {
+  const data = await analyzedFunnel("partialFunds",{failedPage:"funds",judge});
+  assert.deepEqual(data.stages.map(s=>s.count),[1,0,0,0,0,null,null,0]);
+  for (const stage of data.stages.slice(5,7)) {
+    assert.equal(stage.complete,false);
+    assert.equal(stage.reason,"조회 실패");
+  }
+});
+
+test("order gaps affect the intake and every judgment stage despite completed labels", async () => {
+  const data = await analyzedFunnel("failedOrders",{failedPage:"orders",judge});
+  assert.deepEqual(data.stages.map(s=>s.count),[1,null,null,null,null,null,null,null]);
+  assert.ok(data.stages.every(s=>s.complete===false && s.reason==="조회 실패"));
+});
+
+test("orphan cleanup preserves explicit denial and authentication exits", () => {
+  for (const [mode,reason] of [["deny-orphan","permission_denied"],["auth-orphan","account_mismatch"]]) {
+    const mark = join(dir,mode+".json");
+    const [result] = request([call(ads)],{FAKE:mode,MARK:mark,TMPDIR:dir,TEMP:dir,TMP:dir});
+    const {pid,folder} = JSON.parse(readFileSync(mark));
+    assert.equal(result.reason,reason);
+    assert.throws(()=>process.kill(pid,0),{code:"ESRCH"});
+    assert.equal(statSync(folder,{throwIfNoEntry:false}),undefined);
+  }
 });
