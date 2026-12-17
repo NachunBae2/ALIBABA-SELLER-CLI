@@ -47,3 +47,14 @@ test("collect respects report completeness",async()=>{
   for(const ids of [["A","B"],["A"]])await collect(db,[{...scope,...page}],()=>({rows:ids.map(id=>({id})),completeness:all}));
   assert.deepEqual(current(db).map(r=>r.id),["A"]);
 });
+test("manual flags cannot replace missing report checks",async()=>{
+  for(const checks of [[],undefined]){
+    const db=empty(scope.customer,scope.account);
+    for(const ids of [["A","B"],["A"]]){
+      await collect(db,[{...scope,...page,complete:true}],()=>({
+        rows:ids.map(id=>({id})),completeness:checks
+      }));
+    }
+    assert.deepEqual(current(db).map(r=>r.id),["A","B"]);
+  }
+});
