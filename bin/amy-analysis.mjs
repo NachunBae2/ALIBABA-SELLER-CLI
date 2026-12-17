@@ -4,7 +4,7 @@ import {localJudge} from "../lib/amy/local-judge.mjs";
 import {extractPage,readDumpPage} from "../lib/amy/reader.mjs";
 import {readFile} from "node:fs/promises";
 import {resolve,dirname} from "node:path";
-import {update,ingest,keyOf,success} from "../lib/amy/ledger.mjs";
+import {checkEmptyReport,update,ingest,keyOf,success} from "../lib/amy/ledger.mjs";
 import {privateExport,reportRows} from "../lib/amy/import.mjs";
 import {analyze} from "../lib/amy/report.mjs";
 
@@ -29,7 +29,7 @@ export async function analyzeJob(path,{reports=process.env.AMY_REPORTS,expected}
           const page=job.dump?await readDumpPage(dir,meta):extractPage(await read(job.file),meta);
           rows=page.rows;
           meta.complete=page.complete;
-          if(!rows.length&&meta.complete===false)throw Error("조회 실패");
+          checkEmptyReport(db,meta,page);
         }catch{
           ingest(db,{...meta,rows:[],state:"조회 실패"});
           db.checkpoint();
