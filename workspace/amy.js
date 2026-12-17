@@ -1,4 +1,4 @@
-import {menus,salesTabs,has,countries,monthlyCharts,screeningIdentity} from "./amy-view.js";
+import {routeLabels,routeGroups,filterRoutes,menus,salesTabs,has,countries,monthlyCharts,screeningIdentity} from "./amy-view.js";
 
 const $=id=>document.getElementById(id);
 const root=$("amy"),tab=$("analysisTab"),account=$("account");
@@ -33,7 +33,7 @@ function table(headers,rows){
 }
 const rate=(n,total)=>hint(total?" ("+Number((100*n/total).toFixed(1))+"%)":" (—)");
 const dist=values=>Object.entries(Object.groupBy(values,x=>x??"미확인")).map(([k,v])=>k+" "+v.length).join(" · ");
-const labels={inquiries:"문의·대화방",messages:"메시지",profiles:"회원 프로필",terms:"상담 조건",orders:"주문서",funds:"자금",shipping:"배송",traffic:"스토어",ads:"광고"};
+const labels={rfqQuotes:"RFQ 견적 이력",inquiries:"문의·대화방",messages:"메시지",profiles:"회원 프로필",terms:"상담 조건",orders:"주문서",funds:"자금",shipping:"배송",traffic:"스토어",ads:"광고"};
 let run,customers,customer,index=0,mode="confirmed",country="",shipping="전체",version=0;
 let data,people,names,reviewById;
 const post=async body=>{
@@ -98,6 +98,7 @@ function buyer(m,opened=false){
   const row=reviewById.get(m.id);
   const summary=[identity.country,m.product,identity.level+" (조회 "+identity.date+")",m.purchase?"구매":"구매 미확인",l?.primary].filter(Boolean).join(" · ");
   const content=fold(m.id+"   /   "+summary,
+    m.firstContact?routeEvidence(m.firstContact):null,
     m.signalMismatch?div("mismatch",el("b","",m.signalMismatch.kind),m.signalMismatch.reason,
       m.signalMismatch.ref?hint("근거 "+m.signalMismatch.ref.slice(0,12)):null):null,
     m.reviewHold?h(m.reviewHold):m.failureCode==="schema"?h("검토 필요 · 보류"):m.state==="미판정"?h("미판정 · 보류"):["실패","검토 필요"].includes(m.state) ? h("판정 실패 · 보류") : scoreBreakdown(row, m),
@@ -357,6 +358,53 @@ function controls(){
   const tabs=index===2?null:div("tabs",salesTabs.map((name,i)=>choose(name,i,index===i)));
   return div("analysis-header",div("actions",nav,div("job-controls",select("고객사",customers,customer,load),refresh)),tabs);
 }
+function routeEvidence(contact){
+  const describe=e=>div("facts",hint([routeLabels[e.route],e.reason,e.at,e.zone,e.zoneSource,
+    e.source,e.ref,e.quoteId&&"견적 "+e.quoteId,e.inquiry&&"문의 "+e.inquiry,e.cid&&"대화 "+e.cid,
+    e.linkRef,e.observedAt&&"관찰 "+e.observedAt].filter(Boolean).join(" · ")));
+  return fold("최초 접점 근거",describe(contact),
+    fold("후속 접촉 "+contact.laterContacts.length+"건",contact.laterContacts.map(describe)));
+}
+function routePanel(){
+  const q=run.quotes,rows=data.routeBuyers;
+  if(!rows||!q)return hint("RFQ 견적 이력 미수집 · 재분석 필요");
+  const groups=routeGroups(rows,data.routeTotals);
+  const summary=panel("최초 유입 경로");
+  const result=(n,total)=>fmt(n)+" ("+(total?Number((100*n/total).toFixed(1))+"%":"—")+")";
+  if(!groups)summary.append(h("합계 불일치"));
+  else summary.append(table(["경로","고유 바이어","유효 (비율)","실구매 (비율)","유효 미판정"],groups.map(g=>
+    g.route==="rfq"&&!q.collected?["RFQ","미수집",null,null,null]:
+      [routeLabels[g.route],g.buyers,result(g.qualified,g.buyers),result(g.purchase,g.buyers),g.pending])));
+  summary.append(hint("방문객 자동 응대 "+rows.filter(r=>r.route==="message_guide").length+"명 · 자동 안내 선발신 "+
+    rows.filter(r=>r.route==="other"&&r.reason==="auto_outreach").length+"명"));
+  const link=el("a","","My Quotes");
+  link.href="https://mysourcing.alibaba.com/rfq/quotation/rfq_quotation_list_v2.htm";
+  link.target="_blank";
+  link.rel="noopener noreferrer";
+  summary.append(h("RFQ 제출 이력"),div("actions",link,hint("Quotes Management에서 History 선택")));
+  const balanced=months=>months.every(m=>m.gold+m.silver+m.unknown===m.total)&&
+    months.reduce((n,m)=>n+m.total,0)===q.submitted;
+  const monthsTable=months=>table(["월","Gold RFQs","Silver RFQs","등급 미확인","제출"],
+    months.map(m=>[m.month,m.gold,m.silver,m.unknown,m.total]));
+  if(!q.collected)summary.append(hint("RFQ 견적 이력 미수집"));
+  else if(q.submitted!==q.linked+q.unlinked||!balanced(q.months)||!balanced(q.kstMonths))summary.append(h("합계 불일치"));
+  else {
+    summary.append(div("","제출 "+q.submitted+"건 · 연결 "+q.linked+"건 · 바이어 미연결 "+q.unlinked+
+      "건 · 신규 발굴 "+rows.filter(r=>r.route==="rfq").length+"명"),
+      div("","바이어 연결 없는 승인 "+q.unlinkedApproved+"건"));
+    if(q.unlinked)summary.append(hint("미연결 제출이 있어 일부 바이어의 최초 접점이 더 앞설 수 있음"));
+    summary.append(h("알리바바 표시 시각 기준"),monthsTable(q.months),fold("한국시간 기준",monthsTable(q.kstMonths)));
+  }
+  const list=div("");
+  function show(label){
+    list.replaceChildren(table(["바이어","경로","사유","상세"],filterRoutes(rows,label).map(r=>
+      [r.id,routeLabels[r.route],r.reason,routeEvidence(r)])));
+  }
+  show("전체");
+  summary.append(fold("바이어별 최초 접점",select("경로",["전체",...Object.values(routeLabels)],"전체",show),list));
+  return summary;
+}
+
 function render(){
   data=run[mode];people=data.people;names=run.stageNames;
   reviewById=new Map(data.reviews.candidates.map(c=>[c.id,c]));
@@ -373,6 +421,7 @@ function render(){
     fold("누락 "+gaps.length+"구간   ·   "+["완료","미판정","검토 필요","실패"].filter(s=>s!=="검토 필요"||people.some(m=>m.state===s)).map(s=>s+" "+people.filter(m=>m.state===s).length+"명").join("  /  "),
       hint(run.rules+" · "+run.model+" · "+run.id.slice(0,12)),
       table(["자료","출처","시작","끝","페이지","행","조회 시점","상태"],run.coverage.map(p=>[labels[p.kind],p.source,p.from,p.to,p.page,p.count,p.observedAt,p.state]))),
+    ...(index===0?[routePanel()]:[]),
     ...(index!==2&&!people.length&&!periods.some(p=>p.kind==="inquiries"&&p.state==="실제 0")?
       [panel("분석 대기","연결된 회원의 유입 근거가 없습니다."), index===0 && (reviewById.size || data.reviews.pending?.length) ? screening() : "", metrics()]:[sales,geography,marketing][index]()));
 }
