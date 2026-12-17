@@ -106,14 +106,15 @@ function files() {
   });
 }
 
-test("AMY advertises only three account-free read tools", () => {
+test("AMY advertises only five account-free read tools", () => {
   const [init, list] = request([{ method: "initialize" }, { method: "tools/list" }]);
   assert.ok(init.capabilities.tools);
-  assert.deepEqual(list.tools.map(t => t.name), [weekly, ads, funnel]);
+  assert.deepEqual(list.tools.map(t => t.name), [weekly, ads, funnel, "amy_morning_inbox", "amy_case_review"]);
   for (const t of list.tools) {
     assert.equal(t.annotations.readOnlyHint, true);
     assert.equal(t.inputSchema.additionalProperties, false);
-    assert.deepEqual(Object.keys(t.inputSchema.properties), t.name === funnel ? ["run"] : ["start","end"]);
+    assert.deepEqual(Object.keys(t.inputSchema.properties), t.name === funnel ? ["run"] :
+      t.name === "amy_case_review" ? ["case_id"] : t.name === "amy_morning_inbox" ? ["start","end","status"] : ["start","end"]);
   }
 });
 
@@ -312,7 +313,9 @@ test("timeout reaps inherited output holders after the CLI dies", () => {
   const mark = join(dir,"orphan.json"), start = Date.now();
   const [result] = request([call(ads)],{FAKE:"orphan",MARK:mark,AMY_TIMEOUT_MS:"1500",TMPDIR:dir,TEMP:dir,TMP:dir});
   const {pid,folder} = JSON.parse(readFileSync(mark));
-  assert.equal(result.reason,"timeout");
+  // Windows can close the inherited pipes before the timer fires on abnormal exit.
+  if (process.platform === "win32") assert.ok(["timeout","cli_failed"].includes(result.reason));
+  else assert.equal(result.reason,"timeout");
   assert.ok(Date.now()-start<7500);
   assert.throws(()=>process.kill(pid,0),{code:"ESRCH"});
   assert.equal(statSync(folder,{throwIfNoEntry:false}),undefined);

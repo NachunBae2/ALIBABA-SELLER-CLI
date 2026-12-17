@@ -1,0 +1,158 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFile, spawnSync } from "node:child_process";
+import { mkdtempSync, writeFileSync, readFileSync, readdirSync, statSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pythonCmd } from "../lib/platform.mjs";
+
+const home = mkdtempSync(join(tmpdir(), "amy-cases-"));
+test.after(() => rmSync(home, { recursive: true, force: true }));
+const cli = join(home, "fixture.mjs");
+const inbox = "amy_morning_inbox", review = "amy_case_review";
+const dates = { start: "2025-01-01", end: "2025-01-07" };
+const case_id = "case_0000000000000001", fresh = "case_0000000000000002";
+const env = { ...process.env, NODE_ENV: "test", SELLER_CLI: cli, AMY_ACCOUNT: "sample",
+  AMY_CUSTOMER: "fixture", AMY_REPORTS: home, AMY_COMPANY_ID: "one", SELLER_OPS_HOME: home };
+writeFileSync(cli, `
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+const a = process.argv.slice(2), mode = process.env.FIXTURE;
+if (a.slice(0,2).join(" ") !== "inquiries list" || !a.includes("--fresh")) process.exit(1);
+if (mode === "deny") process.exit(77);
+if (mode === "error") process.exit(1);
+const folder = a[a.indexOf("--dump-dir")+1];
+writeFileSync(join(folder,"manifest.json"), JSON.stringify({account:mode === "wrong" ? "other" : "sample",
+  pages:[{key:"inquiries",status:"ok",records:1,coverage:[{complete:true}]}]}));
+const row = {inquiry_id:"00123",created_us_pacific:"2025-01-01T00:00-08:00",unread:true,reply_status:1,
+  buyer:"PRIVATE",cid:"PRIVATE",email:"PRIVATE@example.invalid"};
+console.log(JSON.stringify(mode === "missing" ? {} : {inquiries:mode === "zero" ? [] : [row,row,
+  {...row,inquiry_id:"456",unread:false,reply_status:0,created_us_pacific:"2025-01-07T23:59-08:00"},
+  {...row,inquiry_id:"789",created_us_pacific:"2024-12-31T23:59-08:00"}]}));
+`);
+const [exe,...pre] = pythonCmd();
+const seed = spawnSync(exe,[...pre,"-B","-c",`
+from seller_ops.store import Store
+from pathlib import Path
+import os
+with Store("two") as s:
+    pass
+with Store("one") as s:
+    old = "2020-01-01T01:00:00Z"
+    for key in ["phone", "PRIVATE"]:
+        s.put("field", key, {"key": key, "patterns": []})
+    s.put("flow", "f", {"id":"f","name":"PRIVATE","active":True,"version":1,
+        "steps":[{"id":"PRIVATE","kind":"ask_missing"}]})
+    for i in range(1,6):
+        cid = "case_%016d" % i
+        s.put("case",cid,{"id":cid,"status":"open","cid":"PRIVATE","updated_at":old,"created_at":old})
+        if i == 2:
+            continue
+        for num,state in enumerate(["waiting", {1:"waiting",3:"needs_review",4:"completed",5:"waiting"}[i]]):
+            rid = str(i)+str(num)
+            s.put("run",rid,{"id":rid,"case_id":cid,"flow_id":"f","created_at":old,"state":state,
+                "due_at":old,"next_action":"freight_check" if i==3 else "PRIVATE","current_step_id":"PRIVATE",
+                "waiting_for":{"fields":["phone"]},"steps":[{"step_id":"PRIVATE","status":"completed","result":"PRIVATE"}]})
+        if i == 5:
+            s.put("confirmed_order","order",{"case_id":cid})
+with Store("broken") as s:
+    s.cx.execute("DROP TABLE messages")
+with Store("corrupt") as s:
+    db = s.db
+db.write_bytes(b"PRIVATE")
+`],{env,encoding:"utf8"});
+assert.equal(seed.status,0,seed.stderr);
+function call(name,args,extra={}) {
+  return new Promise((resolve,reject) => {
+    const child = execFile(process.execPath,["bin/alibaba-amy-mcp.mjs"],{env:{...env,...extra},timeout:20000},
+      (error,stdout,stderr) => {
+        if (error) return reject(error);
+        try {
+          assert.doesNotMatch(stdout+stderr,/PRIVATE|amy-cases-|ops\.db|fields_present|masked|step_id|due_at|@/);
+          resolve(JSON.parse(JSON.parse(stdout).result.content[0].text));
+        } catch (err) { reject(err); }
+      });
+    child.stdin.end(JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/call",params:{name,arguments:args}})+"\n");
+  });
+}
+function snapshot() {
+  return readdirSync(home,{recursive:true}).sort().map(name => {
+    const path = join(home,name), stat = statSync(path);
+    return [name,stat.mode,stat.mtimeMs,stat.isFile() && readFileSync(path)];
+  });
+}
+
+test("inbox separates Pacific-date inquiries from all outstanding cases",async () => {
+  const {data} = await call(inbox,dates);
+  assert.equal(data.inquiries.count,2);
+  assert.deepEqual(data.inquiries.items.map(r=>[r.inquiry_id,r.reply_status,r.read_status]),
+    [["00123","answered","unread"],["456","unanswered","read"]]);
+  assert.equal(data.cases.count,2);
+  assert.deepEqual(data.cases.counts,{waiting:1,needs_review:1});
+  assert.equal(data.cases.items[0].last_message_at,"2020-01-01T01:00:00Z");
+  assert.equal(data.cases.items[1].next_action,"운임 확인");
+  assert.equal(data.cases.items[1].review_started_at,"2020-01-01T01:00:00Z");
+  assert.deepEqual(data.cases.items[1].overdue,{value:null,reason:"기한 자료 없음"});
+  assert.equal((await call(inbox,{...dates,status:"신규"})).data.cases.state,"filtered");
+  assert.equal((await call(inbox,{...dates,status:"대기"})).data.inquiries.state,"filtered");
+});
+
+test("case detail uses standard fields and kinds, including cases without history",async () => {
+  const {data} = await call(review,{case_id});
+  assert.equal(data.case_id,case_id);
+  assert.deepEqual(data.missing_fields,["phone"]);
+  assert.equal(data.current_stage,"ask_missing");
+  assert.equal(data.waiting_reason,"배송지 답변 대기");
+  assert.deepEqual(data.timeline.map(r=>[r.sequence,r.steps[0].kind]),[[1,"ask_missing"],[2,"ask_missing"]]);
+  assert.deepEqual((await call(review,{case_id:fresh})).data.timeline,[]);
+});
+
+test("company scope, old schemas, missing and damaged files fail closed",async () => {
+  for (const [company,reason] of [["two","case_not_found"],["","configuration_missing"],["../one","configuration_invalid"],
+    ["absent","no_data"],["broken","query_failed"],["corrupt","query_failed"]]) {
+    assert.deepEqual(await call(review,{case_id},{AMY_COMPANY_ID:company}),{success:false,reason});
+  }
+  assert.equal(readdirSync(home).includes("absent"),false);
+});
+
+test("independent failures, unknown data and actual zero are distinct",async () => {
+  for (const [mode,state] of [["deny","permission_denied"],["error","cli_failed"],["wrong","account_mismatch"],["missing","no_data"],["zero","ok"]]) {
+    const {data} = await call(inbox,dates,{FIXTURE:mode});
+    assert.equal(data.inquiries.state,state);
+    assert.equal(data.inquiries.count,mode==="zero" ? 0 : null);
+    assert.equal(data.cases.count,2);
+  }
+  for (const [company,state] of [["","configuration_missing"],["two","ok"],["broken","query_failed"]]) {
+    const {data} = await call(inbox,dates,{AMY_COMPANY_ID:company});
+    assert.equal(data.inquiries.count,2);
+    assert.equal(data.cases.state,state);
+    assert.equal(data.cases.count,company==="two" ? 0 : null);
+  }
+});
+
+test("reject invalid dates, status, IDs and scope overrides",async () => {
+  for (const [name,args] of [[inbox,{...dates,start:"2025-02-30"}],[inbox,{...dates,status:"waiting"}],
+    [inbox,{...dates,account:"other"}],[review,{case_id:""}],[review,{case_id:"00123"}],
+    [review,{case_id,company_id:"two"}],[review,{case_id,path:"."}]]) {
+    assert.match((await call(name,args)).reason,/^(bad_arguments|bad_date)$/);
+  }
+});
+
+test("simultaneous readers leave database files unchanged",async () => {
+  const before = snapshot();
+  const results = await Promise.all([call(review,{case_id}),call(inbox,dates)]);
+  assert.ok(results.every(r=>r.success));
+  assert.deepEqual(snapshot(),before);
+});
+
+test("an exclusive lock fails safely without repair or retries that modify the store", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const lock = new DatabaseSync(join(home,"one","ops.db"));
+  try {
+    lock.exec("BEGIN EXCLUSIVE");
+    assert.deepEqual(await call(review,{case_id}),{success:false,reason:"query_failed"});
+  } finally {
+    lock.close();
+  }
+  assert.equal((await call(review,{case_id})).success,true);
+});
