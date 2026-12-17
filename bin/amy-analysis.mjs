@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import {fileURLToPath} from "node:url";
 import {localJudge} from "../lib/amy/local-judge.mjs";
-import {extract,readDump} from "../lib/amy/reader.mjs";
+import {extractPage,readDumpPage} from "../lib/amy/reader.mjs";
 import {readFile} from "node:fs/promises";
 import {resolve,dirname} from "node:path";
 import {update,ingest,keyOf,success} from "../lib/amy/ledger.mjs";
@@ -26,7 +26,10 @@ export async function analyzeJob(path,{reports=process.env.AMY_REPORTS,expected}
       let rows=job.rows;
       if(job.file||job.dump){
         try{
-          rows=job.dump?await readDump(dir,meta):extract(await read(job.file),meta);
+          const page=job.dump?await readDumpPage(dir,meta):extractPage(await read(job.file),meta);
+          rows=page.rows;
+          meta.complete=page.complete;
+          if(!rows.length&&meta.complete===false)throw Error("조회 실패");
         }catch{
           ingest(db,{...meta,rows:[],state:"조회 실패"});
           db.checkpoint();
