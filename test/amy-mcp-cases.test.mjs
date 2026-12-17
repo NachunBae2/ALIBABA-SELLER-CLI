@@ -23,10 +23,10 @@ if (mode === "deny") process.exit(77);
 if (mode === "error") process.exit(1);
 const folder = a[a.indexOf("--dump-dir")+1];
 writeFileSync(join(folder,"manifest.json"), JSON.stringify({account:mode === "wrong" ? "other" : "sample",
-  pages:[{key:"inquiries",status:"ok",records:1,coverage:[{complete:true}]}]}));
+  pages:[{key:"inquiries",status:"ok",records:1,coverage:[{complete:true,totalRows:mode==="unparsed" ? null : mode==="zero" ? 0 : 4}]}]}));
 const row = {inquiry_id:"00123",created_us_pacific:"2025-01-01T00:00-08:00",unread:true,reply_status:1,
   buyer:"PRIVATE",cid:"PRIVATE",email:"PRIVATE@example.invalid"};
-console.log(JSON.stringify(mode === "missing" ? {} : {inquiries:mode === "zero" ? [] : [row,row,
+console.log(JSON.stringify(mode === "missing" ? {} : {inquiries:["zero","unparsed"].includes(mode) ? [] : [row,row,
   {...row,inquiry_id:"456",unread:false,reply_status:0,created_us_pacific:"2025-01-07T23:59-08:00"},
   {...row,inquiry_id:"789",created_us_pacific:"2024-12-31T23:59-08:00"}]}));
 `);
@@ -87,12 +87,12 @@ test("inbox separates Pacific-date inquiries from all outstanding cases",async (
   assert.equal(data.inquiries.count,2);
   assert.deepEqual(data.inquiries.items.map(r=>[r.inquiry_id,r.reply_status,r.read_status]),
     [["00123","answered","unread"],["456","unanswered","read"]]);
-  assert.equal(data.cases.count,2);
-  assert.deepEqual(data.cases.counts,{waiting:1,needs_review:1});
+  assert.equal(data.cases.count,3);
+  assert.deepEqual(data.cases.counts,{waiting:1,needs_review:1,unstarted:1,failed:0,order_draft:0,quote_draft:0,quote_ready:0});
   assert.equal(data.cases.items[0].last_message_at,"2020-01-01T01:00:00Z");
-  assert.equal(data.cases.items[1].next_action,"운임 확인");
-  assert.equal(data.cases.items[1].review_started_at,"2020-01-01T01:00:00Z");
-  assert.deepEqual(data.cases.items[1].overdue,{value:null,reason:"기한 자료 없음"});
+  assert.equal(data.cases.items.find(r=>r.status==="needs_review").next_action,"운임 확인");
+  assert.equal(data.cases.items.find(r=>r.status==="needs_review").review_started_at,"2020-01-01T01:00:00Z");
+  assert.deepEqual(data.cases.items.find(r=>r.status==="needs_review").overdue,{value:null,reason:"기한 자료 없음"});
   assert.equal((await call(inbox,{...dates,status:"신규"})).data.cases.state,"filtered");
   assert.equal((await call(inbox,{...dates,status:"대기"})).data.inquiries.state,"filtered");
 });
@@ -120,7 +120,7 @@ test("independent failures, unknown data and actual zero are distinct",async () 
     const {data} = await call(inbox,dates,{FIXTURE:mode});
     assert.equal(data.inquiries.state,state);
     assert.equal(data.inquiries.count,mode==="zero" ? 0 : null);
-    assert.equal(data.cases.count,2);
+    assert.equal(data.cases.count,3);
   }
   for (const [company,state] of [["","configuration_missing"],["two","ok"],["broken","query_failed"]]) {
     const {data} = await call(inbox,dates,{AMY_COMPANY_ID:company});
@@ -155,4 +155,70 @@ test("an exclusive lock fails safely without repair or retries that modify the s
     lock.close();
   }
   assert.equal((await call(review,{case_id})).success,true);
+});
+
+function workflow(company) {
+  const result = spawnSync(exe,[...pre,"-B","-c",`
+from seller_ops.service import SellerOps
+import sys
+company = sys.argv[1]
+ops = SellerOps(company)
+def event(body, number=1):
+    return ops.flow_run_event(dict(inquiry_id="a", cid="PRIVATE", message_id=str(number),
+        sender="buyer", timestamp=f"2026-01-0{number}T00:00:00Z", body=body))
+try:
+    if company != "idle":
+        flow = ops.flow_create("PRIVATE")["id"]
+        if company == "freight":
+            ops.flow_step_add(flow, "ask_missing", {"fields":["street","city","postal_code","country","recipient","phone"],
+                "question":"Provide shipping details"})
+            ops.flow_step_add(flow, "wait_for_reply", {"follow_up_after":172800})
+        else:
+            item = dict(name="a", qty=1, unit_price=10)
+            if company != "failure":
+                item["currency"] = "USD"
+            ops.flow_step_add(flow, "create_order_draft", dict(items=[item], currency="USD",
+                shipping_fee=dict(amount=5,currency="USD"), incoterm="FOB", valid_until="2026-02-01",
+                create_quote=company=="quote"))
+        ops.flow_activate(flow)
+    if company == "freight":
+        first = event("Please quote delivery for 3 samples to Toronto, Canada")
+        assert first["run"]["state"] == "waiting"
+        result = event("street: 10 King St, postal code: M5H 1A1, recipient: Ada Buyer, phone: +1 416 555 0100", 2)
+        assert result["run"]["next_action"] == "freight_check"
+    else:
+        result = event("Please send me a price quote for 100 pcs")
+        assert result.get("run", {}).get("state") == {"idle":None,"failure":"failed"}.get(company,"completed")
+    print((result.get("run") or result)["case_id"])
+finally:
+    ops.close()
+`,company],{env,encoding:"utf8"});
+  assert.equal(result.status,0,result.stderr);
+  return result.stdout.trim();
+}
+
+for (const [company,status,action] of [["draft","order_draft","주문 초안 확인"],["quote","quote_ready","견적 확인"],
+  ["failure","failed","처리 실패 — 확인 필요"],["idle","unstarted","미착수"]]) {
+  test("outstanding workflow "+company,async () => {
+    const id = workflow(company);
+    const before = snapshot();
+    const {data:{cases}} = await call(inbox,{...dates,status:"대기"},{AMY_COMPANY_ID:company});
+    assert.deepEqual(snapshot(),before);
+    assert.equal(cases.count,1);
+    assert.equal(Object.values(cases.counts).reduce((a,b)=>a+b,0),1);
+    assert.equal(cases.counts[status],1);
+    assert.equal(cases.items[0].case_id,id);
+    assert.equal(cases.items[0].next_action,action);
+  });
+}
+test("unparsed inquiry response is not a confirmed zero",async () => {
+  const {data} = await call(inbox,dates,{FIXTURE:"unparsed"});
+  assert.equal(data.inquiries.state,"query_failed");
+  assert.equal(data.inquiries.count,null);
+  assert.equal(data.cases.state,"ok");
+});
+test("freight review takes precedence over the following flow step",async () => {
+  const id = workflow("freight");
+  const {data} = await call(review,{case_id:id},{AMY_COMPANY_ID:"freight"});
+  assert.equal(data.current_stage,"freight_check");
 });

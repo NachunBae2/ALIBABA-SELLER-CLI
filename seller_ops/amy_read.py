@@ -56,6 +56,8 @@ class Reader(SellerOps):
 
 
 def action(run, deal):
+    if run.get("state") == "failed" and deal != "order_confirmed":
+        return "처리 실패 — 확인 필요"
     if deal in ACTIONS:
         return ACTIONS[deal]
     if run.get("state") == "needs_review":
@@ -72,17 +74,29 @@ def review_start(run):
 def board(reader):
     latest = {run["case_id"]: run for run in reader.s.list("run")}
     items = {}
-    counts = {"waiting": 0, "needs_review": 0}
+    counts = dict.fromkeys(("waiting", "needs_review", "failed", "unstarted",
+                            "order_draft", "quote_draft", "quote_ready"), 0)
     for row in reader.ops_board()["items"]:
         cid = row["case_id"]
         run = latest.get(cid, {})
         state = run.get("state")
-        if state not in counts or row["deal_stage"] == "order_confirmed":
+        deal = row["deal_stage"]
+        if deal == "order_confirmed":
+            continue
+        if state == "failed":
+            category = "failed"
+        elif deal in ACTIONS:
+            category = deal
+        elif not run:
+            category = "unstarted"
+        elif state in ("waiting", "needs_review"):
+            category = state
+        else:
             continue
         if not CASE.fullmatch(cid):
             raise ValueError()
-        items[cid] = {"case_id": cid, "status": state, "last_message_at": timestamp(row.get("last_message_at")),
-                      "review_started_at": review_start(run), "next_action": action(run, row["deal_stage"]),
+        items[cid] = {"case_id": cid, "status": category, "last_message_at": timestamp(row.get("last_message_at")),
+                      "review_started_at": review_start(run), "next_action": "미착수" if category == "unstarted" else action(run, deal),
                       "overdue": {"value": None, "reason": "기한 자료 없음"}}
     for item in items.values():
         counts[item["status"]] += 1
@@ -116,6 +130,8 @@ def detail(reader, cid):
             steps.append({"sequence": seq, "kind": kind if kind in KINDS_ALLOWED else "unknown",
                           "status": status if status in STATES | {"skipped"} else "unknown",
                           "at": timestamp(step.get("created_at"))})
+        if steps and steps[-1]["status"] in ("waiting", "needs_review") and steps[-1]["kind"] != "unknown":
+            current = steps[-1]["kind"]
         timeline.append({"sequence": index, "status": run["state"] if run["state"] in STATES else "unknown",
                          "at": timestamp(run.get("created_at")), "steps": steps})
     deal = position["deal_stage"]
