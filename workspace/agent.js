@@ -8,6 +8,24 @@
   };
   // Keep raw HTML inert and prevent remote images from loading on render.
   const markdown = window.markdownit({ html: false, breaks: true });
+  if (typeof markdown.parse === 'function') {
+    const parseMarkdown = markdown.parse.bind(markdown);
+    markdown.parse = (source, env) => {
+      const tokens = parseMarkdown(source, env);
+      for (const token of tokens) {
+        if (!token.attrs?.some(attr => attr[0] === 'style')) continue;
+        const style = token.attrs.find(attr => attr[0] === 'style')[1];
+        token.attrs = token.attrs.filter(attr => attr[0] !== 'style');
+        const align = /text-align:\s*(left|center|right)/.exec(style);
+        if (align) {
+          const existing = token.attrs.find(attr => attr[0] === 'class')?.[1] ?? '';
+          token.attrs = token.attrs.filter(attr => attr[0] !== 'class');
+          token.attrs.push(['class', `${existing} md-align-${align[1]}`.trim()]);
+        }
+      }
+      return tokens;
+    };
+  }
   markdown.renderer.rules.image = (tokens, index) => markdown.utils.escapeHtml(tokens[index].content);
   markdown.validateLink = url => /^https?:\/\//i.test(url);
   markdown.renderer.rules.link_open = (tokens, index, options, env, renderer) => {
@@ -93,9 +111,6 @@
     show(bound && interrupted?.account === bound ? interrupted : undefined);
     setInterval(() => post('status').catch(() => {}), 300000);
   }
-  $('menu').onclick = () => $('shade').hidden = false;
-  $('shade').onclick = () => $('shade').hidden = true;
-  document.addEventListener('keydown', e => { if (e.key === 'Escape') $('shade').hidden = true; });
   $('filter').oninput = () => menu();
   $('all').onclick = () => { all = !all; menu(); };
   $('model').onchange = $('effort').onchange = () => {
@@ -130,9 +145,14 @@
       const row = create('div', '', selected === thread ? 'row active' : 'row');
       const button = create('button', title(thread));
       button.onclick = () => {
-        if (thread === selected) { $('shade').hidden = true; return; }
-        $('recent').dispatchEvent(new Event('thread-change'));
-        show(thread);
+        if (thread !== selected) {
+          $('recent').dispatchEvent(new Event('thread-change'));
+          show(thread);
+        } else {
+          if (!$('amy').hidden) $('analysisTab').click();
+          closeDrawer();
+        }
+        setMobileView('amy');
       };
       const rename = create('button', '✎'), remove = create('button', '×');
       rename.setAttribute('aria-label', '이름 변경');
@@ -184,6 +204,15 @@
       };
     }
     return node;
+  }
+  function renderMarkdown(part, source) {
+    if (typeof markdown.render === 'function') part.innerHTML = markdown.render(source);
+    else part.textContent = String(source ?? '');
+    for (const table of part.querySelectorAll?.('table') ?? []) {
+      const box = create('div', '', 'answer-table');
+      table.replaceWith(box);
+      box.append(table);
+    }
   }
   function renderTurn(turn) {
     const article = create('article');
@@ -248,7 +277,9 @@
       } else {
         const source = event.type === 'delta' ? (sources.get(key) || '') + event.text : event.text;
         sources.set(key, source);
-        part.innerHTML = markdown.render(source);
+        renderMarkdown(part, source);
+        const failed = event.type !== 'delta' && /^(응답을 완료하지 못했습니다|기기 연결이 만료되었습니다|이 대화는 현재 연결에서|연결 계정이 다릅니다)/.test(event.text || '');
+        part.classList?.toggle?.('error', failed);
       }
     }
     turn.events.forEach(update);
@@ -269,16 +300,17 @@
   function show(thread, keepDashboard = false) {
     if (!keepDashboard && !$("amy").hidden) window.dispatchEvent(new Event("amy-close"));
     selected = thread;
-    $('shade').hidden = true;
+    closeDrawer();
     if (thread?.account !== undefined) $('account').value = thread.account;
     question.value = '';
     menu();
     log.replaceChildren();
     if (!thread) {
-      const logo = icon('mark');
-      logo.id = 'logo';
-      log.append(logo);
-    } else thread.turns.forEach(renderTurn);
+      $('assistant')?.classList?.add('has-starter');
+    } else {
+      $('assistant')?.classList?.remove('has-starter');
+      thread.turns.forEach(renderTurn);
+    }
     log.scrollTop = log.scrollHeight;
   }
   $('fresh').onclick = () => { question.value = ''; show(); question.focus(); };
@@ -344,7 +376,7 @@
     let done = false;
     function append(entry) {
       const follow = log.scrollHeight - log.clientHeight - log.scrollTop < 70;
-      if (entry.type === 'approval') $('shade').hidden = true;
+      if (entry.type === 'approval') closeDrawer();
       const last = turn.events.at(-1);
       if (last && last.id === entry.id && last.type === 'delta' && entry.type === 'delta') {
         last.text += entry.text;
@@ -424,6 +456,99 @@
       question.focus();
     }
   };
+  function setMobileView(view) {
+    if (typeof document === 'undefined' || !document.body) return;
+    document.body.dataset.mobileView = view;
+    for (const button of document.querySelectorAll('.mobile-nav button')) {
+      button.setAttribute('aria-pressed', String(button.dataset.mobileView === view));
+    }
+  }
+  if (typeof window !== 'undefined') window.setMobileView = setMobileView;
+  const shade = $('shade'), closeMenu = $('closeMenu'), menuButton = $('menu');
+  let drawerFocus = null;
+  function setDrawer(open, restoreFocus = true) {
+    if (!shade) return;
+    const wasOpen = !shade.hidden;
+    if (open === wasOpen) return;
+    shade.hidden = !open;
+    const sidebar = document.querySelector?.('aside');
+    const mainEl = document.querySelector?.('main');
+    if (open) {
+      drawerFocus = document.activeElement || menuButton;
+      sidebar?.setAttribute?.('role', 'dialog');
+      sidebar?.setAttribute?.('aria-modal', 'true');
+      mainEl?.setAttribute?.('inert', '');
+      closeMenu?.focus?.();
+    } else {
+      sidebar?.removeAttribute?.('role');
+      sidebar?.removeAttribute?.('aria-modal');
+      mainEl?.removeAttribute?.('inert');
+      const target = drawerFocus && drawerFocus.isConnected !== false ? drawerFocus : menuButton;
+      if (restoreFocus) target?.focus?.();
+      drawerFocus = null;
+    }
+  }
+  function openDrawer() { setDrawer(true); }
+  function closeDrawer(restoreFocus = true) { setDrawer(false, restoreFocus); }
+  function trapDrawerFocus(event) {
+    if (event.key !== 'Tab' || !shade || shade.hidden) return;
+    const sidebar = document.querySelector?.('aside');
+    if (!sidebar) return;
+    const list = [...sidebar.querySelectorAll('button, a[href], input, select, textarea, summary, [tabindex]:not([tabindex="-1"])')]
+      .filter(node => !node.disabled && !node.hidden && node.getClientRects?.().length);
+    if (!list.length) { event.preventDefault?.(); closeMenu?.focus?.(); return; }
+    const first = list[0], last = list.at(-1), active = document.activeElement;
+    if (!sidebar.contains?.(active)) {
+      event.preventDefault?.();
+      (event.shiftKey ? last : first).focus?.();
+    } else if (event.shiftKey && active === first) {
+      event.preventDefault?.();
+      last.focus?.();
+    } else if (!event.shiftKey && active === last) {
+      event.preventDefault?.();
+      first.focus?.();
+    }
+  }
+  if (typeof window !== 'undefined') window.closeDrawer = closeDrawer;
+  if (menuButton) menuButton.onclick = openDrawer;
+  if (closeMenu) closeMenu.onclick = closeDrawer;
+  if (shade) shade.onclick = closeDrawer;
+  document.addEventListener?.('keydown', event => {
+    if (event.key === 'Escape' && shade && !shade.hidden) { event.preventDefault?.(); closeDrawer(); return; }
+    trapDrawerFocus(event);
+  });
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    const drawerQuery = window.matchMedia('(max-width: 1040px)');
+    drawerQuery.addEventListener?.('change', event => { if (!event.matches) closeDrawer(false); });
+  }
+  for (const button of document.querySelectorAll('.mobile-nav button')) {
+    button.onclick = () => {
+      const view = button.dataset.mobileView;
+      if (!$('amy').hidden) $('analysisTab').click();
+      if (view === 'insights') {
+        setMobileView('insights');
+        if ($('amy').hidden) $('analysisTab').click();
+      } else {
+        setMobileView(view);
+      }
+    };
+  }
+  for (const button of document.querySelectorAll('#starter button[data-prompt]')) {
+    button.onclick = () => {
+      if (question.disabled) return;
+      setMobileView('amy');
+      question.value = button.dataset.prompt;
+      controls();
+      question.form.requestSubmit();
+    };
+  }
+  if ($('fresh')) {
+    const freshClick = $('fresh').onclick;
+    $('fresh').onclick = () => {
+      setMobileView('amy');
+      freshClick?.();
+    };
+  }
   controls();
   status().catch(() => { $('notice').textContent = '연결이 만료되었습니다. Amy를 다시 열어 주세요.'; });
 })();

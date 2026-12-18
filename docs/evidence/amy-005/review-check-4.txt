@@ -1,0 +1,13 @@
+[4차 검수 반영 확인 — before 7e56eaf7 → after]
+1 바이어 스크리닝 겹침
+before screening-360 {"rows":20,"overlapRows":20,"overflow":0}
+before screening-390 {"rows":20,"overlapRows":20,"overflow":0}
+after  screening-360 {"rows":20,"overlapRows":0,"overflow":0}
+after  screening-390 {"rows":20,"overlapRows":0,"overflow":0}
+390 760 820 1440: browser test overlapRows=0, overflow=0 (test/amy-review4-browser.test.mjs)
+2 최초 분석 중복 버튼
+before new-390 {"analyzeButtons":2,"top":1,"card":1}
+after  new-390 {"analyzeButtons":1,"top":0,"card":1}
+3 markdown.render 없을 때
+part.textContent로 폴백(agent.js:209)
+시험: before amy-review4-browser fail(360px overlap 20행 L0조회 날짜×100점) → after 1/1 pass

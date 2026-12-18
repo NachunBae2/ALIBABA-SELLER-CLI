@@ -1,7 +1,8 @@
 import {routeLabels,routeGroups,filterRoutes,menus,salesTabs,has,countries,monthlyCharts,screeningIdentity} from "./amy-view.js";
 
 const $=id=>document.getElementById(id);
-const root=$("amy"),tab=$("analysisTab"),account=$("account");
+const root=$("amy"),tab=$("analysisTab"),account=$("account"),home=$("home");
+let homeLabel=null;
 function el(tag,cls,...children){
   const node=document.createElement(tag);
   if(cls)node.className=cls;
@@ -26,10 +27,20 @@ function select(title,values,value,fn){
 }
 const panel=(title,...children)=>el("section","sheet",h(title),...children);
 const fold=(title,...children)=>el("details","",el("summary","",title),...children);
+function stateCard({title,description,icon="!",tone="info",actions=[],alert=false}){
+  const card=div("amy-state-card"+(tone==="error"?" is-error":""),el("span","amy-state-icon",icon),h(title),
+    description?hint(description):null,actions.length?div("amy-state-actions",...actions):null);
+  if(alert)card.setAttribute("role","alert");
+  return card;
+}
 const fmt=x=>x==null||x===""?"—":typeof x==="number"?Number(x.toFixed(3)).toLocaleString("ko-KR"):String(x);
 function table(headers,rows){
   const line=(cells,tag)=>el("tr","",cells.map(x=>el(tag,"",x instanceof Node?x:fmt(x))));
-  return div("scroll",el("table","",el("thead","",line(headers,"th")),el("tbody","",rows.map(r=>line(r,"td")))));
+  const box=div("scroll",el("table","",el("thead","",line(headers,"th")),el("tbody","",rows.map(r=>line(r,"td")))));
+  box.tabIndex=0;
+  box.setAttribute("role","region");
+  box.setAttribute("aria-label","가로로 스크롤 가능한 표 · "+headers.slice(0,3).join(" · "));
+  return box;
 }
 const rate=(n,total)=>hint(total?" ("+Number((100*n/total).toFixed(1))+"%)":" (—)");
 const dist=values=>Object.entries(Object.groupBy(values,x=>x??"미확인")).map(([k,v])=>k+" "+v.length).join(" · ");
@@ -48,24 +59,38 @@ function close(){
   root.dispatchEvent(new Event("amy-visibility"));
   root.replaceChildren();
   $("title").hidden=false;
-  tab.textContent="대시보드";
+  tab.textContent="인사이트";
   tab.setAttribute("aria-pressed","false");
+  if(home && homeLabel!=null){home.textContent=homeLabel;homeLabel=null;}
+  root.setAttribute("aria-busy","false");
+  window.setMobileView?.("work");
 }
 window.addEventListener("amy-close",close);
 tab.onclick=()=>root.hidden?load():close();
 account.addEventListener("amy-bound",()=>{if(!root.hidden)load();});
 async function load(selected,refresh=false){
   const token=++version;
+  if(home && homeLabel==null){homeLabel=home.textContent;home.textContent="인사이트";}
   root.hidden=false;
   root.dispatchEvent(new Event("amy-visibility"));
   $("title").hidden=true;
-  tab.textContent="결과로";
+  tab.textContent="업무로";
   tab.setAttribute("aria-pressed","true");
-  root.replaceChildren(h(refresh?"비공개 자료 분석 중…":"분석 결과 조회 중…"));
+  window.setMobileView?.("insights");
+  root.setAttribute("aria-busy","true");
+  root.replaceChildren(div("amy-loading",h(refresh?"비공개 자료 분석 중…":"분석 결과 조회 중…"),
+    div("skeleton-row"),div("skeleton-row"),div("skeleton-row")));
   root.scrollTop=0;
   country="";shipping="전체";
   if(!account.value || account.amyBound!==account.value){
-    root.replaceChildren(h(account.value?"계정 선택 확인 중…":"계정을 먼저 고르세요."));
+    const mismatch=Boolean(account.value);
+    root.replaceChildren(stateCard({
+      icon:"!", tone:mismatch?"error":"info",
+      title:mismatch?"연결 계정을 확인하세요":"계정을 먼저 고르세요",
+      description:mismatch?"선택한 계정이 Amy 연결 계정과 다릅니다. 상단에서 연결된 계정을 선택하세요.":"상단에서 셀러 계정을 선택하면 분석 결과를 불러옵니다.",
+      actions:[button("계정 선택",()=>{if(account.disabled)return;account.focus?.();try{account.showPicker?.();}catch{}},"primary")]
+    }));
+    root.setAttribute("aria-busy","false");
     return;
   }
   try{
@@ -80,20 +105,36 @@ async function load(selected,refresh=false){
     if(token!==version)return;
     run=snapshot;
     if(!run.confirmed){
-      const label={new:"첫 분석을 실행하세요.",running:"분석 진행 중",failed:"연결 불가 · 작업 설정과 원본을 확인하세요."};
-      root.replaceChildren(controls(),panel("분석",label[run.state]??"분석 대기",
-        run.state==="running"?button("결과 다시 조회",()=>load(customer)):null));
+      const failed=run.state==="failed", running=run.state==="running";
+      const titles={new:"첫 분석을 실행하세요.",running:"분석 진행 중",failed:"연결 불가 · 작업 설정과 원본을 확인하세요."};
+      const descriptions={new:"아직 분석 결과가 없습니다. 분석을 실행하면 결과를 여기에 표시합니다.",running:"판매 흐름과 바이어 신호를 분석하고 있습니다. 잠시 후 다시 조회해 주세요.",failed:"분석 작업 설정과 원본 데이터 연결을 확인한 뒤 다시 실행해 주세요."};
+      const actions=running?[button("결과 다시 조회",()=>load(customer),"primary")]:failed?[button("다시 조회",()=>load(customer),"primary")]:run.state==="new"?[(()=>{const analyze=button("분석 실행",()=>load(customer,true),"primary");analyze.disabled=!run.canRefresh;return analyze;})()]:[];
+      root.replaceChildren(controls(),stateCard({
+        icon:"!", tone:failed?"error":"info", alert:failed,
+        title:titles[run.state]??"분석 대기",
+        description:descriptions[run.state]??"분석 결과를 기다리고 있습니다.",
+        actions
+      }));
     }else render();
+    root.setAttribute("aria-busy","false");
   }catch{
-    if(token===version)root.replaceChildren(h(refresh?"연결 불가 · 작업 설정과 원본을 확인하세요.":"계정 선택 또는 분석 결과 연결 필요"),
-      customers?.includes(selected)?select("고객사",customers,selected,load):"",
-      refresh?button("분석 다시 실행",()=>load(selected,true)):"");
+    if(token===version){
+      const title=refresh?"연결 불가 · 작업 설정과 원본을 확인하세요.":"계정 선택 또는 분석 결과 연결 필요";
+      const description=refresh?"분석 작업 설정과 원본 데이터 연결을 확인한 뒤 다시 실행해 주세요.":"계정 연결과 네트워크를 확인한 뒤 다시 조회해 주세요.";
+      const actions=[
+        customers?.includes(selected)?select("고객사",customers,selected,load):null,
+        refresh?button("분석 다시 실행",()=>load(selected,true),"primary"):button("다시 조회",()=>load(selected),"primary")
+      ].filter(Boolean);
+      root.replaceChildren(stateCard({icon:"!",tone:"error",alert:true,title,description,actions}));
+      root.setAttribute("aria-busy","false");
+    }
   }
 }
 function detail(group,title){
+  const previous=document.activeElement;
   const box=el("dialog","",div("actions",h(title+" · "+group.length+"명"),button("닫기",()=>box.close())),
     group.map(m=>buyer(m,true)));
-  box.onclose=()=>box.remove();
+  box.onclose=()=>{box.remove();previous?.focus?.();};
   root.append(box);
   box.showModal();
 }
@@ -330,7 +371,18 @@ function marketing(){
   }
   const columns=["노출","클릭","방문","일별 방문자 합","문의 건","채팅 건","문의자","채팅 인원","연결 인원","유효","구매","미연결 건","미연결 인원","비용","CTR","CPC","문의자 단가","연결률","유효 단가","구매 단가"];
   const values=a=>[a.impressions,a.clicks,a.visits,a.dailyVisitors,a.inquiries,a.chats,a.inquirers,a.chatters,a.people,a.qualified,a.purchases,a.unlinked,a.unlinkedPeople,a.cost,a.ctr,a.cpc,a.cpi,a.linked,a.cpq,a.cpp];
-  return [hint("채널별 집계와 회원 연결 구간 분리 · 비용은 통화 최소 단위 · 방문자 일별 합은 기간 고유 인원과 다름"),
+  const groups=routeGroups(data.routeBuyers,data.routeTotals);
+  const routeRows=groups?Object.fromEntries(groups.map(g=>[g.route,g])):null;
+  const funnelSummary=el("section","sheet",
+    div("sheet-head",h("요약 수치"),el("span","mock-tag","모의 데이터")),
+    hint("채널별 집계와 회원 연결 구간을 분리한 요약입니다. 카드 수치는 모의 데이터 기준입니다."),
+    div("funnel-summary",["inquiry","message_guide","rfq"].map(route=>{
+      const g=routeRows?.[route];
+      const value=route==="rfq"&&!run.quotes?.collected?"미수집":g?fmt(g.buyers)+"명":"미확인";
+      return div("funnel-card",hint(routeLabels[route]),el("b","",value));
+    })));
+  return [funnelSummary,
+    hint("채널별 집계와 회원 연결 구간 분리 · 비용은 통화 최소 단위 · 방문자 일별 합은 기간 고유 인원과 다름"),
     ...run.channels.map(c=>{
       const groups=data.ads.filter(a=>a.channel===c);
       return panel(c,groups.length?groups.map(a=>div("",hint([a.from,a.to,a.currency,a.zone,a.level??"전체",a.partialRank?"부분 순위":""].map(fmt).join(" · ")),
@@ -340,7 +392,7 @@ function marketing(){
 }
 function metrics(){
   const r=run.response;
-  return panel("지표와 근거",hint("금액은 통화 최소 단위 · 미대조 "+run.unmatched.length+"건"),
+  return el("section","sheet",div("sheet-head",h("지표와 근거"),el("span","mock-tag","모의 데이터")),hint("금액은 통화 최소 단위 · 미대조 "+run.unmatched.length+"건"),
     run.catalog.map(c=>fold(c.title+"   "+Object.entries(data.values).filter(([k])=>k.split(" ").includes(c.key)).map(([k,v])=>k.replace(c.key,"")+" "+fmt(v)).join(" / "),
       div("",c.scope+" · "+c.formula),div("",c.source+" · "+c.caution+" · "+c.next),
       c.key==="median"?table(["첫 질문","질문 사건","답변 사건","분","답변","미해결"],r.samples.map(s=>[s.start,s.questions.map(k=>k.slice(0,8)).join(", "),s.reply.slice(0,8),s.minutes,s.answered.join(),s.missing.join()])):
@@ -352,6 +404,7 @@ function metrics(){
 function controls(){
   const refresh=button(run.confirmed?"분석 갱신":"분석 실행",()=>load(customer,true),"refresh");
   refresh.disabled=!run.canRefresh || run.state==="running";
+  const showRefresh=run.confirmed || run.state!=="new";
   const choose=(label,next,active)=>{
     const b=button(label,()=>{index=next;render();root.scrollTop=0;},active?"chosen":"");
     b.setAttribute("aria-pressed",String(active));
@@ -361,7 +414,7 @@ function controls(){
   const nav=el("nav","primary-menu",choose(menus[0],0,index!==2),choose(menus[1],2,index===2));
   nav.setAttribute("aria-label","분석 메뉴");
   const tabs=index===2?null:div("tabs",salesTabs.map((name,i)=>choose(name,i,index===i)));
-  return div("analysis-header",div("actions",nav,div("job-controls",select("고객사",customers,customer,load),refresh)),tabs);
+  return div("analysis-header",div("actions",nav,div("job-controls",select("고객사",customers,customer,load),showRefresh?refresh:null)),tabs);
 }
 const routeReasons={
   buyer_inquiry:"바이어 문의",buyer_message:"바이어 직접 발신",order:"주문",official_contact:"기타 공식 접점",
@@ -382,7 +435,7 @@ function routePanel(){
   const q=run.quotes,rows=data.routeBuyers;
   if(!rows||!q)return hint("RFQ 견적 이력 미수집 · 재분석 필요");
   const groups=routeGroups(rows,data.routeTotals);
-  const summary=panel("최초 유입 경로");
+  const summary=el("section","sheet",div("sheet-head",h("최초 유입 경로"),el("span","mock-tag","모의 데이터")));
   const result=(n,total)=>fmt(n)+" ("+(total?Number((100*n/total).toFixed(1))+"%":"—")+")";
   if(!groups)summary.append(h("합계 불일치"));
   else summary.append(table(["경로","고유 바이어","유효 (비율)","실구매 (비율)","유효 미판정"],groups.map(g=>
@@ -414,7 +467,7 @@ function routePanel(){
     if(window.innerWidth<640){
       const cards=filtered.map(r=>{
         const card=fold(r.id+" · "+routeLabels[r.route],routeReason(r.reason),routeEvidence(r));
-        card.style.cssText="white-space:normal;overflow-wrap:anywhere;text-align:left";
+        card.className="route-card";
         return [card];
       });
       list.replaceChildren(table(["바이어 · 경로 및 근거"],cards));

@@ -1,0 +1,24 @@
+[3차 검수 반영 확인 — before c775692d → after 작업본]
+1 resize 820→1440
+before resize-open {"inert":true,"role":"dialog","modal":"true","hidden":false,"active":"menu"}
+before resize-1440 {"inert":true,"role":"dialog","modal":"true","hidden":false,"active":"BODY"}
+after  resize-open {"inert":true,"role":"dialog","modal":"true","hidden":false,"active":"closeMenu"}
+after  resize-1440 {"inert":false,"role":null,"modal":null,"hidden":true,"active":"BODY"}
+2 390 같은 대화 재선택
+before {"view":"amy","amyHidden":false,"assistant":"none","shadeHidden":true}
+after  {"view":"amy","amyHidden":true,"assistant":"flex","shadeHidden":true}
+3 820 드로어 포커스·Tab
+before {"active":"menu","closeW":0,"closeDisplay":"none","inAside":false,"tabStay":"30/40"}
+after  {"active":"closeMenu","closeW":40,"closeDisplay":"flex","inAside":true,"tabStay":"40/40"}
+4 답변 표
+before 390 {"tableDisplay":"block","ths":[69,39],"sumTh":108,"tableW":366}
+after  390 {"tableDisplay":"table","ths":[232,132],"sumTh":364,"tableW":364}
+after  820 {"tableDisplay":"table","ths":[503,287],"sumTh":790,"tableW":790}
+after 1440 {"tableDisplay":"table","ths":[235,134],"sumTh":369,"tableW":369}
+after wide-scroll 20열: 390 scroll=590/client=364 overflow=true; 1440 scroll=590/client=369 overflow=true
+5 상태 카드
+before insights-failed {"card":false,"title":"분석","role":null,"busy":"false"}
+after  insights-failed {"card":true,"icon":"!","title":"연결 불가 · 작업 설정과 원본을 확인하세요.","desc":"분석 작업 설정과 원본 데이터 연결을 확인한 뒤 다시 실행해 주세요.","primary":"다시 조회","role":"alert","busy":"false"}
+6 계정 없음 showPicker: 계정 선택 클릭 pageerror 0 (amy-review-browser.test)
+7 CSP: before total=7 csp=6 inlineStyleAttrs=3 / after total=1(favicon 404) csp=0 inlineStyleAttrs=0
+시험: before amy-review3-browser 0/3 fail, after 4/4 pass; 기존 review-browser 4/4 pass
