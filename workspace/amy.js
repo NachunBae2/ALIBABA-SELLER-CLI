@@ -88,7 +88,7 @@ async function load(selected,refresh=false){
       icon:"!", tone:mismatch?"error":"info",
       title:mismatch?"연결 계정을 확인하세요":"계정을 먼저 고르세요",
       description:mismatch?"선택한 계정이 Amy 연결 계정과 다릅니다. 상단에서 연결된 계정을 선택하세요.":"상단에서 셀러 계정을 선택하면 분석 결과를 불러옵니다.",
-      actions:[button("계정 선택",()=>{account.focus?.();account.showPicker?.();},"primary")]
+      actions:[button("계정 선택",()=>{if(account.disabled)return;account.focus?.();try{account.showPicker?.();}catch{}},"primary")]
     }));
     root.setAttribute("aria-busy","false");
     return;
@@ -105,9 +105,16 @@ async function load(selected,refresh=false){
     if(token!==version)return;
     run=snapshot;
     if(!run.confirmed){
-      const label={new:"첫 분석을 실행하세요.",running:"분석 진행 중",failed:"연결 불가 · 작업 설정과 원본을 확인하세요."};
-      root.replaceChildren(controls(),panel("분석",label[run.state]??"분석 대기",
-        run.state==="running"?button("결과 다시 조회",()=>load(customer)):null));
+      const failed=run.state==="failed", running=run.state==="running";
+      const titles={new:"첫 분석을 실행하세요.",running:"분석 진행 중",failed:"연결 불가 · 작업 설정과 원본을 확인하세요."};
+      const descriptions={new:"아직 분석 결과가 없습니다. 분석을 실행하면 결과를 여기에 표시합니다.",running:"판매 흐름과 바이어 신호를 분석하고 있습니다. 잠시 후 다시 조회해 주세요.",failed:"분석 작업 설정과 원본 데이터 연결을 확인한 뒤 다시 실행해 주세요."};
+      const actions=running?[button("결과 다시 조회",()=>load(customer),"primary")]:failed?[button("다시 조회",()=>load(customer),"primary")]:run.state==="new"?[(()=>{const analyze=button("분석 실행",()=>load(customer,true),"primary");analyze.disabled=!run.canRefresh;return analyze;})()]:[];
+      root.replaceChildren(controls(),stateCard({
+        icon:"!", tone:failed?"error":"info", alert:failed,
+        title:titles[run.state]??"분석 대기",
+        description:descriptions[run.state]??"분석 결과를 기다리고 있습니다.",
+        actions
+      }));
     }else render();
     root.setAttribute("aria-busy","false");
   }catch{

@@ -145,6 +145,8 @@ test("review insights states clear busy and render alert card with current path"
     const base = server.url.split("#")[0];
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await context.newPage();
+    const pageErrors = [];
+    page.on("pageerror", error => pageErrors.push(String(error)));
     await page.route("**/*", route => {
       const url = route.request().url();
       if (!url.startsWith(base)) return route.abort();
@@ -157,13 +159,13 @@ test("review insights states clear busy and render alert card with current path"
       await page.waitForSelector("#home");
       await page.click("#analysisTab");
       await page.waitForSelector("#amy .amy-state-card");
-      await check(page);
+      await check(page, pageErrors);
     } finally {
       await context.close();
       server.proc.kill("SIGKILL");
     }
   }
-  await runCase({ status: true }, async page => {
+  await runCase({ status: true }, async (page, pageErrors) => {
     const empty = await page.evaluate(() => {
       const card = document.querySelector("#amy .amy-state-card");
       return {
@@ -179,6 +181,8 @@ test("review insights states clear busy and render alert card with current path"
     assert.equal(empty.title, "계정을 먼저 고르세요");
     assert.ok(empty.icon && empty.description && empty.primary);
     assert.equal(empty.role, null);
+    await page.click("#amy .primary");
+    assert.deepEqual(pageErrors, []);
   });
   await runCase({ error: true }, async page => {
     const error = await page.evaluate(() => {

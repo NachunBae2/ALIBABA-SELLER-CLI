@@ -8,6 +8,24 @@
   };
   // Keep raw HTML inert and prevent remote images from loading on render.
   const markdown = window.markdownit({ html: false, breaks: true });
+  if (typeof markdown.parse === 'function') {
+    const parseMarkdown = markdown.parse.bind(markdown);
+    markdown.parse = (source, env) => {
+      const tokens = parseMarkdown(source, env);
+      for (const token of tokens) {
+        if (!token.attrs?.some(attr => attr[0] === 'style')) continue;
+        const style = token.attrs.find(attr => attr[0] === 'style')[1];
+        token.attrs = token.attrs.filter(attr => attr[0] !== 'style');
+        const align = /text-align:\s*(left|center|right)/.exec(style);
+        if (align) {
+          const existing = token.attrs.find(attr => attr[0] === 'class')?.[1] ?? '';
+          token.attrs = token.attrs.filter(attr => attr[0] !== 'class');
+          token.attrs.push(['class', `${existing} md-align-${align[1]}`.trim()]);
+        }
+      }
+      return tokens;
+    };
+  }
   markdown.renderer.rules.image = (tokens, index) => markdown.utils.escapeHtml(tokens[index].content);
   markdown.validateLink = url => /^https?:\/\//i.test(url);
   markdown.renderer.rules.link_open = (tokens, index, options, env, renderer) => {
@@ -130,7 +148,10 @@
         if (thread !== selected) {
           $('recent').dispatchEvent(new Event('thread-change'));
           show(thread);
-        } else closeDrawer();
+        } else {
+          if (!$('amy').hidden) $('analysisTab').click();
+          closeDrawer();
+        }
         setMobileView('amy');
       };
       const rename = create('button', '✎'), remove = create('button', '×');
@@ -183,6 +204,14 @@
       };
     }
     return node;
+  }
+  function renderMarkdown(part, source) {
+    part.innerHTML = typeof markdown.render === 'function' ? markdown.render(source) : String(source ?? '');
+    for (const table of part.querySelectorAll?.('table') ?? []) {
+      const box = create('div', '', 'answer-table');
+      table.replaceWith(box);
+      box.append(table);
+    }
   }
   function renderTurn(turn) {
     const article = create('article');
@@ -247,7 +276,7 @@
       } else {
         const source = event.type === 'delta' ? (sources.get(key) || '') + event.text : event.text;
         sources.set(key, source);
-        part.innerHTML = markdown.render(source);
+        renderMarkdown(part, source);
         const failed = event.type !== 'delta' && /^(응답을 완료하지 못했습니다|기기 연결이 만료되었습니다|이 대화는 현재 연결에서|연결 계정이 다릅니다)/.test(event.text || '');
         part.classList?.toggle?.('error', failed);
       }
@@ -436,7 +465,7 @@
   if (typeof window !== 'undefined') window.setMobileView = setMobileView;
   const shade = $('shade'), closeMenu = $('closeMenu'), menuButton = $('menu');
   let drawerFocus = null;
-  function setDrawer(open) {
+  function setDrawer(open, restoreFocus = true) {
     if (!shade) return;
     const wasOpen = !shade.hidden;
     if (open === wasOpen) return;
@@ -454,19 +483,43 @@
       sidebar?.removeAttribute?.('aria-modal');
       mainEl?.removeAttribute?.('inert');
       const target = drawerFocus && drawerFocus.isConnected !== false ? drawerFocus : menuButton;
-      target?.focus?.();
+      if (restoreFocus) target?.focus?.();
       drawerFocus = null;
     }
   }
   function openDrawer() { setDrawer(true); }
-  function closeDrawer() { setDrawer(false); }
+  function closeDrawer(restoreFocus = true) { setDrawer(false, restoreFocus); }
+  function trapDrawerFocus(event) {
+    if (event.key !== 'Tab' || !shade || shade.hidden) return;
+    const sidebar = document.querySelector?.('aside');
+    if (!sidebar) return;
+    const list = [...sidebar.querySelectorAll('button, a[href], input, select, textarea, summary, [tabindex]:not([tabindex="-1"])')]
+      .filter(node => !node.disabled && !node.hidden && node.getClientRects?.().length);
+    if (!list.length) { event.preventDefault?.(); closeMenu?.focus?.(); return; }
+    const first = list[0], last = list.at(-1), active = document.activeElement;
+    if (!sidebar.contains?.(active)) {
+      event.preventDefault?.();
+      (event.shiftKey ? last : first).focus?.();
+    } else if (event.shiftKey && active === first) {
+      event.preventDefault?.();
+      last.focus?.();
+    } else if (!event.shiftKey && active === last) {
+      event.preventDefault?.();
+      first.focus?.();
+    }
+  }
   if (typeof window !== 'undefined') window.closeDrawer = closeDrawer;
   if (menuButton) menuButton.onclick = openDrawer;
   if (closeMenu) closeMenu.onclick = closeDrawer;
   if (shade) shade.onclick = closeDrawer;
   document.addEventListener?.('keydown', event => {
-    if (event.key === 'Escape' && shade && !shade.hidden) { event.preventDefault?.(); closeDrawer(); }
+    if (event.key === 'Escape' && shade && !shade.hidden) { event.preventDefault?.(); closeDrawer(); return; }
+    trapDrawerFocus(event);
   });
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    const drawerQuery = window.matchMedia('(max-width: 1040px)');
+    drawerQuery.addEventListener?.('change', event => { if (!event.matches) closeDrawer(false); });
+  }
   for (const button of document.querySelectorAll('.mobile-nav button')) {
     button.onclick = () => {
       const view = button.dataset.mobileView;
