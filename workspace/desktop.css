@@ -97,3 +97,25 @@ body { font-family:Pretendard,-apple-system,BlinkMacSystemFont,"Apple SD Gothic 
   #confirm { margin:8px; padding:12px }
   #confirm p { margin:4px 0 }
 }
+.brief { font-variant-numeric:tabular-nums }
+.brief h2 { margin:24px 0 16px; font-size:19px; line-height:1.45; word-break:keep-all }
+.brief dl { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin:0 0 24px }
+.brief dl div { background:var(--side); border-radius:12px; padding:14px }
+.brief dl div:first-child { background:var(--tint); color:var(--accent) }
+.brief dt { font-size:13px }
+.brief dd { margin:4px 0 0; font-weight:650; font-size:clamp(16px,1.45vw,23px); line-height:1.35 }
+.brief caption { text-align:left; padding:12px; font-size:15px; font-weight:650 }
+.brief tbody th { background:none; color:inherit; font-weight:500; font-size:inherit }
+.brief tr:last-child th[scope=row] { border-bottom:0 }
+.brief tr>:not(:first-child) { text-align:right }
+.brief details { margin-top:12px }
+@media(max-width:1200px) {
+  .brief dl { grid-template-columns:repeat(2,1fr); margin-bottom:16px }
+  .brief dl div { padding:9px 12px }
+  .brief dd { margin-top:0; font-size:18px }
+}
+@media(max-width:760px) {
+  #work .brief h2 { font-size:16px; margin-bottom:12px }
+  #work .brief :is(td,th) { padding:5px 10px; font-size:12px; white-space:normal; word-break:keep-all }
+  .brief caption { padding:8px 10px; font-size:14px }
+}

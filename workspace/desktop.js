@@ -64,6 +64,79 @@ function display(data) {
   box.append(table);
   return box;
 }
+const number = new Intl.NumberFormat("ko-KR",{maximumFractionDigits:4});
+const percent = new Intl.NumberFormat("ko-KR",{style:"percent",maximumFractionDigits:2});
+function amount(value, unit) {
+  return Number.isFinite(value) ? number.format(value)+unit : "미확인";
+}
+function report(name, data) {
+  const section = el("section",null,"brief");
+  const m = data.metrics;
+  let conclusion, cards, caption, columns, rows;
+  if (name === "amy_ads_review") {
+    const {requested_dates,covered_dates,missing_date_reasons=[]} = data.coverage;
+    const collected = new Set(covered_dates);
+    const inquiries = amount(m.inquiries.value,"건");
+    conclusion = requested_dates.length+"일 중 "+collected.size+"일 수집 · 광고 문의 "+inquiries;
+    cards = [["광고 문의",inquiries],["광고비",amount(m.spend.value," "+m.spend.currency)],
+      ["전환",amount(m.conversions.value,"건")],["전환율",Number.isFinite(m.conversion_rate.value) ? percent.format(m.conversion_rate.value) : "미확인"]];
+    caption = "날짜별 수집 현황";
+    columns = ["날짜","상태"];
+    rows = requested_dates.map(date => {
+      const reason = missing_date_reasons.find(item=>item.date===date)?.reason;
+      return [date,collected.has(date) ? "수집 완료" : reason==="after_server_range" ? "미수집 · 집계 전" :
+        reason==="no_raw_rows" ? "미수집 · 원본 없음" : "미수집"];
+    });
+  } else if (name === "amy_weekly_brief") {
+    const inquiries = amount(m.new_inquiries.value,"건"), orders = amount(m.orders.value,"건");
+    conclusion = data.period.days+"일간 신규 문의 "+inquiries+" · 주문 "+orders;
+    cards = [["신규 문의",inquiries],["채팅",amount(m.tm_chats.value,"건")],["주문",orders],
+      ["광고비",amount(m.ad_spend.value," "+m.ad_spend.currency)]];
+    caption = "주간 집계 기준";
+    columns = ["지표","집계","기준"];
+    rows = [["방문자",amount(m.visitors.value,"명"),m.visitors.basis],
+      ...cards.map(([label,value])=>[label,value,value==="미확인" ? "자료 부족" : "기간 합계"])];
+  } else {
+    if (!data.stages?.length) {
+      const states = {new:"아직 분석 결과가 없습니다.",running:"판매 흐름을 분석 중입니다.",failed:"분석에 실패했습니다."};
+      return el("p",states[data.state] ?? "표시할 판매 단계가 없습니다.");
+    }
+    const people = stage => amount(stage.count,"명")+(stage.complete===false && stage.count!=null ? " 이상" : "");
+    cards = data.stages.filter(s=>["유입","대화 진전","주문서","샘플 판매"].includes(s.name)).map(s=>[s.name,people(s)]);
+    conclusion = cards.filter(([label])=>label==="유입" || label==="주문서").map(pair=>pair.join(" ")).join(" · ");
+    if (data.state==="부분 결과" || data.stages.some(s=>s.complete===false)) conclusion += " · 부분 결과";
+    caption = "단계별 인원";
+    columns = ["단계","인원","확인 상태"];
+    rows = data.stages.map(s=>[s.name,people(s),s.complete===false ? s.reason || "미확인" : "확인 완료"]);
+  }
+  const metrics = el("dl");
+  for (const [label,value] of cards) {
+    const item = el("div");
+    item.append(el("dt",label),el("dd",value));
+    metrics.append(item);
+  }
+  const box = el("div",null,"result-table"), table = el("table");
+  table.append(el("caption",caption));
+  const head = el("thead"), header = el("tr"), body = el("tbody");
+  for (const label of columns) {
+    const th = el("th",label);
+    th.scope = "col";
+    header.append(th);
+  }
+  head.append(header);
+  for (const [label,...values] of rows) {
+    const row = el("tr"), key = el("th",label);
+    key.scope = "row";
+    row.append(key,...values.map(value=>el("td",value)));
+    body.append(row);
+  }
+  table.append(head,body);
+  box.append(table);
+  const details = el("details");
+  details.append(el("summary","자세히"),el("pre",JSON.stringify(data,null,2)));
+  section.append(el("h2",conclusion),metrics,box,details);
+  return section;
+}
 function card(title) {
   $("logo")?.remove();
   const node = el("div",null,"tool-card");
@@ -160,6 +233,8 @@ async function run([name, title], text = "") {
           work.append(el("h2",fmt(key)+" · "+(part.state === "ok" ? part.count+"건" : fmt(part.state))));
           if (part.items) work.append(display(part.items));
         }
+      } else if (["amy_ads_review","amy_weekly_brief","amy_sales_funnel"].includes(name)) {
+        work.append(report(name,data));
       } else work.append(display(data));
     };
     if (data.inquiries && data.cases && [data.inquiries,data.cases].some(part => part.state !== "ok")) {

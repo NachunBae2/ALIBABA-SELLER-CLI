@@ -90,7 +90,7 @@ test("desktop button renders fake MCP results and approval never posts a write",
   const calls = [];
   const original = globalThis.fetch;
   t.after(() => { delete globalThis.document; globalThis.fetch = original; });
-  globalThis.document = {getElementById:get, createElement:() => new Element()};
+  globalThis.document = {getElementById:get, createElement:tag => Object.assign(new Element(),{tag})};
   globalThis.fetch = async (path, options) => {
     calls.push([path,JSON.parse(options.body)]);
     return {ok:true, json:async () => ({success:true,data:{count:13}})};
@@ -163,6 +163,34 @@ test("desktop button renders fake MCP results and approval never posts a write",
     assert.match(get("work").text,/13/);
     get("confirm").children.find(n=>n.textContent==="다른 지시").onclick();
   });
+  const days = ["2026-01-01","2026-01-02"];
+  const reports = [
+    [3,{coverage:{requested_dates:days,covered_dates:days.slice(0,1),missing_dates:days.slice(1)},
+      metrics:{spend:{value:1234.5,currency:"USD"},inquiries:{value:0},conversions:{value:null},conversion_rate:{value:0.125}}},
+      ["2일 중 1일 수집","1,234.5 USD","0건","12.5%","미수집"]],
+    [2,{period:{days:7},metrics:{new_inquiries:{value:3},tm_chats:{value:0},orders:{value:null},
+      visitors:{value:2000,basis:"일별 합(상한)"},ad_spend:{value:42,currency:"USD"}}},
+      ["신규 문의 3건","일별 합(상한)","2,000명","미확인"]],
+    [4,{state:"부분 결과",stages:[{name:"유입",count:23},{name:"주문서",count:null,complete:false,reason:"조회 실패"}]},
+      ["유입 23명","부분 결과","조회 실패","미확인"]],
+  ];
+  for (const [index,data,expected] of reports) {
+    await t.test(tools[index][1]+" shows one flat table and collapsed JSON",async()=>{
+      data.extra = "<img onerror=alert(1)>";
+      globalThis.fetch = async () => ({ok:true,json:async()=>({success:true,data})});
+      await get("quick").children[index].onclick();
+      const walk = node => [node,...node.children.flatMap(walk)];
+      const all = walk(get("work"));
+      assert.equal(all.filter(n=>n.tag==="table").length,1);
+      const details = all.find(n=>n.tag==="details");
+      assert.ok(details && !details.open);
+      assert.equal(details.children[0].textContent,"자세히");
+      assert.deepEqual(JSON.parse(details.children[1].textContent),data);
+      const visible = all.filter(n=>n.tag!=="pre").map(n=>n.textContent).join(" ");
+      assert.doesNotMatch(visible,/onerror|requested_dates|undefined|NaN/);
+      for (const text of expected) assert.ok(visible.includes(text),text);
+    });
+  }
   globalThis.fetch = async () => ({ok:false,status:403});
   await get("quick").children[0].onclick();
   assert.match(get("work").text,/연결 계정/);
