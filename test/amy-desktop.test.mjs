@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { createBridge } from "../lib/codex-bridge.mjs";
+import { tools, drafts, intent, parameters, approvalStep } from "../workspace/desktop-tools.js";
 
 test("Amy is the product name on every workspace screen and in help", async () => {
   for (const path of ["workspace/agent.html", "workspace/agent.js", "workspace/index.html",
@@ -8,8 +10,6 @@ test("Amy is the product name on every workspace screen and in help", async () =
     assert.doesNotMatch(await readFile(path, "utf8"), /seller ops/i, path);
   }
 });
-
-import { createBridge } from "../lib/codex-bridge.mjs";
 
 test("paired Amy tools stay bound to the configured account and refuse writes", async t => {
   const calls = [];
@@ -23,6 +23,11 @@ test("paired Amy tools stay bound to the configured account and refuse writes", 
   t.after(() => bridge.close());
   const headers = {origin:bridge.origin, "content-type":"application/json", "x-seller-bridge":bridge.token};
   const post = (path, body) => fetch(bridge.origin + "/codex/" + path, {method:"POST", headers, body:JSON.stringify(body)});
+  for (const file of ["desktop.js","desktop-tools.js","desktop.css"]) {
+    const asset = await fetch(bridge.origin + "/" + file);
+    assert.equal(asset.status,200);
+    assert.ok((await asset.text()).length > 0);
+  }
   const body = {account:"Sample Store", name:"amy_read", args:{}};
   assert.equal((await post("amy-tool", body)).status, 403);
   headers.cookie = (await post("pair", {})).headers.get("set-cookie").split(";")[0];
@@ -32,8 +37,6 @@ test("paired Amy tools stay bound to the configured account and refuse writes", 
   assert.deepEqual(await (await post("amy-tool", body)).json(), {success:true, data:{count:3}});
   assert.deepEqual(calls, [["amy_read", {}]]);
 });
-
-import { tools, drafts, intent, parameters, approvalStep } from "../workspace/desktop-tools.js";
 
 test("chat and quick actions share the same six read routes and Pacific week", () => {
   const now = new Date("2026-01-01T04:00:00Z");
@@ -100,4 +103,9 @@ test("desktop button renders fake MCP results and approval never posts a write",
   assert.equal(get("compose").hidden,false);
   assert.match(get("log").text,/모의 완료/);
   assert.equal(calls.length,1);
+  globalThis.fetch = async () => ({ok:false,status:403});
+  await get("quick").children[0].onclick();
+  assert.match(get("work").text,/연결 계정/);
+  assert.match(get("log").text,/다시 시도/);
+  assert.doesNotMatch(get("work").text,/13/);
 });

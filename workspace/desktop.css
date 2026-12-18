@@ -1,5 +1,5 @@
 body { font-size:14px }
-aside { width:clamp(190px,16vw,250px); padding:17px 14px }
+aside { width:224px; padding:17px 14px }
 main { display:grid; grid-template:64px minmax(0,1fr) / minmax(0,1fr) clamp(342px,28vw,440px) }
 main>header { grid-column:1/-1; border-bottom:1px solid var(--line); padding:10px 22px }
 main>header label { margin-left:auto }
@@ -74,11 +74,10 @@ h2 { margin:32px 0 10px; font-size:16px }
   .catalog button { grid-template-columns:20px 1fr 1.7fr 14px; padding:11px 0; font-size:13px }
   .catalog small { margin:0; font-size:12px }
   .result-table th,.result-table td { padding:8px; font-size:12px }
-  .tool-card { margin:0; padding:8px 12px }
+  .tool-card { margin:0 0 6px; padding:8px 12px }
   .tool-card p { margin:0 }
 }
 body { font-family:Pretendard,-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo",system-ui,sans-serif }
-aside { width:224px }
 #confirm,#permissions { color:var(--ink); background:var(--bg); border:.5px solid var(--line); border-radius:16px; padding:16px; box-shadow:var(--shadow) }
 #confirm { margin:12px; overflow:auto; flex:none; max-height:42dvh }
 #permissions { width:min(90vw,324px); margin:64px 16px auto auto }
@@ -89,7 +88,8 @@ aside { width:224px }
 #assistant,#quick button,#drafts button,.tool-card,.result-table,#compose form,aside,main>header { border-width:.5px }
 #assistant:has(#confirm:not([hidden])) #log { min-height:0 }
 @media(max-width:760px) {
-  header label { max-width:35% }
+  header label { max-width:40%; padding:4px }
+  header label svg { display:none }
   #confirm { margin:8px; padding:12px }
   #confirm p { margin:4px 0 }
 }

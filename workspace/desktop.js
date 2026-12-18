@@ -118,7 +118,7 @@ function preview([label,,sample], text) {
 }
 let version = 0;
 async function run([name, title], text = "") {
-  if (!confirmBox.hidden) return;
+  if (!confirmBox.hidden || input.disabled) return;
   const args = parameters(name,text);
   if (name === "amy_case_review" && !args.case_id) {
     input.value = "케이스 검토 ";
@@ -150,6 +150,9 @@ async function run([name, title], text = "") {
     if (!result.success) throw new Error(result.reason);
     const data = result.data;
     const show = () => {
+      if (account.value !== store) return;
+      $("shade").hidden = true;
+      version++;
       openWork(title,period);
       if (data.inquiries && data.cases) {
         for (const key of ["inquiries","cases"]) {
@@ -159,6 +162,9 @@ async function run([name, title], text = "") {
         }
       } else work.append(display(data));
     };
+    if (data.inquiries && data.cases && [data.inquiries,data.cases].some(part => part.state !== "ok")) {
+      node.append(button("다시 시도", () => run([name,title],text)));
+    }
     status.textContent = data.inquiries && data.cases
       ? "문의함 · "+fmt(data.inquiries.state)+" / 대기 업무 · "+fmt(data.cases.state)
       : "조회 완료 · "+period;
@@ -166,12 +172,12 @@ async function run([name, title], text = "") {
     const entry = button(title,show);
     $("activity").children[0].after(entry);
     if ($("activity").children.length > 7) $("activity").lastChild.remove();
-    if (seq === version) show();
+    if (seq === version && $("amy").hidden) show();
   } catch (error) {
     if (store !== account.value || !node.isConnected) return;
     status.textContent = controller.signal.aborted ? "결과 수신 중지" : error.message === "account_mismatch" ? "Amy 연결 계정과 선택한 계정을 확인하세요." :
       Object.hasOwn(labels,error.message) ? fmt(error.message) : "조회하지 못했습니다. 연결과 설정을 확인하세요.";
-    if (seq === version) openWork(title,status.textContent);
+    if (seq === version && $("amy").hidden) openWork(title,status.textContent);
     node.append(button("다시 시도", () => run([name,title],text)));
   } finally {
     stop.remove();
@@ -187,7 +193,7 @@ input.form.addEventListener("submit", e => {
   e.stopImmediatePropagation();
   input.value = "";
   input.dispatchEvent(new Event("input"));
-  log.append(el("div",text,"user"));
+  log.append(el("div",text,"user quick-question"));
   if (drafts.includes(item)) preview(item,text);
   else run(item,text);
 },true);
@@ -196,7 +202,7 @@ function reset() {
   version++;
   dismiss();
   $("activity").replaceChildren(el("small","실행 기록"));
-  log.querySelectorAll(".tool-card,.user:not(article *)").forEach(node => node.remove());
+  log.querySelectorAll(".tool-card,.quick-question").forEach(node => node.remove());
   home();
 }
 account.addEventListener("change",reset);

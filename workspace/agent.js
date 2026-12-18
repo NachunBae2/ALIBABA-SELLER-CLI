@@ -182,7 +182,9 @@
         return;
       }
       const seconds = Math.floor(((turn.end || Date.now()) - turn.start) / 1000) || 0;
-      heading.textContent = busy ? '작업 중… ' + seconds + '초' : seconds + '초 동안 작업';
+      const count = turn.events.filter(event => event.type === 'tool').length;
+      const phase = count ? '도구 ' + count + '개' : busy ? '생각 중…' : '작업 완료';
+      heading.textContent = phase + ' · ' + seconds + '초';
     }
     tick();
     const timer = busy ? setInterval(tick, 1000) : undefined;
