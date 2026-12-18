@@ -206,6 +206,6 @@ function reset() {
   home();
 }
 account.addEventListener("change",reset);
-$("recent").addEventListener("click",reset,true);
+$("recent").addEventListener("thread-change",reset);
 $("fresh").addEventListener("click",reset);
 home();

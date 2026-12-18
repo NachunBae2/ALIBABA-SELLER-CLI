@@ -121,7 +121,11 @@
     for (const thread of matches.slice(0, all ? undefined : 8)) {
       const row = create('div', '', selected === thread ? 'row active' : 'row');
       const button = create('button', title(thread));
-      button.onclick = () => show(thread);
+      button.onclick = () => {
+        if (thread === selected) { $('shade').hidden = true; return; }
+        $('recent').dispatchEvent(new Event('thread-change'));
+        show(thread);
+      };
       const rename = create('button', '✎'), remove = create('button', '×');
       rename.setAttribute('aria-label', '이름 변경');
       remove.setAttribute('aria-label', '작업 삭제');
@@ -133,7 +137,10 @@
         if (!confirm('이 브라우저에서 작업을 삭제할까요?')) return;
         threads.splice(threads.indexOf(thread), 1);
         save();
-        show(thread === selected ? undefined : selected);
+        if (thread === selected) {
+          $('recent').dispatchEvent(new Event('thread-change'));
+          show();
+        } else menu();
       };
       row.append(button, rename, remove);
       $('recent').append(row);
