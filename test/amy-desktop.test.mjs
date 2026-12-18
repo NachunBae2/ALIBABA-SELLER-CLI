@@ -58,6 +58,9 @@ test("simulated replies, documents and quotes always require final confirmation"
 
 test("desktop button renders fake MCP results and approval never posts a write", async t => {
   class Element {
+    value = "";
+    add() {}
+    setAttribute() {}
     children = [];
     hidden = false;
     isConnected = true;
@@ -128,9 +131,34 @@ test("desktop button renders fake MCP results and approval never posts a write",
       assert.equal(calls.length,1);
     }
   }
-  await t.test("recent menu clicks preserve active preview and result",()=>{
+  await t.test("recent menu clicks preserve active preview and result",async()=>{
+    const {runInNewContext} = await import("node:vm");
+    const noop = () => {};
+    const storage = {removeItem:noop, sellerChats:JSON.stringify(["Current","Other"].map(title=>({title,account:"sample",turns:[]})))};
+    runInNewContext(await readFile("workspace/agent.js","utf8"), {
+      document:{...document,createElementNS:()=>new Element(),addEventListener:noop,querySelectorAll:()=>[]},
+      window:{addEventListener:noop,markdownit:()=>({renderer:{rules:{}}})},
+      location:{hash:""},history:{replaceState:noop},localStorage:storage,sessionStorage:storage,
+      Event,URLSearchParams,Option:class {},setInterval:noop,clearTimeout:noop,
+      prompt:()=>"Renamed",confirm:()=>true,
+      fetch:async()=>({ok:true,json:async()=>({accounts:["sample"],account:"sample"})}),
+    });
+    await new Promise(resolve=>setImmediate(resolve));
+    get("recent").children[0].children[0].onclick();
+    await get("quick").children[1].onclick();
     get("drafts").children[0].onclick();
-    get("recent").dispatchEvent(new Event("click"));
+    function otherAction(index) {
+      const button = get("recent").children[1].children[index];
+      get("recent").dispatchEvent(new Event("click"));
+      button.onclick();
+    }
+    otherAction(1);
+    assert.equal(get("recent").children[1].children[0].textContent,"Renamed");
+    assert.equal(get("confirm").hidden,false);
+    assert.match(get("work").text,/13/);
+    otherAction(2);
+    assert.equal(get("recent").children.length,1);
+    assert.equal(get("recent").children[0].children[0].textContent,"Current");
     assert.equal(get("confirm").hidden,false);
     assert.match(get("work").text,/13/);
     get("confirm").children.find(n=>n.textContent==="다른 지시").onclick();
