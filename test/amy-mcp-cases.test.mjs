@@ -246,3 +246,12 @@ test("closed case without runs is excluded from outstanding work",async () => {
   assert.equal(cases.count,0);
   assert.equal(cases.counts.unstarted,0);
 });
+
+test("amy_read returns the same stored queue without querying inquiries", async () => {
+  const before = snapshot();
+  const result = await call("amy_read",{});
+  assert.equal(result.success,true);
+  assert.deepEqual(result.data,(await call(inbox,{...dates,status:"대기"})).data.cases);
+  assert.deepEqual(await call("amy_read",{account:"other"}),{success:false,reason:"bad_arguments"});
+  assert.deepEqual(snapshot(),before);
+});

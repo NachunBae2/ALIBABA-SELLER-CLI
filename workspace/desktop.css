@@ -1,0 +1,95 @@
+body { font-size:14px }
+aside { width:clamp(190px,16vw,250px); padding:17px 14px }
+main { display:grid; grid-template:64px minmax(0,1fr) / minmax(0,1fr) clamp(342px,28vw,440px) }
+main>header { grid-column:1/-1; border-bottom:1px solid var(--line); padding:10px 22px }
+main>header label { margin-left:auto }
+#home { font-weight:650; white-space:nowrap }
+#work,#amy { grid-area:2/1; overflow:auto }
+#amy:not([hidden])+#work,#logo { display:none }
+#work { padding:clamp(20px,3vw,48px); overflow-wrap:anywhere }
+h1 { margin:0; font-size:28px; letter-spacing:-.045em }
+h2 { margin:32px 0 10px; font-size:16px }
+#work p,.tool-card p { margin:4px 0 16px; color:var(--muted); font-size:13px }
+.catalog { border-top:1px solid var(--line); margin-top:32px }
+.catalog button { width:100%; display:grid; grid-template-columns:30px 1fr 2fr 22px; text-align:left; padding:20px 10px; border-bottom:1px solid var(--line); border-radius:0 }
+.catalog span,.catalog i { color:var(--accent); font-style:normal; font-variant-numeric:tabular-nums }
+.catalog small { font-size:13px }
+#activity { margin:20px 0 0; max-height:30vh; overflow:auto }
+#activity:not(:has(button)) { display:none }
+#activity button { width:100%; text-align:left }
+#assistant { grid-area:2/2; display:flex; flex-direction:column; border-left:1px solid var(--line); min-height:0; background:var(--side) }
+.agent-heading { display:flex; align-items:center; gap:8px; padding:20px 18px 12px; font-size:17px; font-weight:700 }
+.agent-heading svg { color:var(--accent); width:23px; height:23px }
+.agent-heading span { color:var(--muted); font-size:12px; font-weight:500 }
+#quick,#drafts { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; padding:4px 16px }
+#quick button,#drafts button { justify-content:center; font-size:13px; font-weight:550; padding:9px 3px; background:var(--bg); border:1px solid var(--line) }
+#drafts { padding-bottom:15px; border-bottom:1px solid var(--line) }
+#drafts button { color:var(--muted); background:transparent; border-style:dashed }
+#quick button:hover,#drafts button:hover,.tool-card button:hover { background:var(--tint); color:var(--accent) }
+#log { padding:16px; min-height:0 }
+#log:has(#logo)::before { content:"어떤 업무를 확인할까요?"; display:block; margin-top:20px; color:var(--muted) }
+.tool-card { background:var(--bg); border:1px solid var(--line); border-radius:14px; padding:15px; margin:0 0 12px }
+.tool-card small { margin:0 }
+.tool-card button,.result-table button { color:var(--accent); font-size:13px; padding:5px 0; font-weight:600 }
+.tool-card button { display:inline-flex; margin:6px 6px 0 0; padding:6px 10px; background:var(--tint) }
+#compose { width:calc(100% - 28px); margin:0 auto 14px }
+#compose form { padding:10px; border-radius:16px }
+#compose footer { gap:3px }
+#compose footer label,#options { padding:5px 2px; font-size:12px }
+#compose textarea { font-size:14px }
+.result-table { overflow:auto; border:1px solid var(--line); border-radius:12px }
+.result-table table { width:100%; border-collapse:collapse; font-size:13px; text-align:left; font-variant-numeric:tabular-nums }
+.result-table th,.result-table td { padding:12px; white-space:nowrap; border-bottom:1px solid var(--line) }
+.result-table th { background:var(--side); color:var(--muted); font-size:12px; font-weight:600 }
+.result-table tr:last-child>td { border-bottom:0 }
+.result-table .result-table { max-width:50vw }
+@media(prefers-reduced-motion:no-preference) {
+  .tool-card { animation:appear .16s ease-out }
+  @keyframes appear { from { opacity:0; transform:translateY(4px) } }
+}
+@media(max-width:1040px) {
+  #menu { display:flex }
+  aside { display:none; position:fixed; inset:0 auto 0 0; z-index:3; width:245px; max-width:85% }
+  #shade { position:fixed; inset:0; background:#10182855; z-index:2; border-radius:0 }
+  #shade:not([hidden])+aside { display:flex }
+}
+@media(max-width:760px) {
+  main { grid-template:54px minmax(0,1fr) auto / 100% }
+  main>header { gap:4px; padding:5px 8px }
+  #title { display:none }
+  #home,#analysisTab { padding:6px; font-size:13px }
+  #assistant { grid-area:3/1; border:0; border-top:1px solid var(--line); max-height:52dvh; overflow:auto }
+  .agent-heading { padding:7px 13px 3px; font-size:14px }
+  #quick,#drafts { padding:3px 12px; gap:4px }
+  #quick button,#drafts button { font-size:12px; padding:5px 1px }
+  #log { flex:0 1 auto; min-height:66px; padding:7px 12px }
+  #log:has(#logo) { display:none }
+  #compose { margin:0 auto 8px; width:calc(100% - 22px) }
+  #compose textarea { min-height:34px; height:38px; font-size:16px }
+  #compose form { padding:6px }
+  #work { padding:15px }
+  #work h1 { font-size:21px }
+  #work h2 { margin-top:16px; font-size:14px }
+  .catalog { margin-top:16px }
+  .catalog button { grid-template-columns:20px 1fr 1.7fr 14px; padding:11px 0; font-size:13px }
+  .catalog small { margin:0; font-size:12px }
+  .result-table th,.result-table td { padding:8px; font-size:12px }
+  .tool-card { margin:0; padding:8px 12px }
+  .tool-card p { margin:0 }
+}
+body { font-family:Pretendard,-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo",system-ui,sans-serif }
+aside { width:224px }
+#confirm,#permissions { color:var(--ink); background:var(--bg); border:.5px solid var(--line); border-radius:16px; padding:16px; box-shadow:var(--shadow) }
+#confirm { margin:12px; overflow:auto; flex:none; max-height:42dvh }
+#permissions { width:min(90vw,324px); margin:64px 16px auto auto }
+#permissions small,#confirm small { display:block; margin:0 0 12px }
+#confirm button { display:inline-flex; padding:8px 12px; font-size:13px }
+#confirm .primary { color:var(--bg); background:var(--accent); margin-right:8px }
+#assistant [hidden] { display:none }
+#assistant,#quick button,#drafts button,.tool-card,.result-table,#compose form,aside,main>header { border-width:.5px }
+#assistant:has(#confirm:not([hidden])) #log { min-height:0 }
+@media(max-width:760px) {
+  header label { max-width:35% }
+  #confirm { margin:8px; padding:12px }
+  #confirm p { margin:4px 0 }
+}
