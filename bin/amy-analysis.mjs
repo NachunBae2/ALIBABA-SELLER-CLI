@@ -12,6 +12,7 @@ export async function analyzeJob(path,{reports=process.env.AMY_REPORTS,expected}
   const read=async file=>JSON.parse(await readFile(resolve(dirname(path),file),"utf8"));
   const {account,customer,pages=[],judge:settings,rules,days,stageNames,delayMinutes,corrections}=await read(resolve(path));
   const dir=dirname(resolve(path));
+  if(process.env.SELLER_ACCOUNT && process.env.SELLER_ACCOUNT!==account)throw Error("작업 범위 불일치");
   if(!reports || expected && (expected.account!==account || expected.customer!==customer))throw Error("작업 범위 불일치");
   const run=await update(reports,customer,account,async db=>{
     for(const job of pages){

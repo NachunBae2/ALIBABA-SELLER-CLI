@@ -49,7 +49,7 @@ export async function sandbox(){
   server.listen(0,"127.0.0.1");
   await once(server,"listening");
   const baseUrl="http://127.0.0.1:"+server.address().port+"/v1";
-  const agent={reports,jobs,accountsFile,launch:()=>{throw Error("사용 불가");}};
+  const agent={amyAccount:account,reports,jobs,accountsFile,launch:()=>{throw Error("사용 불가");}};
   const save=(file,obj)=>writeFile(file,JSON.stringify(obj),{mode:0o600});
   await mkdir(jobs);
   await save(accountsFile,{[account]:{}});

@@ -108,7 +108,7 @@ test("bridge serves only the workspace allowlist with hardening headers", async 
       "script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
   }
   const index = await call(bridge.origin, "/");
-  assert.match(index.text, /Seller Ops/);
+  assert.match(index.text, /Amy/);
   for (const path of ["/../lib/codex-ask.mjs", "/..%2Flib%2Fcodex-ask.mjs", "/%2e%2e%2fpackage.json",
     "/package.json", "/DESIGN.md", "/index.html/", "//index.html", "/codex", "/missing.js"]) {
     assert.equal((await call(bridge.origin, path)).status, 404, path);

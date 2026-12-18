@@ -26,8 +26,8 @@ for await (const line of createInterface({ input: process.stdin })) {
     const question = params.input[0].text;
     const account = params.input[1] ? JSON.parse(params.input[1].text.split('선택 계정 키: ')[1]) : '';
     if (account && !instructions.includes("session status --account '" + account + "'")) process.exit(1);
-    const auto = /^(오늘|답장|options auto)/.test(question);
-    const read = question.startsWith('options read');
+    const auto = /^(답장|options auto)/.test(question) && policy !== 'never';
+    const read = question.startsWith('options read') || policy === 'never';
     if (sandbox !== (auto ? 'danger-full-access' : 'read-only')) process.exit(1);
     if (policy !== (auto ? 'on-request' : read ? 'never' : 'untrusted')) process.exit(1);
     if (question.startsWith('options ')) {

@@ -143,10 +143,25 @@ def detail(reader, cid):
 
 
 def main():
-    company = os.environ.get("AMY_COMPANY_ID", "")
+    account = os.environ.get("AMY_ACCOUNT")
+    config = os.environ.get("AMY_ACCOUNTS_FILE")
+    if not account or not config:
+        return {"reason": "configuration_missing"}
+    if os.environ.get("SELLER_ACCOUNT") and os.environ["SELLER_ACCOUNT"] != account:
+        return {"reason": "account_mismatch"}
+    try:
+        accounts = json.loads(Path(config).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"reason": "configuration_missing"}
+    except ValueError:
+        return {"reason": "configuration_invalid"}
+    entry = accounts.get(account) if isinstance(accounts, dict) else None
+    company = entry.get("companyId") if isinstance(entry, dict) else None
     if not company:
         return {"reason": "configuration_missing"}
-    if not COMPANY.fullmatch(company):
+    if os.environ.get("AMY_COMPANY_ID") and os.environ["AMY_COMPANY_ID"] != company:
+        return {"reason": "account_mismatch"}
+    if not isinstance(company, str) or not COMPANY.fullmatch(company):
         return {"reason": "configuration_invalid"}
     cid = sys.argv[1] if len(sys.argv) > 1 else None
     if cid is not None and not CASE.fullmatch(cid):

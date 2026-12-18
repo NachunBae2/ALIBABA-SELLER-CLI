@@ -8,6 +8,8 @@ import { pythonCmd } from "../lib/platform.mjs";
 
 const home = mkdtempSync(join(tmpdir(), "amy-cases-"));
 test.after(() => rmSync(home, { recursive: true, force: true }));
+const configs = mkdtempSync(join(tmpdir(),"amy-configs-"));
+test.after(() => rmSync(configs,{recursive:true,force:true}));
 const cli = join(home, "fixture.mjs");
 const inbox = "amy_morning_inbox", review = "amy_case_review";
 const dates = { start: "2025-01-01", end: "2025-01-07" };
@@ -65,9 +67,13 @@ with Store("corrupt") as s:
 db.write_bytes(b"PRIVATE")
 `],{env,encoding:"utf8"});
 assert.equal(seed.status,0,seed.stderr);
-function call(name,args,extra={}) {
+function call(name,args,extra={},company=extra.AMY_COMPANY_ID ?? "one") {
+  const accounts = join(configs,Buffer.from(company).toString("hex")+".json");
+  const config = JSON.stringify({sample:{companyId:company},other:{companyId:"two"}});
+  if (!statSync(accounts,{throwIfNoEntry:false}) || readFileSync(accounts,"utf8") !== config)
+    writeFileSync(accounts,config);
   return new Promise((resolve,reject) => {
-    const child = execFile(process.execPath,["bin/alibaba-amy-mcp.mjs"],{env:{...env,...extra},timeout:20000},
+    const child = execFile(process.execPath,["bin/alibaba-amy-mcp.mjs"],{env:{...env,AMY_ACCOUNTS_FILE:accounts,...extra},timeout:20000},
       (error,stdout,stderr) => {
         if (error) return reject(error);
         try {
@@ -245,4 +251,22 @@ test("closed case without runs is excluded from outstanding work",async () => {
   assert.equal(cases.state,"ok");
   assert.equal(cases.count,0);
   assert.equal(cases.counts.unstarted,0);
+});
+
+test("amy_read returns the same stored queue without querying inquiries", async () => {
+  const before = snapshot();
+  const result = await call("amy_read",{});
+  assert.equal(result.success,true);
+  assert.deepEqual(result.data,(await call(inbox,{...dates,status:"대기"})).data.cases);
+  assert.deepEqual(await call("amy_read",{account:"other"}),{success:false,reason:"bad_arguments"});
+  assert.deepEqual(snapshot(),before);
+});
+
+test("case store uses the mapped company without an environment override",async () => {
+  const result = await call(review,{case_id},{AMY_COMPANY_ID:undefined},"one");
+  assert.equal(result.data?.case_id,case_id);
+});
+test("company overrides cannot replace missing or different mappings",async () => {
+  assert.deepEqual(await call(review,{case_id},{AMY_COMPANY_ID:"two"},"one"),{success:false,reason:"account_mismatch"});
+  assert.deepEqual(await call(review,{case_id},{AMY_COMPANY_ID:"one"},""),{success:false,reason:"configuration_missing"});
 });

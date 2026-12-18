@@ -46,24 +46,27 @@ function close(){
   version++;
   root.hidden=true;
   root.replaceChildren();
-  $("compose").hidden=$("log").hidden=$("title").hidden=false;
+  $("title").hidden=false;
   tab.textContent="대시보드";
   tab.setAttribute("aria-pressed","false");
 }
 window.addEventListener("amy-close",close);
 tab.onclick=()=>root.hidden?load():close();
-account.addEventListener("change",()=>{if(!root.hidden)load();});
+account.addEventListener("amy-bound",()=>{if(!root.hidden)load();});
 async function load(selected,refresh=false){
   const token=++version;
   root.hidden=false;
-  $("compose").hidden=$("log").hidden=$("title").hidden=true;
-  tab.textContent="채팅으로";
+  $("title").hidden=true;
+  tab.textContent="결과로";
   tab.setAttribute("aria-pressed","true");
   root.replaceChildren(h(refresh?"비공개 자료 분석 중…":"분석 결과 조회 중…"));
   root.scrollTop=0;
   country="";shipping="전체";
+  if(!account.value || account.amyBound!==account.value){
+    root.replaceChildren(h(account.value?"계정 선택 확인 중…":"계정을 먼저 고르세요."));
+    return;
+  }
   try{
-    if(!account.value)throw Error();
     const list=selected?customers:(await post({})).customers;
     if(token!==version)return;
     customers=list;

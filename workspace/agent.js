@@ -34,6 +34,7 @@
   const threads = JSON.parse(localStorage.sellerChats || '[]');
   const log = $('log'), question = $('question');
   let selected, paired = false, busy = false, running, all = false;
+  let bound = '', binding = false;
   let saveTimer;
   function save() {
     clearTimeout(saveTimer);
@@ -64,14 +65,15 @@
     save();
   }
   function controls() {
-    question.disabled = !paired || busy;
+    question.disabled = !paired || busy || !bound || $('account').value !== bound;
     $('send').disabled = question.disabled || !question.value.trim();
     $('send').hidden = busy;
     $('stop').hidden = !busy;
     $('stop').disabled = !running;
     for (const node of document.querySelectorAll('select, #recent button, #fresh, #attach, #options')) {
-      node.disabled = busy || !paired;
+      node.disabled = busy || !paired || !bound;
     }
+    $('account').disabled = !paired || binding || Boolean(bound) || $('account').options.length < 2;
   }
   async function status() {
     if (link && !(await post('pair')).ok) throw Error();
@@ -80,9 +82,15 @@
     const { accounts, account } = await response.json();
     $('account').add(new Option('계정 선택', ''));
     for (const key of accounts) $('account').add(new Option(key, key));
-    $('account').value = accounts.includes(account) ? account : accounts.length === 1 ? accounts[0] : '';
+    bound = accounts.includes(account) ? account : '';
+    $('account').value = bound;
     paired = true;
-    show(interrupted);
+    if (bound) {
+      $('account').amyBound = bound;
+      $('account').dispatchEvent(new Event('amy-bound'));
+    }
+    if (!bound) $('notice').textContent = accounts.length ? '계정을 먼저 고르세요. 앱을 재시작할 때까지 고정됩니다.' : '등록된 계정이 없습니다. 계정을 설정하고 Amy를 다시 열어 주세요.';
+    show(bound && interrupted?.account === bound ? interrupted : undefined);
     setInterval(() => post('status').catch(() => {}), 300000);
   }
   $('menu').onclick = () => $('shade').hidden = false;
@@ -112,16 +120,20 @@
   const title = thread => thread.title || thread.turns[0].question.trim().replace(/\s+/g, ' ').slice(0, 42);
   function menu() {
     $('title').textContent = selected ? title(selected) : '새 작업';
-    question.placeholder = selected ? '답장하기' : 'Seller Ops에 작업을 요청하세요';
+    question.placeholder = selected ? '답장하기' : 'Amy에게 물어보세요';
     $('recent').replaceChildren();
     const search = $('filter').value.trim().toLowerCase();
-    const matches = threads.filter(t => title(t).toLowerCase().includes(search));
+    const matches = threads.filter(t => bound && t.account === bound && title(t).toLowerCase().includes(search));
     $('all').hidden = matches.length <= 8;
     $('all').textContent = all ? '접기' : '모두 보기';
     for (const thread of matches.slice(0, all ? undefined : 8)) {
       const row = create('div', '', selected === thread ? 'row active' : 'row');
       const button = create('button', title(thread));
-      button.onclick = () => show(thread);
+      button.onclick = () => {
+        if (thread === selected) { $('shade').hidden = true; return; }
+        $('recent').dispatchEvent(new Event('thread-change'));
+        show(thread);
+      };
       const rename = create('button', '✎'), remove = create('button', '×');
       rename.setAttribute('aria-label', '이름 변경');
       remove.setAttribute('aria-label', '작업 삭제');
@@ -133,7 +145,10 @@
         if (!confirm('이 브라우저에서 작업을 삭제할까요?')) return;
         threads.splice(threads.indexOf(thread), 1);
         save();
-        show(thread === selected ? undefined : selected);
+        if (thread === selected) {
+          $('recent').dispatchEvent(new Event('thread-change'));
+          show();
+        } else menu();
       };
       row.append(button, rename, remove);
       $('recent').append(row);
@@ -182,7 +197,9 @@
         return;
       }
       const seconds = Math.floor(((turn.end || Date.now()) - turn.start) / 1000) || 0;
-      heading.textContent = busy ? '작업 중… ' + seconds + '초' : seconds + '초 동안 작업';
+      const count = turn.events.filter(event => event.type === 'tool').length;
+      const phase = count ? '도구 ' + count + '개' : busy ? '생각 중…' : '작업 완료';
+      heading.textContent = phase + ' · ' + seconds + '초';
     }
     tick();
     const timer = busy ? setInterval(tick, 1000) : undefined;
@@ -265,12 +282,30 @@
     log.scrollTop = log.scrollHeight;
   }
   $('fresh').onclick = () => { question.value = ''; show(); question.focus(); };
-  $('account').onchange = () => {
-    const draft = question.value;
-    if (selected) show(undefined, true);
-    question.value = draft;
-    $('notice').textContent = '';
+  $('account').onchange = async () => {
+    const account = $('account').value;
+    if (!paired || bound || binding || !account) {
+      $('account').value = bound;
+      return;
+    }
+    binding = true;
     controls();
+    try {
+      const response = await post('bind', { account });
+      if (!response.ok) throw Error();
+      const result = await response.json();
+      if (result.account !== account) throw Error();
+      bound = account;
+      $('account').amyBound = bound;
+      $('account').dispatchEvent(new Event('amy-bound'));
+      $('notice').textContent = '';
+    } catch {
+      $('notice').textContent = '계정 선택을 저장하지 못했습니다. 화면을 새로고침하세요.';
+    } finally {
+      binding = false;
+      $('account').value = bound;
+      menu();
+    }
   };
   $('stop').onclick = async () => {
     $('stop').disabled = true;
@@ -287,7 +322,7 @@
   question.form.onsubmit = async event => {
     event.preventDefault();
     if ($('send').disabled) return;
-    if ($('account').options.length > 1 && !$('account').value) {
+    if (!bound || $('account').value !== bound) {
       $('notice').textContent = '작업할 셀러 계정을 선택하세요.';
       $('account').focus();
       return;
@@ -327,7 +362,18 @@
       const response = await post('turn', { question: turn.question, threadId: selected.threadId, permission: $('permission').value,
         account: $('account').value, model: $('model').value, effort: $('effort').value });
       if (!response.ok) {
-        if (response.status === 403) paired = false;
+        if (response.status === 403) {
+          const refusal = await response.json().catch(() => ({}));
+          if (refusal.error === 'thread_mismatch') {
+            append({ text: '이 대화는 현재 연결에서 이어갈 수 없습니다. 새 대화를 시작하세요.' });
+          } else if (refusal.error === 'account_mismatch') {
+            append({ text: '연결 계정이 다릅니다. 계정 설정을 확인하고 Amy를 다시 열어 주세요.' });
+          } else {
+            paired = false;
+            append({ text: '기기 연결이 만료되었습니다. Amy를 다시 열어 주세요.' });
+          }
+          return;
+        }
         throw Error();
       }
       let buffer = '';
@@ -379,5 +425,5 @@
     }
   };
   controls();
-  status().catch(() => { $('notice').textContent = '연결이 만료되었습니다. Seller Ops를 다시 열어 주세요.'; });
+  status().catch(() => { $('notice').textContent = '연결이 만료되었습니다. Amy를 다시 열어 주세요.'; });
 })();

@@ -15,7 +15,7 @@ with sync_playwright() as pw:
             page.on("pageerror", lambda e: errors.append(str(e)))
             page.set_default_timeout(6000)
             page.goto(server.stdout.readline().strip())
-            page.wait_for_selector("#logo")
+            page.wait_for_selector("#question:enabled")
             page.click("#analysisTab")
             page.wait_for_selector(".bar")
             charts = page.locator(".month-chart")
@@ -101,7 +101,17 @@ with sync_playwright() as pw:
                     page.wait_for_selector(".months")
             page.select_option("#amy select[aria-label=고객사]", label="가상 스튜디오 B")
             page.get_by_text("완료 1명", exact=False).first.wait_for()
-            page.select_option("#account", "Other")
+            assert page.locator("#account").is_disabled()
+            assert not errors, errors
+            page.close()
+        with subprocess.Popen(["node", "scripts/amy-demo.mjs", "--other"], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True) as server:
+            page = browser.new_page(viewport={"width": width, "height": height}, color_scheme="light")
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.goto(server.stdout.readline().strip())
+            page.wait_for_selector("#question:enabled")
+            assert page.input_value("#account") == "Other"
+            page.click("#analysisTab")
             page.get_by_text("완료 2명", exact=False).first.wait_for()
             assert page.locator("#amy select").first.input_value() == "가상 마켓 C"
             assert not errors, errors
@@ -112,7 +122,7 @@ with sync_playwright() as pw:
             url = server.stdout.readline().strip()
             page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(url.split("#")[0]) else r.abort())
             page.goto(url)
-            page.wait_for_selector("#logo")
+            page.wait_for_selector("#question:enabled")
             page.click("#analysisTab")
             section = page.locator(".screening")
             warning = section.get_by_role("alert")

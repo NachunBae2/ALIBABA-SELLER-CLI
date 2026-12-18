@@ -27,7 +27,7 @@ async function submit(t) {
   page.setDefaultTimeout(3000);
   await page.route('**/*', route => {
     const path = new URL(route.request().url()).pathname;
-    if (path === '/codex/status') return route.fulfill({ json: { accounts: [] } });
+    if (path === '/codex/status') return route.fulfill({ json: { accounts: ['sample'], account: 'sample' } });
     if (['/', '/agent.js', '/agent.css', '/markdown-it.min.js'].includes(path))
       return route.fulfill({ path: 'workspace' + (path === '/' ? '/agent.html' : path) });
     return route.abort();
