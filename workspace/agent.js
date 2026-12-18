@@ -85,6 +85,10 @@
     bound = accounts.includes(account) ? account : '';
     $('account').value = bound;
     paired = true;
+    if (bound) {
+      $('account').amyBound = bound;
+      $('account').dispatchEvent(new Event('amy-bound'));
+    }
     if (!bound) $('notice').textContent = accounts.length ? '계정을 먼저 고르세요. 앱을 재시작할 때까지 고정됩니다.' : '등록된 계정이 없습니다. 계정을 설정하고 Amy를 다시 열어 주세요.';
     show(bound && interrupted?.account === bound ? interrupted : undefined);
     setInterval(() => post('status').catch(() => {}), 300000);
@@ -292,6 +296,7 @@
       const result = await response.json();
       if (result.account !== account) throw Error();
       bound = account;
+      $('account').amyBound = bound;
       $('account').dispatchEvent(new Event('amy-bound'));
       $('notice').textContent = '';
     } catch {
