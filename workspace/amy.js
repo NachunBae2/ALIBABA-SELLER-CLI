@@ -1,7 +1,8 @@
 import {routeLabels,routeGroups,filterRoutes,menus,salesTabs,has,countries,monthlyCharts,screeningIdentity} from "./amy-view.js";
 
 const $=id=>document.getElementById(id);
-const root=$("amy"),tab=$("analysisTab"),account=$("account");
+const root=$("amy"),tab=$("analysisTab"),account=$("account"),home=$("home");
+let homeLabel=null;
 function el(tag,cls,...children){
   const node=document.createElement(tag);
   if(cls)node.className=cls;
@@ -26,6 +27,12 @@ function select(title,values,value,fn){
 }
 const panel=(title,...children)=>el("section","sheet",h(title),...children);
 const fold=(title,...children)=>el("details","",el("summary","",title),...children);
+function stateCard({title,description,icon="!",tone="info",actions=[],alert=false}){
+  const card=div("amy-state-card"+(tone==="error"?" is-error":""),el("span","amy-state-icon",icon),h(title),
+    description?hint(description):null,actions.length?div("amy-state-actions",...actions):null);
+  if(alert)card.setAttribute("role","alert");
+  return card;
+}
 const fmt=x=>x==null||x===""?"—":typeof x==="number"?Number(x.toFixed(3)).toLocaleString("ko-KR"):String(x);
 function table(headers,rows){
   const line=(cells,tag)=>el("tr","",cells.map(x=>el(tag,"",x instanceof Node?x:fmt(x))));
@@ -54,6 +61,8 @@ function close(){
   $("title").hidden=false;
   tab.textContent="인사이트";
   tab.setAttribute("aria-pressed","false");
+  if(home && homeLabel!=null){home.textContent=homeLabel;homeLabel=null;}
+  root.setAttribute("aria-busy","false");
   window.setMobileView?.("work");
 }
 window.addEventListener("amy-close",close);
@@ -61,6 +70,7 @@ tab.onclick=()=>root.hidden?load():close();
 account.addEventListener("amy-bound",()=>{if(!root.hidden)load();});
 async function load(selected,refresh=false){
   const token=++version;
+  if(home && homeLabel==null){homeLabel=home.textContent;home.textContent="인사이트";}
   root.hidden=false;
   root.dispatchEvent(new Event("amy-visibility"));
   $("title").hidden=true;
@@ -73,7 +83,14 @@ async function load(selected,refresh=false){
   root.scrollTop=0;
   country="";shipping="전체";
   if(!account.value || account.amyBound!==account.value){
-    root.replaceChildren(h(account.value?"계정 선택 확인 중…":"계정을 먼저 고르세요."));
+    const mismatch=Boolean(account.value);
+    root.replaceChildren(stateCard({
+      icon:"!", tone:mismatch?"error":"info",
+      title:mismatch?"연결 계정을 확인하세요":"계정을 먼저 고르세요",
+      description:mismatch?"선택한 계정이 Amy 연결 계정과 다릅니다. 상단에서 연결된 계정을 선택하세요.":"상단에서 셀러 계정을 선택하면 분석 결과를 불러옵니다.",
+      actions:[button("계정 선택",()=>{account.focus?.();account.showPicker?.();},"primary")]
+    }));
+    root.setAttribute("aria-busy","false");
     return;
   }
   try{
@@ -94,10 +111,16 @@ async function load(selected,refresh=false){
     }else render();
     root.setAttribute("aria-busy","false");
   }catch{
-    if(token===version)root.replaceChildren(div("amy-state",h(refresh?"연결 불가 · 작업 설정과 원본을 확인하세요.":"계정 선택 또는 분석 결과 연결 필요"),
-      customers?.includes(selected)?select("고객사",customers,selected,load):"",
-      refresh?button("분석 다시 실행",()=>load(selected,true)):button("다시 조회",()=>load(selected))));
-    root.setAttribute("aria-busy","false");
+    if(token===version){
+      const title=refresh?"연결 불가 · 작업 설정과 원본을 확인하세요.":"계정 선택 또는 분석 결과 연결 필요";
+      const description=refresh?"분석 작업 설정과 원본 데이터 연결을 확인한 뒤 다시 실행해 주세요.":"계정 연결과 네트워크를 확인한 뒤 다시 조회해 주세요.";
+      const actions=[
+        customers?.includes(selected)?select("고객사",customers,selected,load):null,
+        refresh?button("분석 다시 실행",()=>load(selected,true),"primary"):button("다시 조회",()=>load(selected),"primary")
+      ].filter(Boolean);
+      root.replaceChildren(stateCard({icon:"!",tone:"error",alert:true,title,description,actions}));
+      root.setAttribute("aria-busy","false");
+    }
   }
 }
 function detail(group,title){
@@ -436,7 +459,7 @@ function routePanel(){
     if(window.innerWidth<640){
       const cards=filtered.map(r=>{
         const card=fold(r.id+" · "+routeLabels[r.route],routeReason(r.reason),routeEvidence(r));
-        card.style.cssText="white-space:normal;overflow-wrap:anywhere;text-align:left";
+        card.className="route-card";
         return [card];
       });
       list.replaceChildren(table(["바이어 · 경로 및 근거"],cards));

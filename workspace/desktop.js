@@ -211,6 +211,7 @@ function preview([label,,sample], text) {
       input.dispatchEvent(new Event("input"));
       input.focus();
     }));
+    next.focus?.();
     confirmBox.onkeydown = event => {
       if (state === "최종 확인" && event.metaKey && event.key === "Enter" && !event.repeat) {
         event.preventDefault();
@@ -255,9 +256,10 @@ async function run([name, title], text = "") {
     const data = result.data;
     const show = () => {
       if (account.value !== store) return;
-      $("shade").hidden = true;
+      window.closeDrawer?.();
       version++;
       openWork(title,period,name);
+      window.setMobileView?.("work");
       if (data.inquiries && data.cases) {
         for (const key of ["inquiries","cases"]) {
           const part = data[key];
@@ -303,10 +305,10 @@ input.form.addEventListener("submit", e => {
   if (drafts.includes(item)) preview(item,text);
   else run(item,text);
 },true);
-$("home").onclick = () => { version++; home(); window.setMobileView?.("work"); };
-for (const [id, action] of [["navToday", () => { version++; home(); window.setMobileView?.("work"); }],
-  ["navCatalog", () => { version++; home(); window.setMobileView?.("work"); work.querySelector?.(".catalog")?.scrollIntoView?.({block:"start"}); }],
-  ["navInsights", () => { $("shade").hidden = true; if ($("amy").hidden) $("analysisTab").click(); else window.setMobileView?.("insights"); }]]) {
+$("home").onclick = () => { version++; home(); window.closeDrawer?.(); window.setMobileView?.("work"); };
+for (const [id, action] of [["navToday", () => { version++; home(); window.closeDrawer?.(); window.setMobileView?.("work"); }],
+  ["navCatalog", () => { version++; home(); window.closeDrawer?.(); window.setMobileView?.("work"); work.querySelector?.(".catalog")?.scrollIntoView?.({block:"start"}); }],
+  ["navInsights", () => { window.closeDrawer?.(); if ($("amy").hidden) $("analysisTab").click(); else window.setMobileView?.("insights"); }]]) {
   $(id)?.addEventListener?.("click", action);
 }
 function reset() {

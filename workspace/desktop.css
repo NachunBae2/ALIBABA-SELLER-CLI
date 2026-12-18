@@ -20,7 +20,7 @@ main>header {
   padding: 6px 8px;
   border-radius: var(--r-sm, 6px);
 }
-#closeMenu { display: none; position: absolute; top: 14px; right: 12px; width: 32px; height: 32px; justify-content: center; padding: 0; }
+#closeMenu { display: none; position: absolute; top: 14px; right: 12px; width: 40px; height: 40px; justify-content: center; padding: 0; }
 #closeMenu svg { width: 17px; height: 17px; color: var(--muted); }
 .primary-nav { display: flex; flex-direction: column; gap: 2px; margin: 0 0 14px; }
 .primary-nav small { margin-bottom: 4px; }
@@ -232,9 +232,11 @@ main>header {
   main { grid-template: 60px minmax(0, 1fr) / minmax(0, 1fr) 360px; }
 }
 @media (max-width: 900px) {
-  main { grid-template: 56px minmax(0, 1fr) / minmax(0, 1fr); }
-  #assistant { grid-area: 2 / 1; border-left: 0; min-height: 100%; }
+  main { grid-template: 56px auto auto / minmax(0, 1fr); overflow-y: auto; align-content: start; }
+  #assistant { grid-area: 3 / 1; border-left: 0; border-top: 1px solid var(--line); min-height: 520px; }
   #work, #amy { grid-area: 2 / 1; }
+  #amy:not([hidden]) { grid-area: 2 / 1 / span 2; }
+  #amy:not([hidden]) ~ #assistant { display: none; }
   .data-full { display: none; }
   .data-short { display: inline; }
 }
@@ -254,7 +256,7 @@ main>header {
   .account-switch svg { display: none; }
   .account-switch select { max-width: 84px; font-size: 10.5px; }
   aside { position: fixed; inset: 0 auto 0 0; width: 320px; max-width: calc(100vw - 48px); z-index: 5; }
-  #closeMenu { display: flex; }
+  #closeMenu { display: flex; width: 40px; height: 40px; }
   #assistant { grid-area: 2 / 1; border: 0; min-height: calc(100dvh - 54px - 56px - env(safe-area-inset-bottom)); }
   body[data-mobile-view="amy"] #work { display: none; }
   body[data-mobile-view="amy"] #assistant { display: flex; }
@@ -269,7 +271,7 @@ main>header {
   .agent-heading { padding: 12px 12px 6px; font-size: 14px; }
   .agent-orb { width: 28px; height: 28px; border-radius: 8px; }
   #quick, #drafts { flex: none; padding: 0 12px 8px; gap: 5px; overflow: visible; flex-wrap: wrap; }
-  #quick button, #drafts button { font-size: 12px; padding: 8px 10px; min-height: 36px; }
+  #quick button, #drafts button { font-size: 12px; padding: 8px 10px; min-height: 40px; }
   #drafts { padding-bottom: 10px; }
   #log { flex: 1; max-height: none; min-height: 66px; padding: 10px 12px; }
   #starter { padding: 18px 16px 16px; }

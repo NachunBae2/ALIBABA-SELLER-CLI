@@ -8,3 +8,4 @@
 
 기획 산출물은 `~/OpenBot/Shared/amy/amy-005-design/`에 있다. 설계 요약은 `docs/amy-005-ui-redesign.md`.
 - `review-check.txt`: 검수 4항목 확인(목업 경고 박스 인라인·컴포저 글꼴·390 빠른질문 줄바꿈과 메뉴 버튼·Marketing Funnel 단계명과 모의 데이터 카드 표시)
+- `review-check-2.txt`: 검수 2차 P1~P3 확인(820 전/후 겹침·행 분리, 390 표·터치 크기·드로어 포커스/inert/역할)

@@ -1,0 +1,8 @@
+old 820-layout {"work":{"display":"block","top":56,"bottom":1180,"h":1124},"assistant":{"display":"flex","top":56,"bottom":1180,"h":1124},"overlap":1124,"docOverflow":0}
+old 820-insights {"amy":"block","work":"none","assistant":"flex","docOverflow":0}
+old 390-chat {"answerW":366,"tableW":366,"ratio":1,"quick":{"scroll":390,"client":390,"wrap":"wrap","buttonH":37},"menu":{"w":43,"h":44,"display":"flex"},"docOverflow":0}
+old 390-drawer {"close":32,"active":"menu","role":null,"inert":false}
+new 820-layout {"work":{"display":"block","top":56,"bottom":629,"h":573},"assistant":{"display":"flex","top":629,"bottom":1180,"h":551},"overlap":0,"docOverflow":0}
+new 820-insights {"amy":"block","work":"none","assistant":"none","docOverflow":0}
+new 390-chat {"answerW":366,"tableW":366,"ratio":1,"quick":{"scroll":390,"client":390,"wrap":"wrap","buttonH":40},"menu":{"w":43,"h":44,"display":"flex"},"docOverflow":0}
+new 390-drawer {"close":40,"active":"closeMenu","role":"dialog","inert":true}

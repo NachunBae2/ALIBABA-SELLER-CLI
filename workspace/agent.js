@@ -93,9 +93,6 @@
     show(bound && interrupted?.account === bound ? interrupted : undefined);
     setInterval(() => post('status').catch(() => {}), 300000);
   }
-  $('menu').onclick = () => $('shade').hidden = false;
-  $('shade').onclick = () => $('shade').hidden = true;
-  document.addEventListener('keydown', e => { if (e.key === 'Escape') $('shade').hidden = true; });
   $('filter').oninput = () => menu();
   $('all').onclick = () => { all = !all; menu(); };
   $('model').onchange = $('effort').onchange = () => {
@@ -130,9 +127,11 @@
       const row = create('div', '', selected === thread ? 'row active' : 'row');
       const button = create('button', title(thread));
       button.onclick = () => {
-        if (thread === selected) { $('shade').hidden = true; return; }
-        $('recent').dispatchEvent(new Event('thread-change'));
-        show(thread);
+        if (thread !== selected) {
+          $('recent').dispatchEvent(new Event('thread-change'));
+          show(thread);
+        } else closeDrawer();
+        setMobileView('amy');
       };
       const rename = create('button', '✎'), remove = create('button', '×');
       rename.setAttribute('aria-label', '이름 변경');
@@ -271,7 +270,7 @@
   function show(thread, keepDashboard = false) {
     if (!keepDashboard && !$("amy").hidden) window.dispatchEvent(new Event("amy-close"));
     selected = thread;
-    $('shade').hidden = true;
+    closeDrawer();
     if (thread?.account !== undefined) $('account').value = thread.account;
     question.value = '';
     menu();
@@ -347,7 +346,7 @@
     let done = false;
     function append(entry) {
       const follow = log.scrollHeight - log.clientHeight - log.scrollTop < 70;
-      if (entry.type === 'approval') $('shade').hidden = true;
+      if (entry.type === 'approval') closeDrawer();
       const last = turn.events.at(-1);
       if (last && last.id === entry.id && last.type === 'delta' && entry.type === 'delta') {
         last.text += entry.text;
@@ -435,15 +434,38 @@
     }
   }
   if (typeof window !== 'undefined') window.setMobileView = setMobileView;
-  const shade = $('shade'), closeMenu = $('closeMenu');
-  function closeDrawer() {
-    if (shade) shade.hidden = true;
-    $('menu')?.focus?.();
+  const shade = $('shade'), closeMenu = $('closeMenu'), menuButton = $('menu');
+  let drawerFocus = null;
+  function setDrawer(open) {
+    if (!shade) return;
+    const wasOpen = !shade.hidden;
+    if (open === wasOpen) return;
+    shade.hidden = !open;
+    const sidebar = document.querySelector?.('aside');
+    const mainEl = document.querySelector?.('main');
+    if (open) {
+      drawerFocus = document.activeElement || menuButton;
+      sidebar?.setAttribute?.('role', 'dialog');
+      sidebar?.setAttribute?.('aria-modal', 'true');
+      mainEl?.setAttribute?.('inert', '');
+      closeMenu?.focus?.();
+    } else {
+      sidebar?.removeAttribute?.('role');
+      sidebar?.removeAttribute?.('aria-modal');
+      mainEl?.removeAttribute?.('inert');
+      const target = drawerFocus && drawerFocus.isConnected !== false ? drawerFocus : menuButton;
+      target?.focus?.();
+      drawerFocus = null;
+    }
   }
+  function openDrawer() { setDrawer(true); }
+  function closeDrawer() { setDrawer(false); }
+  if (typeof window !== 'undefined') window.closeDrawer = closeDrawer;
+  if (menuButton) menuButton.onclick = openDrawer;
   if (closeMenu) closeMenu.onclick = closeDrawer;
   if (shade) shade.onclick = closeDrawer;
   document.addEventListener?.('keydown', event => {
-    if (event.key === 'Escape' && shade && !shade.hidden) closeDrawer();
+    if (event.key === 'Escape' && shade && !shade.hidden) { event.preventDefault?.(); closeDrawer(); }
   });
   for (const button of document.querySelectorAll('.mobile-nav button')) {
     button.onclick = () => {
