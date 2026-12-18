@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { appAdapter } from "../lib/amy/app-adapter.mjs";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
+
+delete process.env.AMY_ACCOUNT;
+const { appAdapter } = await import("../lib/amy/app-adapter.mjs");
 
 test("startup choice reaches the tool as a trusted argument", async () => {
   const keys = ["first", "second"];
