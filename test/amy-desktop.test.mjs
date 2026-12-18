@@ -48,7 +48,7 @@ test("chat and quick actions share the same six read routes and Pacific week", (
 });
 
 test("simulated replies, documents and quotes always require final confirmation", () => {
-  for (const draft of drafts) assert.equal(intent(draft[0]),draft);
+  for (const draft of drafts) assert.equal(intent(draft[0]+" 작성해줘"),draft);
   assert.equal(intent("광고 문의에 견적 보내줘"),drafts[2]);
   assert.equal(approvalStep("미리보기"),"승인 대기");
   assert.equal(approvalStep("승인 대기"),"최종 확인");
@@ -65,7 +65,10 @@ test("desktop button renders fake MCP results and approval never posts a write",
     replaceChildren(...nodes) { this.children = nodes; }
     after() {}
     remove() { this.isConnected = false; }
-    addEventListener() {}
+    listeners = new Map();
+    addEventListener(name, handler) { this.listeners.set(name,handler); }
+    dispatchEvent(event) { this.listeners.get(event.type)?.(event); }
+    querySelectorAll() { return []; }
     focus() {}
     createTBody() { const body = new Element(); this.append(body); return body; }
     insertRow() { return this.createTBody(); }
@@ -103,9 +106,58 @@ test("desktop button renders fake MCP results and approval never posts a write",
   assert.equal(get("compose").hidden,false);
   assert.match(get("log").text,/모의 완료/);
   assert.equal(calls.length,1);
+  for (const [label] of drafts) {
+    for (const cancel of [false,true]) {
+      const input = get("question");
+      input.value = label+" 작성해줘";
+      const event = new Event("submit",{cancelable:true});
+      input.form.dispatchEvent(event);
+      assert.ok(event.defaultPrevented);
+      assert.match(get("confirm").text,new RegExp(label+" · 미리보기"));
+      for (const step of ["승인 요청","최종 확인","보내기 ⌘⏎"]) {
+        const next = get("confirm").children.find(n=>n.className==="primary");
+        assert.equal(next.textContent,step);
+        if (cancel && step==="보내기 ⌘⏎") {
+          get("confirm").children.find(n=>n.textContent==="다른 지시").onclick();
+          assert.equal(input.value,label+" 작성해줘");
+        } else next.onclick();
+      }
+      assert.equal(get("confirm").hidden,true);
+      assert.equal(get("compose").hidden,false);
+      assert.match(get("log").children.at(-1).text,new RegExp(label+" · "+(cancel?"취소됨":"모의 완료")));
+      assert.equal(calls.length,1);
+    }
+  }
+  await t.test("recent menu clicks preserve active preview and result",()=>{
+    get("drafts").children[0].onclick();
+    get("recent").dispatchEvent(new Event("click"));
+    assert.equal(get("confirm").hidden,false);
+    assert.match(get("work").text,/13/);
+    get("confirm").children.find(n=>n.textContent==="다른 지시").onclick();
+  });
   globalThis.fetch = async () => ({ok:false,status:403});
   await get("quick").children[0].onclick();
   assert.match(get("work").text,/연결 계정/);
   assert.match(get("log").text,/다시 시도/);
   assert.doesNotMatch(get("work").text,/13/);
+});
+
+test("explicit Amy names win over keywords and nouns do not trigger drafts",()=>{
+  for(const tool of tools) assert.equal(intent("문의함 자료 보내줘 "+tool[0]),tool);
+  assert.equal(intent("광고 자료 보여줘"),tools[3]);
+  assert.equal(intent("주간 견적 자료 조회"),tools[2]);
+  for(const word of ["답장","자료","견적","첫 답장","견적 발송 이력","보낸 자료"]) assert.equal(intent(word),undefined);
+  assert.equal(intent("자료 보내줘"),drafts[1]);
+  assert.equal(intent("견적 만들어줘"),drafts[2]);
+});
+test("capture uses desktop simulation and read-only settings",async()=>{
+  const script=await readFile("scripts/capture-seller-agent.py","utf8");
+  assert.match(script,/#confirm .primary/);
+  assert.doesNotMatch(script,/\.approval|['"]ask['"]|['"]auto['"]/);
+});
+test("mobile work and assistant follow each other in a scrollable column",async()=>{
+  const css=await readFile("workspace/desktop.css","utf8");
+  const mobile=css.slice(css.indexOf("@media(max-width:760px)"));
+  assert.match(mobile,/main \{[^}]*grid-template:54px auto auto[^}]*overflow-y:auto/);
+  assert.doesNotMatch(mobile,/#assistant \{[^}]*max-height:52dvh/);
 });

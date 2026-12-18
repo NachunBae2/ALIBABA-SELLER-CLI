@@ -10,7 +10,8 @@ OUT.mkdir(parents=True, exist_ok=True)
 fixture = """
 import { createBridge } from './lib/codex-bridge.mjs';
 import { spawn } from 'node:child_process';
-const bridge = await createBridge({root:'workspace',agent:{accountsFile:process.env.FIXTURE,
+const bridge = await createBridge({root:'workspace',agent:{accountsFile:process.env.FIXTURE,amyAccount:'Studio Seoul',
+  amyTool:async()=>({success:true,data:{count:3}}),
   launch:()=>spawn(process.execPath,['test/fixtures/seller-agent.mjs'],{env:{}})}});
 process.stdout.write(bridge.url+'\\n');
 process.stdin.on('end',async()=>await bridge.close()).resume();
@@ -29,7 +30,7 @@ def exercise(browser, width, height, folder):
         page = ctx.new_page()
         page.set_default_timeout(5000)
         page.goto(server.stdout.readline().strip())
-        page.wait_for_selector('#logo')
+        page.wait_for_selector('#question:enabled')
         assert not page.evaluate('location.hash || document.cookie || sessionStorage.bridge')
         assert not page.locator('article, #settingsTab').count()
 
@@ -37,7 +38,10 @@ def exercise(browser, width, height, folder):
             page.mouse.move(0, 0)
             page.wait_for_timeout(600)
             assert page.evaluate('''[document.body,document.documentElement,...document.querySelectorAll("main,#log,form,footer")].every(e=>e.scrollWidth<=e.clientWidth)''')
-            assert page.locator('form').bounding_box()['y'] > height * .65
+            if page.locator('#confirm').is_visible():
+                assert not page.locator('#compose').is_visible()
+            else:
+                assert page.locator('#compose').is_visible()
             page.screenshot(path=OUT / f'{name}-{width}.png')
 
         def ask(text):
@@ -66,54 +70,37 @@ def exercise(browser, width, height, folder):
         assert '미답변 문의 3건' in page.inner_text('details details pre')
         capture('chat')
         page.click('article > details > summary')
-        ask('답장을 영어로 작성하고 발송 전에 보여 줘.')
-        page.wait_for_selector('.approval button')
-        assert page.locator('article').count() == 2
-        page.locator('.approval').scroll_into_view_if_needed()
-        capture('approval')
-        page.get_by_text('거절', exact=True).click()
-        page.wait_for_selector('#send')
-        assert '거절됨' in page.inner_text('.approval')
-        ask('답장 발송 내용을 다시 검토할게.')
-        page.locator('.approval button.primary').click()
-        page.wait_for_selector('#send')
-        assert '승인됨' in page.locator('.approval').last.inner_text()
+        for label in ['첫 답장', '자료 전달', '견적']:
+            ask(label + ' 작성해줘')
+            page.wait_for_selector('#confirm .primary')
+            assert label in page.inner_text('#confirm')
+            page.get_by_text('다른 지시', exact=True).click()
+            assert page.input_value('#question') == label + ' 작성해줘'
+            ask(label + ' 작성해줘')
+            page.locator('#confirm .primary').click()
+            page.locator('#confirm .primary').click()
+            assert '보내기' in page.inner_text('#confirm')
+            if label == '첫 답장':
+                capture('approval')
+            page.locator('#confirm .primary').click()
+            assert '실제 발송 없음' in page.locator('.tool-card').last.inner_text()
         page.reload()
-        page.wait_for_selector('#logo')
+        page.wait_for_selector('#question:enabled')
         sidebar()
-        page.click('.row button:first-child')
-        assert page.locator('article').count() == 3
+        page.locator('.row button:first-child').first.click()
         assert page.locator('.answer table').count() == 1
         sidebar()
         page.click('#fresh')
-        page.select_option('#permission', 'ask')
-        ask('폴더 확인')
-        page.wait_for_selector('.approval button')
-        assert '파일·폴더 정보 조회 · /sample/reports' in page.inner_text('.approval')
-        assert not page.locator('.approval pre').is_visible()
-        capture('command')
-        page.click('.approval summary')
-        assert 'ls -ld' in page.inner_text('.approval pre')
-        page.get_by_text('거절', exact=True).click()
-        page.wait_for_selector('#send')
-        ask('patch')
-        page.wait_for_selector('.approval button')
-        page.click('#stop')
-        page.get_by_text('중지됨').wait_for()
-        ask('pwd')
-        page.get_by_text('승인', exact=True).click()
-        page.get_by_text('resume pwdaccept').wait_for()
-        page.wait_for_selector('#send')
-        page.select_option('#account', 'Sample Store')
+        assert page.input_value('#permission') == 'read'
+        assert page.locator('#permission option').count() == 1
         page.click('#options')
         page.select_option('#model','gpt-5.4')
         page.select_option('#effort','high')
         page.keyboard.press('Escape')
-        for permission, policy in [('read','never'),('ask','untrusted'),('auto','on-request')]:
-            page.select_option('#permission',permission)
-            ask('options ' + permission)
-            page.get_by_text(policy + '/gpt-5.4/high/Sample Store', exact=True).wait_for()
-            page.wait_for_selector('#send')
+        ask('options read')
+        page.get_by_text('never/gpt-5.4/high/Studio Seoul', exact=True).wait_for()
+        page.wait_for_selector('#send')
+        capture('command')
         page.evaluate(r"""() => {
           const chats = JSON.parse(localStorage.sellerChats);
           chats[0].turns[0].events = [{type:'message', id:'x', text:
@@ -121,7 +108,7 @@ def exercise(browser, width, height, folder):
           localStorage.sellerChats = JSON.stringify(chats);
         }""")
         page.reload()
-        page.wait_for_selector('#logo')
+        page.wait_for_selector('#question:enabled')
         sidebar()
         page.locator('.row button:first-child').first.click()
         answer = page.locator('.answer').first
