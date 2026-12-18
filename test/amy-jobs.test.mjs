@@ -52,3 +52,17 @@ test("product judge rejects rehearsal origins, embedded credentials and inline k
   await assert.rejects(analyzeJob(path,{reports:dir}));
   await withStore(dir,sql=>assert.equal(sql.prepare("SELECT state FROM analysis_run").get().state,"failed"));
 });
+
+test("direct analysis CLI refuses a job outside SELLER_ACCOUNT before writing",async t=>{
+  const {spawnSync}=await import("node:child_process");
+  const {readdir}=await import("node:fs/promises");
+  const {dir,path,scope}=await fixture(t);
+  const run=account=>spawnSync(process.execPath,["bin/amy-analysis.mjs",path],{
+    env:{...process.env,AMY_REPORTS:dir,SELLER_ACCOUNT:account},encoding:"utf8"
+  });
+  const denied=run("other");
+  assert.equal(denied.status,1);
+  assert.match(denied.stderr,/분석 실패/);
+  assert.deepEqual(await readdir(dir),["job.json"]);
+  assert.equal(run(scope.account).status,0);
+});
