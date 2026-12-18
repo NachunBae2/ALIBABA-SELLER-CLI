@@ -29,10 +29,10 @@ test("visible analytics waits for binding, not raw selection", async () => {
   const events = new EventTarget();
   const account = Object.assign(events,{value:"second"});
   const node = {hidden:true,append(){},replaceChildren(){},setAttribute(){}};
-  const elements = {account,amy:node,analysisTab:{...node},title:{...node}};
+  const elements = {account,amy:Object.assign(new EventTarget(),node),analysisTab:{...node},title:{...node}};
   const calls = [];
   const src = readFileSync("workspace/amy.js","utf8").replace(/^import .*;/,"");
-  runInNewContext(src,{window:new EventTarget(),document:{getElementById:id=>elements[id],createElement:()=>({...node})},
+  runInNewContext(src,{Event,window:new EventTarget(),document:{getElementById:id=>elements[id],createElement:()=>({...node})},
     fetch:async (url,init)=>{calls.push(JSON.parse(init.body));return {ok:true,json:async()=>({customers:[]})};}});
   events.dispatchEvent(new Event("change"));
   elements.analysisTab.onclick();

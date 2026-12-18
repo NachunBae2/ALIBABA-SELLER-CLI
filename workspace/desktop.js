@@ -14,8 +14,18 @@ function button(label, fn) {
   b.onclick = fn;
   return b;
 }
-function openWork(title, subtitle) {
+let workTool;
+function syncQuick() {
+  const active = $("amy").hidden ? workTool : null;
+  tools.forEach(([name],i) => {
+    $("quick").children[i].setAttribute("aria-pressed",String(name === active));
+  });
+}
+$("amy").addEventListener("amy-visibility",syncQuick);
+function openWork(title, subtitle, name) {
+  workTool = name;
   if (!$("amy").hidden) window.dispatchEvent(new Event("amy-close"));
+  syncQuick();
   work.replaceChildren(el("h1", title), el("p", subtitle));
   work.scrollTop = 0;
 }
@@ -213,7 +223,7 @@ async function run([name, title], text = "") {
   const controller = new AbortController();
   const stop = button("정지", () => controller.abort());
   node.append(status,stop);
-  openWork(title,period);
+  openWork(title,period,name);
   work.append(el("p","조회 중…"));
   try {
     const response = await fetch("/codex/amy-tool", {signal:controller.signal,method:"POST",headers:{"Content-Type":"application/json"},
@@ -226,7 +236,7 @@ async function run([name, title], text = "") {
       if (account.value !== store) return;
       $("shade").hidden = true;
       version++;
-      openWork(title,period);
+      openWork(title,period,name);
       if (data.inquiries && data.cases) {
         for (const key of ["inquiries","cases"]) {
           const part = data[key];
@@ -252,7 +262,7 @@ async function run([name, title], text = "") {
     if (store !== account.value || !node.isConnected) return;
     status.textContent = controller.signal.aborted ? "결과 수신 중지" : error.message === "account_mismatch" ? "Amy 연결 계정과 선택한 계정을 확인하세요." :
       Object.hasOwn(labels,error.message) ? fmt(error.message) : "조회하지 못했습니다. 연결과 설정을 확인하세요.";
-    if (seq === version && $("amy").hidden) openWork(title,status.textContent);
+    if (seq === version && $("amy").hidden) openWork(title,status.textContent,name);
     node.append(button("다시 시도", () => run([name,title],text)));
   } finally {
     stop.remove();

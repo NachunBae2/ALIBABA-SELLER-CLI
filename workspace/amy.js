@@ -45,6 +45,7 @@ const post=async body=>{
 function close(){
   version++;
   root.hidden=true;
+  root.dispatchEvent(new Event("amy-visibility"));
   root.replaceChildren();
   $("title").hidden=false;
   tab.textContent="대시보드";
@@ -56,6 +57,7 @@ account.addEventListener("amy-bound",()=>{if(!root.hidden)load();});
 async function load(selected,refresh=false){
   const token=++version;
   root.hidden=false;
+  root.dispatchEvent(new Event("amy-visibility"));
   $("title").hidden=true;
   tab.textContent="결과로";
   tab.setAttribute("aria-pressed","true");
