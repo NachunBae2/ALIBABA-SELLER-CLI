@@ -358,7 +358,9 @@
       if (!response.ok) {
         if (response.status === 403) {
           const refusal = await response.json().catch(() => ({}));
-          if (refusal.error === 'account_mismatch') {
+          if (refusal.error === 'thread_mismatch') {
+            append({ text: '이 대화는 현재 연결에서 이어갈 수 없습니다. 새 대화를 시작하세요.' });
+          } else if (refusal.error === 'account_mismatch') {
             append({ text: '연결 계정이 다릅니다. 계정 설정을 확인하고 Amy를 다시 열어 주세요.' });
           } else {
             paired = false;

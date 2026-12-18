@@ -318,3 +318,22 @@ test('account rejection is distinct from expired pairing',async()=>{
   assert.match(expired.answers[0],/연결이 만료/);
   assert.equal(expired.question.disabled,true);
 });
+
+test('only threads issued to this bound seller may resume',async t=>{
+  const first = await startup(t,'test/fixtures/amy-two-accounts.json');
+  const second = await startup(t,'test/fixtures/amy-two-accounts.json');
+  const account = 'Sample Store', other = 'Other Store', question = 'options read';
+  await first('bind',{account});
+  await second('bind',{account:other});
+  const started = await (await first('turn',{account,question})).text();
+  const {threadId} = started.trim().split('\n').map(line=>JSON.parse(line)).find(e=>e.type==='thread');
+  assert.equal((await second('turn',{account:other,question,threadId})).status,403);
+  assert.equal((await first('turn',{account,question,threadId:'unknown'})).status,403);
+  assert.equal((await first('turn',{account,question,threadId})).status,200);
+});
+
+test('unavailable thread leaves device paired for a new chat',async()=>{
+  const result = await submitChat([],false,{refusal:'thread_mismatch'});
+  assert.match(result.answers[0],/새 대화/);
+  assert.equal(result.question.disabled,false);
+});
