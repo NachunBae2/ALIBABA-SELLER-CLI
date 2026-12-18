@@ -52,7 +52,7 @@ function close(){
 }
 window.addEventListener("amy-close",close);
 tab.onclick=()=>root.hidden?load():close();
-account.addEventListener("change",()=>{if(!root.hidden)load();});
+account.addEventListener("amy-bound",()=>{if(!root.hidden)load();});
 async function load(selected,refresh=false){
   const token=++version;
   root.hidden=false;

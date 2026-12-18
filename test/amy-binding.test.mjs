@@ -22,3 +22,17 @@ test("conflicting environment selection fails at startup", () => {
     else process.env.AMY_ACCOUNT = old;
   }
 });
+
+test("visible analytics waits for binding, not raw selection", async () => {
+  const events = new EventTarget();
+  const account = Object.assign(events,{value:"second"});
+  const node = {hidden:false,append(){},replaceChildren(){},setAttribute(){}};
+  const calls = [];
+  const src = readFileSync("workspace/amy.js","utf8").replace(/^import .*;/,"");
+  runInNewContext(src,{window:new EventTarget(),document:{getElementById:id=>id==="account"?account:node,createElement:()=>node},
+    fetch:async (url,init)=>{calls.push(JSON.parse(init.body));return {ok:true,json:async()=>({customers:[]})};}});
+  events.dispatchEvent(new Event("change"));
+  assert.equal(calls.length,0);
+  events.dispatchEvent(new Event("amy-bound"));
+  assert.deepEqual(calls,[{account:"second"}]);
+});

@@ -292,6 +292,7 @@
       const result = await response.json();
       if (result.account !== account) throw Error();
       bound = account;
+      $('account').dispatchEvent(new Event('amy-bound'));
       $('notice').textContent = '';
     } catch {
       $('notice').textContent = '계정 선택을 저장하지 못했습니다. 화면을 새로고침하세요.';
