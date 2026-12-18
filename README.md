@@ -1,8 +1,8 @@
-# ALIBABA-SELLER-CLI
+# Amy
 
-## Seller Ops Chat
+## Amy Chat
 
-개인 기기에서 `alibaba-seller app`을 실행하거나 macOS에서 `Seller Ops.command`를 더블클릭합니다. 기본 브라우저에서 새 작업이 열립니다. 기본 권한은 **모두 허용**이며 일반 명령이 확인 없이 실행될 수 있습니다. [연결 방법과 승인 범위](workspace/DESIGN.md#seller-ops-chat)를 확인하세요.
+개인 기기에서 `alibaba-seller app`을 실행하거나 macOS에서 `Amy.command`를 더블클릭합니다. 기본 브라우저에서 새 작업이 열립니다. 기본 권한은 **모두 허용**이며 일반 명령이 확인 없이 실행될 수 있습니다. [연결 방법과 승인 범위](workspace/DESIGN.md#amy-chat)를 확인하세요.
 
 ## Seller operations area map
 

@@ -1,4 +1,4 @@
-# Seller Ops agent workflow
+# Amy agent workflow
 
 운영자 요청은 `company_init` → `setup_check(account, mock)` → 승인된 `docs_add`와
 `pricelist_set` → `flow_create`/단계 추가·이동 → `flow_preview` →

@@ -112,7 +112,7 @@
   const title = thread => thread.title || thread.turns[0].question.trim().replace(/\s+/g, ' ').slice(0, 42);
   function menu() {
     $('title').textContent = selected ? title(selected) : '새 작업';
-    question.placeholder = selected ? '답장하기' : 'Seller Ops에 작업을 요청하세요';
+    question.placeholder = selected ? '답장하기' : 'Amy에 작업을 요청하세요';
     $('recent').replaceChildren();
     const search = $('filter').value.trim().toLowerCase();
     const matches = threads.filter(t => title(t).toLowerCase().includes(search));
@@ -379,5 +379,5 @@
     }
   };
   controls();
-  status().catch(() => { $('notice').textContent = '연결이 만료되었습니다. Seller Ops를 다시 열어 주세요.'; });
+  status().catch(() => { $('notice').textContent = '연결이 만료되었습니다. Amy를 다시 열어 주세요.'; });
 })();
