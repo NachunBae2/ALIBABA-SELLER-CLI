@@ -161,3 +161,10 @@ test("mobile work and assistant follow each other in a scrollable column",async(
   assert.match(mobile,/main \{[^}]*grid-template:54px auto auto[^}]*overflow-y:auto/);
   assert.doesNotMatch(mobile,/#assistant \{[^}]*max-height:52dvh/);
 });
+
+test("read phrases outrank draft verbs",()=>{
+  for (const text of ["견적 보내기 이력 조회","자료 보내기 목록","답장 보내기 확인","견적 만들어 준 내역"]) {
+    assert.equal(intent(text),undefined,text);
+  }
+  assert.equal(intent("광고 자료 보내기 이력 조회"),tools[3]);
+});

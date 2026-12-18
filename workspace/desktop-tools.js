@@ -18,7 +18,7 @@ export function intent(text) {
   }
   const write = /보내|만들|만드|작성|전달|전송|발송|생성|\b(?:send|create|make|draft|write|forward)\b/i;
   const read = /조회|이력|목록|보여|확인|내역|현황|상태|\b(?:show|list|history|review)\b/i;
-  if (write.test(text) && (!read.test(text) || /(?:보내|만들어|작성해|전달해|전송해|발송해|생성해)/.test(text))) {
+  if (write.test(text) && !read.test(text)) {
     const draft = [drafts[2], drafts[0], drafts[1]].find(([,pattern]) => pattern.test(text));
     if (draft) return draft;
   }
