@@ -23,10 +23,11 @@ import { spawn } from "node:child_process";
 import { dirname } from "node:path";
 import { join } from "node:path";
 const args = process.argv.slice(2), opt = key => args[args.indexOf(key)+1];
-const mode = process.env.FAKE, account = mode === "wrong" ? "other" : "sample";
+const expected = process.env.FAKE_KEY || "sample";
+const mode = process.env.FAKE, account = mode === "wrong" ? "other" : expected;
 const start = opt("--start"), end = opt("--end");
 const raw = { email: "${secret}", cookie: "hidden-cookie", body: "raw-message" };
-if (opt("--account") !== "sample" || opt("--transport") !== "api" || !args.includes("--json")) process.exit(1);
+if (opt("--account") !== expected || opt("--transport") !== "api" || !args.includes("--json")) process.exit(1);
 if (mode === "cache") {
   const { dumpWindows } = await import(process.env.CLI_MODULE);
   const root = opt("--dump-dir"), sibling = join(dirname(root),"sellercentral-raw-other");
@@ -386,4 +387,15 @@ test("desktop selection scopes the actual CLI and validates its returned seller 
     if (mode) assert.equal(body.reason,"account_mismatch");
     else assert.equal(body.success,true);
   }
+});
+
+test("quick ads passes a spaced account as one literal argument", () => {
+  const env = {...process.env,NODE_ENV:"test",SELLER_CLI:cli,FAKE_KEY:"Studio Seoul"};
+  delete env.AMY_ACCOUNT;
+  const result = spawnSync(process.execPath,["--input-type=module","-e",`
+    import {callTool} from "./lib/amy/mcp-read.mjs";
+    console.log(JSON.stringify(await callTool("amy_ads_review",${JSON.stringify(dates)},"Studio Seoul")));
+  `],{env,encoding:"utf8"});
+  assert.equal(result.status,0,result.stderr);
+  assert.equal(JSON.parse(result.stdout).success,true,result.stdout);
 });
