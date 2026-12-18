@@ -366,3 +366,24 @@ test("orphan cleanup preserves explicit denial and authentication exits", () => 
     assert.equal(statSync(folder,{throwIfNoEntry:false}),undefined);
   }
 });
+
+test("desktop selection scopes the actual CLI and validates its returned seller without environment overrides", () => {
+  const code = `
+    import { appAdapter } from "./lib/amy/app-adapter.mjs";
+    const keys = ["other","sample"];
+    const adapter = appAdapter({},keys);
+    adapter.bind("sample",keys);
+    const result = await adapter.read({account:"sample",name:"amy_ads_review",args:${JSON.stringify(dates)}},keys);
+    console.log(JSON.stringify(result));
+  `;
+  for (const mode of ["","wrong"]) {
+    const env = {...process.env,NODE_ENV:"test",SELLER_CLI:cli,FAKE:mode};
+    for (const key of ["AMY_ACCOUNT","AMY_CUSTOMER","AMY_REPORTS"]) delete env[key];
+    const result = spawnSync(process.execPath,["--input-type=module","-e",code],{env,encoding:"utf8"});
+    assert.equal(result.status,0,result.stderr);
+    const [status,body] = JSON.parse(result.stdout);
+    assert.equal(status,200);
+    if (mode) assert.equal(body.reason,"account_mismatch");
+    else assert.equal(body.success,true);
+  }
+});
