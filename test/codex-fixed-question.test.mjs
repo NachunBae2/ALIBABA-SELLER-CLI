@@ -220,7 +220,7 @@ test("a wrong Host or Origin is refused before the fixed question is accepted", 
 });
 
 test("production Chat exchanges a link once, rejects other origins and expires cookies on restart", async t => {
-  const start = () => local.createSellerBridge({ port: 0, approve: async () => true });
+  const start = () => local.createSellerBridge({ port: 0, accountsFile: "test/fixtures/seller-accounts.json", approve: async () => true });
   let bridge = await start();
   t.after(() => bridge.close());
   const post = (route, cookie = "", origin = bridge.origin) => fetch(bridge.origin + "/codex/" + route, {
@@ -243,7 +243,7 @@ test("production Chat exchanges a link once, rejects other origins and expires c
   assert.equal((await post("status", cookie)).status, 403);
 });
 test("agent opens on a new task with permissions and separate seller data", async t => {
-  const bridge = await local.createSellerBridge({port:0});
+  const bridge = await local.createSellerBridge({port:0,accountsFile:"test/fixtures/seller-accounts.json"});
   t.after(() => bridge.close());
   const page = await (await fetch(bridge.origin)).text();
   assert.ok(page.includes("새 작업") && page.includes("매번 확인") && !page.includes("settingsTab"));

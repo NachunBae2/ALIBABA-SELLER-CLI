@@ -129,7 +129,7 @@ test('paired agent receives CLI read usage separately from approval-only actions
 
 test('one-time links reject missing origins, stale links and simultaneous redemption', async t => {
   let now = 0;
-  const bridge = await createBridge({root:'workspace', agent:{}, approve:async()=>true, now:()=>now, ttlMs:100});
+  const bridge = await createBridge({root:'workspace', agent:{accountsFile:'test/fixtures/seller-accounts.json'}, approve:async()=>true, now:()=>now, ttlMs:100});
   t.after(()=>bridge.close());
   const claim = (token, origin) => fetch(bridge.origin+'/codex/pair', {
     method:'POST', headers:{'content-type':'application/json','x-seller-bridge':token,...origin && {origin}},
@@ -261,4 +261,45 @@ test('chat and analysis reject a configured but unbound account',async t=>{
       assert.equal(response.status,403,path);
     }
   }
+});
+
+import { createSellerBridge } from '../lib/codex-local.mjs';
+
+async function startup(t, accountsFile) {
+  const previous = process.env.AMY_ACCOUNT;
+  delete process.env.AMY_ACCOUNT;
+  t.after(() => { if (previous !== undefined) process.env.AMY_ACCOUNT = previous; });
+  const bridge = await createSellerBridge({port:0, accountsFile,
+    launch:()=>spawn(process.execPath,['test/fixtures/seller-agent.mjs'],{env:{}})});
+  t.after(()=>bridge.close());
+  const headers = {origin:bridge.origin,'content-type':'application/json','x-seller-bridge':bridge.token};
+  const post = (route,body={})=>fetch(bridge.origin+'/codex/'+route,{method:'POST',headers,body:JSON.stringify(body)});
+  const pair = await post('pair');
+  headers.cookie = pair.headers.get('set-cookie').split(';')[0];
+  delete headers['x-seller-bridge'];
+  return post;
+}
+
+test('startup binds the only configured seller and chats without an override',async t=>{
+  const post = await startup(t,'test/fixtures/seller-accounts.json');
+  const account = 'Sample Store';
+  assert.deepEqual(await (await post('status')).json(),{account,accounts:[account]});
+  assert.match(await (await post('turn',{account,question:'options read'})).text(),/never.*Sample Store/);
+});
+
+test('startup choice is required once and cannot race or switch',async t=>{
+  const post = await startup(t,'test/fixtures/amy-two-accounts.json');
+  const accounts = ['Sample Store','Other Store'];
+  assert.deepEqual(await (await post('status')).json(),{account:'',accounts});
+  assert.equal((await post('turn',{account:accounts[0],question:'options read'})).status,403);
+  assert.equal((await post('bind',{account:'unknown'})).status,403);
+  const responses = await Promise.all(accounts.map(account=>post('bind',{account})));
+  assert.deepEqual(responses.map(r=>r.status).sort(),[200,403]);
+  const account = accounts[responses.findIndex(r=>r.ok)];
+  assert.deepEqual(await (await post('status')).json(),{account,accounts:[account]});
+  const other = accounts.find(key=>key!==account);
+  assert.equal((await post('bind',{account:other})).status,403);
+  const denied = await post('turn',{account:other,question:'options read'});
+  assert.equal(denied.status,403);
+  assert.equal((await denied.json()).error,'account_mismatch');
 });
