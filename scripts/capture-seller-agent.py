@@ -1,18 +1,18 @@
-"""From the repo root with Python Playwright, Chromium and Playwright ffmpeg."""
+"""Run with --aside for the synthetic chat smoke test, or Playwright for full videos."""
 import os
+import re
+import sys
 from pathlib import Path
 import subprocess
 import tempfile
-from playwright.sync_api import sync_playwright
 
 OUT = Path("docs/evidence/seller-agent")
 OUT.mkdir(parents=True, exist_ok=True)
 fixture = """
-import { createBridge } from './lib/codex-bridge.mjs';
+import { createSellerBridge } from './lib/codex-local.mjs';
 import { spawn } from 'node:child_process';
-const bridge = await createBridge({root:'workspace',agent:{accountsFile:process.env.FIXTURE,amyAccount:'Studio Seoul',
-  amyTool:async()=>({success:true,data:{count:3}}),
-  launch:()=>spawn(process.execPath,['test/fixtures/seller-agent.mjs'],{env:{}})}});
+const bridge = await createSellerBridge({port:0,accountsFile:process.env.FIXTURE,
+  launch:()=>spawn(process.execPath,['test/fixtures/seller-agent.mjs'],{env:{}})});
 process.stdout.write(bridge.url+'\\n');
 process.stdin.on('end',async()=>await bridge.close()).resume();
 """
@@ -20,11 +20,11 @@ process.stdin.on('end',async()=>await bridge.close()).resume();
 
 def exercise(browser, width, height, folder):
     accounts = Path(folder) / 'accounts.json'
-    accounts.write_text('{"Studio Seoul":{}, "Sample Store":{}}')
+    accounts.write_text('{"Studio Seoul":{}}')
     size = {'width': width, 'height': height}
     with subprocess.Popen(['node', '--input-type=module', '-e', fixture],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
-                          env={**os.environ, 'FIXTURE': str(accounts), 'SELLER_ACCOUNT': 'Studio Seoul'}) as server:
+                          env={**os.environ, 'FIXTURE': str(accounts)}) as server:
         ctx = browser.new_context(viewport=size, record_video_dir=folder, record_video_size=size,
                                   reduced_motion='reduce', color_scheme='light')
         page = ctx.new_page()
@@ -54,7 +54,7 @@ def exercise(browser, width, height, folder):
 
         capture('new')
         ask('오늘 미답변 문의가 몇 건이야?')
-        page.get_by_text('작업 중…', exact=False).first.wait_for()
+        page.locator('article > details > summary').filter(has_text=re.compile(r'생각 중…|도구 \d+개')).first.wait_for()
         page.wait_for_selector('.answer table')
         page.wait_for_selector('#send')
         answer = page.locator('.answer').first
@@ -117,6 +117,53 @@ def exercise(browser, width, height, folder):
         ctx.close()
         page.video.save_as(OUT / f'flow-{width}.webm')
 
+
+def capture_aside(folder):
+    """Smoke test the live progress label and the final answer in an existing Aside browser."""
+    import base64
+    import json
+    accounts = Path(folder) / 'accounts.json'
+    accounts.write_text('{"Studio Seoul":{}}')
+    with subprocess.Popen(['node', '--input-type=module', '-e', fixture],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                          env={**os.environ, 'FIXTURE': str(accounts)}) as server:
+        url = server.stdout.readline().strip()
+        code = r"""
+const tab = await openTab(URL_PLACEHOLDER);
+try {
+  await tab.setViewportSize({width:1440,height:900});
+  await tab.locator('#question:enabled').waitFor({timeout:5000});
+  await tab.locator('#question').fill('오늘 미답변 문의가 몇 건이야?');
+  await tab.locator('#send').click();
+  await tab.locator('article > details > summary').filter({hasText:/생각 중…|도구 \d+개/}).first().waitFor({timeout:5000});
+  await tab.locator('.answer table').waitFor({timeout:5000});
+  if (await tab.locator('.answer tbody tr').count() !== 2) throw Error('answer rows');
+  display(await tab.screenshot());
+  for (const label of ['첫 답장','자료 전달','견적']) {
+    await tab.locator('#question').fill(label+' 작성해줘');
+    await tab.locator('#send').click();
+    for (const action of ['승인 요청','최종 확인','보내기']) {
+      const button = tab.locator('#confirm .primary').filter({hasText:action});
+      await button.click({timeout:3000});
+    }
+    if (!(await tab.locator('.tool-card').last().innerText()).includes('실제 발송 없음')) throw Error('simulation');
+  }
+} finally { await closeTab(tab); }
+"""
+        result = subprocess.run(['aside', 'repl', '--account', 'u0', '--host', 'local', '--agent', 'chatgpt', '--json', '--file', '-', '--title', 'Amy synthetic capture'],
+                                input=code.replace('URL_PLACEHOLDER', json.dumps(url)), text=True, capture_output=True)
+        if result.returncode:
+            raise RuntimeError('Aside capture failed. Check the local browser connection and progress label.')
+        image = next(item for item in json.loads(result.stdout)['run']['content'] if item['type'] == 'image')
+        (OUT / 'chat-aside.jpg').write_bytes(base64.b64decode(image['data']))
+
+
+if '--aside' in sys.argv:
+    with tempfile.TemporaryDirectory() as folder:
+        capture_aside(folder)
+    sys.exit(0)
+
+from playwright.sync_api import sync_playwright
 
 with tempfile.TemporaryDirectory() as folder, sync_playwright() as playwright:
     browser = playwright.chromium.launch(executable_path='/usr/bin/chromium')

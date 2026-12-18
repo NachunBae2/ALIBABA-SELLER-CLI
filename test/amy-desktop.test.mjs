@@ -153,6 +153,8 @@ test("explicit Amy names win over keywords and nouns do not trigger drafts",()=>
 test("capture uses desktop simulation and read-only settings",async()=>{
   const script=await readFile("scripts/capture-seller-agent.py","utf8");
   assert.match(script,/#confirm .primary/);
+  assert.match(script,/생각 중…/);
+  assert.doesNotMatch(script,/작업 중…/);
   assert.doesNotMatch(script,/\.approval|['"]ask['"]|['"]auto['"]/);
 });
 test("mobile work and assistant follow each other in a scrollable column",async()=>{
