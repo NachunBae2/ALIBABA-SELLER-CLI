@@ -25,7 +25,12 @@ h2 { margin:32px 0 10px; font-size:16px }
 #quick button,#drafts button { justify-content:center; font-size:13px; font-weight:550; padding:9px 3px; background:var(--bg); border:1px solid var(--line) }
 #drafts { padding-bottom:15px; border-bottom:1px solid var(--line) }
 #drafts button { color:var(--muted); background:transparent; border-style:dashed }
-#quick button:hover,#drafts button:hover,.tool-card button:hover { background:var(--tint); color:var(--accent) }
+@media (hover: hover) and (pointer: fine) {
+  #quick button:hover { border-color:var(--muted) }
+}
+#quick button:focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+#quick button[aria-pressed="true"] { background:var(--tint); color:var(--accent); border-color:var(--accent); font-weight:700 }
+#drafts button:hover,.tool-card button:hover { background:var(--tint); color:var(--accent) }
 #log { padding:16px; min-height:0 }
 #log:has(#logo)::before { content:"어떤 업무를 확인할까요?"; display:block; margin-top:20px; color:var(--muted) }
 .tool-card { background:var(--bg); border:1px solid var(--line); border-radius:14px; padding:15px; margin:0 0 12px }

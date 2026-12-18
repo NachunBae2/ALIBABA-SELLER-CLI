@@ -60,7 +60,8 @@ test("desktop button renders fake MCP results and approval never posts a write",
   class Element {
     value = "";
     add() {}
-    setAttribute() {}
+    attributes = new Map();
+    setAttribute(key,value) { this.attributes.set(key,value); }
     children = [];
     hidden = false;
     isConnected = true;
@@ -89,7 +90,8 @@ test("desktop button renders fake MCP results and approval never posts a write",
   get("activity").append(new Element());
   const calls = [];
   const original = globalThis.fetch;
-  t.after(() => { delete globalThis.document; globalThis.fetch = original; });
+  globalThis.window = new EventTarget();
+  t.after(() => { delete globalThis.window; delete globalThis.document; globalThis.fetch = original; });
   globalThis.document = {getElementById:get, createElement:tag => Object.assign(new Element(),{tag})};
   globalThis.fetch = async (path, options) => {
     calls.push([path,JSON.parse(options.body)]);
@@ -174,6 +176,48 @@ test("desktop button renders fake MCP results and approval never posts a write",
     [4,{state:"부분 결과",stages:[{name:"유입",count:23},{name:"주문서",count:null,complete:false,reason:"조회 실패"}]},
       ["유입 23명","부분 결과","조회 실패","미확인"]],
   ];
+  await t.test("quick selection follows the visible report, dashboard and restored results",async()=>{
+    await import("../workspace/amy.js");
+    const quick = get("quick").children;
+    const check = index => assert.deepEqual(quick.map(b=>b.attributes.get("aria-pressed")),
+      tools.map((_,i)=>String(i===index)));
+    get("analysisTab").onclick();
+    check(-1);
+    for (const index of [4,3,2]) {
+      const data = reports.find(([i])=>i===index)[1];
+      globalThis.fetch = async () => ({ok:true,json:async()=>({success:true,data})});
+      await quick[index].onclick();
+      assert.equal(get("work").children[0].textContent,tools[index][1]);
+      check(index);
+    }
+    get("analysisTab").onclick();
+    check(-1);
+    get("analysisTab").onclick();
+    check(2);
+    get("home").onclick();
+    check(-1);
+    const card = get("log").children.find(n=>n.children?.[0]?.textContent==="판매 흐름");
+    card.children.find(n=>n.textContent==="결과 보기").onclick();
+    check(4);
+    get("fresh").dispatchEvent(new Event("click"));
+    check(-1);
+  });
+  for (const success of [true,false]) {
+    await t.test("restore "+(success ? "result" : "error")+" completed behind dashboard",async()=>{
+      let finish;
+      globalThis.fetch = path => path === "/codex/amy-tool" ? new Promise(resolve=>{ finish = resolve; }) : Promise.resolve({ok:false});
+      const request = get("quick").children[4].onclick();
+      get("analysisTab").onclick();
+      finish({ok:success,status:403,json:async()=>({success,data:reports[2][1]})});
+      await request;
+      assert.equal(get("amy").hidden,false);
+      assert.match(get("work").text,/조회 중/);
+      get("analysisTab").onclick();
+      assert.doesNotMatch(get("work").text,/조회 중/);
+      assert.match(get("work").text,success ? /유입 23명/ : /연결 계정/);
+      assert.equal(get("quick").children[4].attributes.get("aria-pressed"),"true");
+    });
+  }
   for (const [index,data,expected] of reports) {
     await t.test(tools[index][1]+" shows one flat table and collapsed JSON",async()=>{
       data.extra = "<img onerror=alert(1)>";
