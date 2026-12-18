@@ -8,12 +8,21 @@ export const tools = [
 ];
 export const drafts = [
   ["첫 답장", /답장|회신|reply/i, "문의 감사합니다. 필요한 수량과 배송지를 알려주세요."],
-  ["자료 전달", /자료|보내|전송|발송|send/i, "전달할 제품 자료와 수신자를 확인해 주세요."],
+  ["자료 전달", /자료|문서|파일|document|file/i, "전달할 제품 자료와 수신자를 확인해 주세요."],
   ["견적", /견적|quote/i, "제품, 수량, 단가와 운임을 확인한 뒤 견적을 작성합니다."],
 ];
 export function intent(text) {
-  return [drafts[2], drafts[0], drafts[1]].find(([,pattern]) => pattern.test(text))
-    ?? tools.find(([id,,pattern]) => text.includes(id) || pattern.test(text));
+  for (const id of text.match(/\bamy_\w+\b/gi) ?? []) {
+    const named = tools.find(([name]) => name === id.toLowerCase());
+    if (named) return named;
+  }
+  const write = /보내|만들|만드|작성|전달|전송|발송|생성|\b(?:send|create|make|draft|write|forward)\b/i;
+  const read = /조회|이력|목록|보여|확인|내역|현황|상태|\b(?:show|list|history|review)\b/i;
+  if (write.test(text) && (!read.test(text) || /(?:보내|만들어|작성해|전달해|전송해|발송해|생성해)/.test(text))) {
+    const draft = [drafts[2], drafts[0], drafts[1]].find(([,pattern]) => pattern.test(text));
+    if (draft) return draft;
+  }
+  return tools.find(([, ,pattern]) => pattern.test(text));
 }
 
 export function parameters(name, text, now = new Date()) {
