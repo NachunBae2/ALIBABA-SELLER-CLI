@@ -156,7 +156,7 @@ test('permissions reach app-server and invalid settings are rejected', async t =
 });
 
 // Run the actual form handler and inspect the answer nodes after the final render.
-async function submitChat(chunks, cancelFails = false) {
+async function submitChat(chunks, cancelFails = false, { account = 'sample', refusal } = {}) {
   const calls = [];
   const reader = {
     async read() {
@@ -193,18 +193,19 @@ async function submitChat(chunks, cancelFails = false) {
     URLSearchParams, TextDecoderStream, Option: class {}, setInterval: noop, clearInterval: noop,
     setTimeout: noop, clearTimeout: noop,
     fetch: async path => path === '/codex/status'
-      ? { ok: true, json: async () => ({ accounts: [] }) }
-      : { ok: path === '/codex/turn', body },
+      ? { ok: true, json: async () => ({ accounts: account ? [account] : [], account }) }
+      : refusal ? { ok:false, status:403, json:async()=>({error:refusal}) } : { ok: path === '/codex/turn', body },
   });
   await new Promise(resolve => setImmediate(resolve));
   const question = getElementById('question');
   question.value = 'test';
   question.oninput();
+  if (!account) return { question, notice:getElementById('notice').textContent };
   assert.equal(getElementById('send').disabled, false);
   await question.form.onsubmit({ preventDefault: noop });
   const answers = getElementById('log').children.flatMap(article =>
     article.children.filter(node => node.className === 'answer').map(node => node.innerHTML));
-  return { answers, calls };
+  return { answers, calls, question };
 }
 
 const reply = '{"type":"message","id":"a","text":"답변"}\n{"type":"done"}\n';
@@ -302,4 +303,18 @@ test('startup choice is required once and cannot race or switch',async t=>{
   const denied = await post('turn',{account:other,question:'options read'});
   assert.equal(denied.status,403);
   assert.equal((await denied.json()).error,'account_mismatch');
+});
+
+test('empty account disables chat and explains selection',async()=>{
+  const {question,notice} = await submitChat([],false,{account:''});
+  assert.equal(question.disabled,true);
+  assert.match(notice,/계정/);
+});
+test('account rejection is distinct from expired pairing',async()=>{
+  const mismatch = await submitChat([],false,{refusal:'account_mismatch'});
+  assert.match(mismatch.answers[0],/계정/);
+  assert.equal(mismatch.question.disabled,false);
+  const expired = await submitChat([],false,{refusal:'device'});
+  assert.match(expired.answers[0],/연결이 만료/);
+  assert.equal(expired.question.disabled,true);
 });
