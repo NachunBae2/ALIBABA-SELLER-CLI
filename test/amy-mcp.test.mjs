@@ -106,14 +106,14 @@ function files() {
   });
 }
 
-test("AMY advertises only five account-free read tools", () => {
+test("AMY advertises only six account-free read tools", () => {
   const [init, list] = request([{ method: "initialize" }, { method: "tools/list" }]);
   assert.ok(init.capabilities.tools);
-  assert.deepEqual(list.tools.map(t => t.name), [weekly, ads, funnel, "amy_morning_inbox", "amy_case_review"]);
+  assert.deepEqual(list.tools.map(t => t.name), [weekly, ads, funnel, "amy_morning_inbox", "amy_case_review", "amy_read"]);
   for (const t of list.tools) {
     assert.equal(t.annotations.readOnlyHint, true);
     assert.equal(t.inputSchema.additionalProperties, false);
-    assert.deepEqual(Object.keys(t.inputSchema.properties), t.name === funnel ? ["run"] :
+    assert.deepEqual(Object.keys(t.inputSchema.properties), t.name === "amy_read" ? [] : t.name === funnel ? ["run"] :
       t.name === "amy_case_review" ? ["case_id"] : t.name === "amy_morning_inbox" ? ["start","end","status"] : ["start","end"]);
   }
 });
