@@ -1,0 +1,5 @@
+1 alert {"badge":"수집 누락","text":"수집 누락 누락 1구간은 결과에 미확인으로 표시됩니다.","bDisplay":"inline","bFont":"12px","boxH":54}
+2 mockup placeholder {"font":"system-ui, -apple-system, \"system-ui\", \"Apple SD Gothic Neo\", \"Malgun Gothic\", \"Noto Sans KR\", sans-serif","ls":"normal"}
+2 app placeholder {"font":"system-ui, -apple-system, \"system-ui\", \"Apple SD Gothic Neo\", \"Malgun Gothic\", \"Noto Sans KR\", sans-serif","ls":"normal"}
+3 app 390 {"quickScroll":390,"quickClient":390,"quickWrap":"wrap","quickOverflow":"visible","quickH":86,"menuDisplay":"flex","menuW":44,"menuH":44,"docOverflow":0}
+4 marketing {"sheetTitle":"요약 수치","mockTag":"모의 데이터","labels":["문의 유입","메시지 안내 유입","RFQ"],"values":["0명","0명","미수집"]}

@@ -341,7 +341,18 @@ function marketing(){
   }
   const columns=["노출","클릭","방문","일별 방문자 합","문의 건","채팅 건","문의자","채팅 인원","연결 인원","유효","구매","미연결 건","미연결 인원","비용","CTR","CPC","문의자 단가","연결률","유효 단가","구매 단가"];
   const values=a=>[a.impressions,a.clicks,a.visits,a.dailyVisitors,a.inquiries,a.chats,a.inquirers,a.chatters,a.people,a.qualified,a.purchases,a.unlinked,a.unlinkedPeople,a.cost,a.ctr,a.cpc,a.cpi,a.linked,a.cpq,a.cpp];
-  return [hint("채널별 집계와 회원 연결 구간 분리 · 비용은 통화 최소 단위 · 방문자 일별 합은 기간 고유 인원과 다름"),
+  const groups=routeGroups(data.routeBuyers,data.routeTotals);
+  const routeRows=groups?Object.fromEntries(groups.map(g=>[g.route,g])):null;
+  const funnelSummary=el("section","sheet",
+    div("sheet-head",h("요약 수치"),el("span","mock-tag","모의 데이터")),
+    hint("채널별 집계와 회원 연결 구간을 분리한 요약입니다. 카드 수치는 모의 데이터 기준입니다."),
+    div("funnel-summary",["inquiry","message_guide","rfq"].map(route=>{
+      const g=routeRows?.[route];
+      const value=route==="rfq"&&!run.quotes?.collected?"미수집":g?fmt(g.buyers)+"명":"미확인";
+      return div("funnel-card",hint(routeLabels[route]),el("b","",value));
+    })));
+  return [funnelSummary,
+    hint("채널별 집계와 회원 연결 구간 분리 · 비용은 통화 최소 단위 · 방문자 일별 합은 기간 고유 인원과 다름"),
     ...run.channels.map(c=>{
       const groups=data.ads.filter(a=>a.channel===c);
       return panel(c,groups.length?groups.map(a=>div("",hint([a.from,a.to,a.currency,a.zone,a.level??"전체",a.partialRank?"부분 순위":""].map(fmt).join(" · ")),
@@ -351,7 +362,7 @@ function marketing(){
 }
 function metrics(){
   const r=run.response;
-  return panel("지표와 근거",hint("금액은 통화 최소 단위 · 미대조 "+run.unmatched.length+"건"),
+  return el("section","sheet",div("sheet-head",h("지표와 근거"),el("span","mock-tag","모의 데이터")),hint("금액은 통화 최소 단위 · 미대조 "+run.unmatched.length+"건"),
     run.catalog.map(c=>fold(c.title+"   "+Object.entries(data.values).filter(([k])=>k.split(" ").includes(c.key)).map(([k,v])=>k.replace(c.key,"")+" "+fmt(v)).join(" / "),
       div("",c.scope+" · "+c.formula),div("",c.source+" · "+c.caution+" · "+c.next),
       c.key==="median"?table(["첫 질문","질문 사건","답변 사건","분","답변","미해결"],r.samples.map(s=>[s.start,s.questions.map(k=>k.slice(0,8)).join(", "),s.reply.slice(0,8),s.minutes,s.answered.join(),s.missing.join()])):
@@ -393,7 +404,7 @@ function routePanel(){
   const q=run.quotes,rows=data.routeBuyers;
   if(!rows||!q)return hint("RFQ 견적 이력 미수집 · 재분석 필요");
   const groups=routeGroups(rows,data.routeTotals);
-  const summary=panel("최초 유입 경로");
+  const summary=el("section","sheet",div("sheet-head",h("최초 유입 경로"),el("span","mock-tag","모의 데이터")));
   const result=(n,total)=>fmt(n)+" ("+(total?Number((100*n/total).toFixed(1))+"%":"—")+")";
   if(!groups)summary.append(h("합계 불일치"));
   else summary.append(table(["경로","고유 바이어","유효 (비율)","실구매 (비율)","유효 미판정"],groups.map(g=>

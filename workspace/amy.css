@@ -170,3 +170,17 @@
 @media(prefers-reduced-motion:reduce) {
   #amy>h3:only-child::before {animation:none}
 }
+
+#amy .sheet-head { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:4px; }
+#amy .sheet-head h3 { margin:0; }
+#amy .mock-tag { display:inline-flex; align-items:center; gap:4px; padding:2px 7px; border-radius:999px; border:1px solid var(--line); background:var(--surface-2); color:var(--muted); font-size:11px; font-weight:600; white-space:nowrap; }
+#amy .mock-tag::before { content:""; width:5px; height:5px; border-radius:50%; background:var(--warn); }
+#amy .funnel-summary { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin:12px 0 4px; }
+#amy .funnel-card { border:1px solid var(--line); border-radius:8px; background:var(--surface-2); padding:12px 14px; display:grid; gap:4px; min-width:0; }
+#amy .funnel-card small { margin:0; font-size:12px; color:var(--muted); text-transform:none; letter-spacing:0; }
+#amy .funnel-card b { font-size:18px; line-height:1.35; color:var(--ink); font-variant-numeric:tabular-nums; }
+#amy .funnel-note { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:0 0 2px; }
+#amy .screen-alert b { font-size:inherit; display:inline; }
+@media(max-width:760px) {
+  #amy .funnel-summary { grid-template-columns:1fr; }
+}

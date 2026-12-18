@@ -268,8 +268,7 @@ main>header {
   .mobile-nav button[aria-pressed="true"]::before { opacity: 1; background: var(--accent); }
   .agent-heading { padding: 12px 12px 6px; font-size: 14px; }
   .agent-orb { width: 28px; height: 28px; border-radius: 8px; }
-  #quick, #drafts { flex: none; padding: 0 12px 8px; gap: 4px; overflow-x: auto; flex-wrap: nowrap; scrollbar-width: none; }
-  #quick::-webkit-scrollbar, #drafts::-webkit-scrollbar { display: none; }
+  #quick, #drafts { flex: none; padding: 0 12px 8px; gap: 5px; overflow: visible; flex-wrap: wrap; }
   #quick button, #drafts button { font-size: 12px; padding: 8px 10px; min-height: 36px; }
   #drafts { padding-bottom: 10px; }
   #log { flex: 1; max-height: none; min-height: 66px; padding: 10px 12px; }

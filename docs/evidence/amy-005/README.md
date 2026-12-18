@@ -7,3 +7,4 @@
 - `interaction-check.txt`: 로컬 실행에서 직접 조작한 기록(시작 질문 전송, 답변·도구 카드, 승인 3단계 모의 완료, 도구 버튼, 대시보드 Sales→국가→Marketing 왕복, 390 드로어·오버플로 확인)
 
 기획 산출물은 `~/OpenBot/Shared/amy/amy-005-design/`에 있다. 설계 요약은 `docs/amy-005-ui-redesign.md`.
+- `review-check.txt`: 검수 4항목 확인(목업 경고 박스 인라인·컴포저 글꼴·390 빠른질문 줄바꿈과 메뉴 버튼·Marketing Funnel 단계명과 모의 데이터 카드 표시)

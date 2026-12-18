@@ -1,4 +1,4 @@
-':root {
+:root {
   color-scheme: light dark;
   --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
   --font-mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
@@ -268,6 +268,8 @@ textarea {
   resize: none;
   outline: none;
   padding: 2px 2px 8px;
+  font-family: var(--font-sans);
+  letter-spacing: 0;
   font-size: 13.5px;
   line-height: 1.55;
   max-height: 28vh;
@@ -330,9 +332,11 @@ footer label svg { color: var(--muted); width: 15px; height: 15px; }
   textarea { font-size: 15px; min-height: 40px; }
   footer { gap: 2px; }
   footer label, #options { font-size: 11px; padding: 5px 4px; }
+  #menu { width: 44px; height: 44px; align-items: center; justify-content: center; padding: 0; }
+  #menu svg { width: 21px; height: 21px; }
   footer label { flex: none; }
   .compose-note span:last-child { display: none; }
-  #send, #stop, #attach { width: 36px; height: 36px; }
+  #send, #stop, #attach { width: 44px; height: 44px; }
   #starter { padding: 14px 14px 16px; }
   .answer { font-size: 13px; }
 }
