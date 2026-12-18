@@ -24,7 +24,7 @@ def exercise(browser, width, height, folder):
     size = {'width': width, 'height': height}
     with subprocess.Popen(['node', '--input-type=module', '-e', fixture],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
-                          env={**os.environ, 'FIXTURE': str(accounts)}) as server:
+                          env={**os.environ, 'FIXTURE': str(accounts), 'AMY_ACCOUNT': 'Studio Seoul'}) as server:
         ctx = browser.new_context(viewport=size, record_video_dir=folder, record_video_size=size,
                                   reduced_motion='reduce', color_scheme='light')
         page = ctx.new_page()
@@ -126,7 +126,7 @@ def capture_aside(folder):
     accounts.write_text('{"Studio Seoul":{}}')
     with subprocess.Popen(['node', '--input-type=module', '-e', fixture],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
-                          env={**os.environ, 'FIXTURE': str(accounts)}) as server:
+                          env={**os.environ, 'FIXTURE': str(accounts), 'AMY_ACCOUNT': 'Studio Seoul'}) as server:
         url = server.stdout.readline().strip()
         code = r"""
 const tab = await openTab(URL_PLACEHOLDER);

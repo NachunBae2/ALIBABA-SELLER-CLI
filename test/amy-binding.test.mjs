@@ -36,3 +36,8 @@ test("visible analytics waits for binding, not raw selection", async () => {
   events.dispatchEvent(new Event("amy-bound"));
   assert.deepEqual(calls,[{account:"second"}]);
 });
+
+test("both capture launchers override inherited accounts", () => {
+  const script = readFileSync("scripts/capture-seller-agent.py","utf8");
+  assert.equal(script.match(/'AMY_ACCOUNT': 'Studio Seoul'/g)?.length,2);
+});
