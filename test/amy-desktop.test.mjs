@@ -202,6 +202,22 @@ test("desktop button renders fake MCP results and approval never posts a write",
     get("fresh").dispatchEvent(new Event("click"));
     check(-1);
   });
+  for (const success of [true,false]) {
+    await t.test("restore "+(success ? "result" : "error")+" completed behind dashboard",async()=>{
+      let finish;
+      globalThis.fetch = path => path === "/codex/amy-tool" ? new Promise(resolve=>{ finish = resolve; }) : Promise.resolve({ok:false});
+      const request = get("quick").children[4].onclick();
+      get("analysisTab").onclick();
+      finish({ok:success,status:403,json:async()=>({success,data:reports[2][1]})});
+      await request;
+      assert.equal(get("amy").hidden,false);
+      assert.match(get("work").text,/조회 중/);
+      get("analysisTab").onclick();
+      assert.doesNotMatch(get("work").text,/조회 중/);
+      assert.match(get("work").text,success ? /유입 23명/ : /연결 계정/);
+      assert.equal(get("quick").children[4].attributes.get("aria-pressed"),"true");
+    });
+  }
   for (const [index,data,expected] of reports) {
     await t.test(tools[index][1]+" shows one flat table and collapsed JSON",async()=>{
       data.extra = "<img onerror=alert(1)>";

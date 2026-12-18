@@ -25,7 +25,9 @@ h2 { margin:32px 0 10px; font-size:16px }
 #quick button,#drafts button { justify-content:center; font-size:13px; font-weight:550; padding:9px 3px; background:var(--bg); border:1px solid var(--line) }
 #drafts { padding-bottom:15px; border-bottom:1px solid var(--line) }
 #drafts button { color:var(--muted); background:transparent; border-style:dashed }
-#quick button:hover { border-color:var(--muted) }
+@media (hover: hover) and (pointer: fine) {
+  #quick button:hover { border-color:var(--muted) }
+}
 #quick button:focus-visible { outline:2px solid var(--accent); outline-offset:2px }
 #quick button[aria-pressed="true"] { background:var(--tint); color:var(--accent); border-color:var(--accent); font-weight:700 }
 #drafts button:hover,.tool-card button:hover { background:var(--tint); color:var(--accent) }

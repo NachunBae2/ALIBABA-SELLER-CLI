@@ -21,8 +21,22 @@ function syncQuick() {
     $("quick").children[i].setAttribute("aria-pressed",String(name === active));
   });
 }
-$("amy").addEventListener("amy-visibility",syncQuick);
+let pendingResult;
+function showWhenVisible(seq, show) {
+  if (seq !== version) return;
+  if ($("amy").hidden) show();
+  else pendingResult = show;
+}
+$("amy").addEventListener("amy-visibility",()=>{
+  if ($("amy").hidden && pendingResult) {
+    const show = pendingResult;
+    pendingResult = null;
+    show();
+  }
+  syncQuick();
+});
 function openWork(title, subtitle, name) {
+  pendingResult = null;
   workTool = name;
   if (!$("amy").hidden) window.dispatchEvent(new Event("amy-close"));
   syncQuick();
@@ -257,12 +271,12 @@ async function run([name, title], text = "") {
     const entry = button(title,show);
     $("activity").children[0].after(entry);
     if ($("activity").children.length > 7) $("activity").lastChild.remove();
-    if (seq === version && $("amy").hidden) show();
+    showWhenVisible(seq,show);
   } catch (error) {
     if (store !== account.value || !node.isConnected) return;
     status.textContent = controller.signal.aborted ? "결과 수신 중지" : error.message === "account_mismatch" ? "Amy 연결 계정과 선택한 계정을 확인하세요." :
       Object.hasOwn(labels,error.message) ? fmt(error.message) : "조회하지 못했습니다. 연결과 설정을 확인하세요.";
-    if (seq === version && $("amy").hidden) openWork(title,status.textContent,name);
+    showWhenVisible(seq,()=>openWork(title,status.textContent,name));
     node.append(button("다시 시도", () => run([name,title],text)));
   } finally {
     stop.remove();
