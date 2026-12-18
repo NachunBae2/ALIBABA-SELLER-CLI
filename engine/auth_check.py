@@ -46,6 +46,8 @@ def main(argv=None):
     p.add_argument("--all", action="store_true")
     p.add_argument("--json", action="store_true")
     a = p.parse_args(argv)
+    if os.environ.get("SELLER_ACCOUNT") and (a.all or a.account != os.environ["SELLER_ACCOUNT"]):
+        raise SystemExit("account_mismatch")
     config_reason = None
     try:
         with open(a.config, encoding="utf-8") as fh:

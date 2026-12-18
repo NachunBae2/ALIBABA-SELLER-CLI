@@ -110,6 +110,8 @@ def load_pages():
 
 
 def load_account(path, name):
+    if os.environ.get("SELLER_ACCOUNT") and os.environ["SELLER_ACCOUNT"] != name:
+        raise SystemExit("account_mismatch")
     with open(path, encoding="utf-8") as fh:
         accounts = json.load(fh)
     if name not in accounts:

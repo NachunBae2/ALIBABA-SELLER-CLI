@@ -475,6 +475,9 @@ def main(argv=None, gateway=None):
             return 0
         if cmd == "features":
             return cmd_features(a, feats)
+        # Accio connector labels cannot prove the identity of a bound seller.
+        if os.environ.get("SELLER_ACCOUNT"):
+            raise GatewayError(77, "account_mismatch")
         if cmd == "inquiry":  # internal: alibaba-inquiry --transport accio
             return cmd_inquiry(w[1] if len(w) > 1 else "", sys.stdin.read(), lambda: gateway or Gateway())
         g = gateway or Gateway()
