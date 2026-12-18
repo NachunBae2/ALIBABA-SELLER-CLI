@@ -249,6 +249,8 @@
         const source = event.type === 'delta' ? (sources.get(key) || '') + event.text : event.text;
         sources.set(key, source);
         part.innerHTML = markdown.render(source);
+        const failed = event.type !== 'delta' && /^(응답을 완료하지 못했습니다|기기 연결이 만료되었습니다|이 대화는 현재 연결에서|연결 계정이 다릅니다)/.test(event.text || '');
+        part.classList?.toggle?.('error', failed);
       }
     }
     turn.events.forEach(update);
@@ -425,12 +427,50 @@
       question.focus();
     }
   };
+  function setMobileView(view) {
+    if (typeof document === 'undefined' || !document.body) return;
+    document.body.dataset.mobileView = view;
+    for (const button of document.querySelectorAll('.mobile-nav button')) {
+      button.setAttribute('aria-pressed', String(button.dataset.mobileView === view));
+    }
+  }
+  if (typeof window !== 'undefined') window.setMobileView = setMobileView;
+  const shade = $('shade'), closeMenu = $('closeMenu');
+  function closeDrawer() {
+    if (shade) shade.hidden = true;
+    $('menu')?.focus?.();
+  }
+  if (closeMenu) closeMenu.onclick = closeDrawer;
+  if (shade) shade.onclick = closeDrawer;
+  document.addEventListener?.('keydown', event => {
+    if (event.key === 'Escape' && shade && !shade.hidden) closeDrawer();
+  });
+  for (const button of document.querySelectorAll('.mobile-nav button')) {
+    button.onclick = () => {
+      const view = button.dataset.mobileView;
+      if (!$('amy').hidden) $('analysisTab').click();
+      if (view === 'insights') {
+        setMobileView('insights');
+        if ($('amy').hidden) $('analysisTab').click();
+      } else {
+        setMobileView(view);
+      }
+    };
+  }
   for (const button of document.querySelectorAll('#starter button[data-prompt]')) {
     button.onclick = () => {
       if (question.disabled) return;
+      setMobileView('amy');
       question.value = button.dataset.prompt;
       controls();
       question.form.requestSubmit();
+    };
+  }
+  if ($('fresh')) {
+    const freshClick = $('fresh').onclick;
+    $('fresh').onclick = () => {
+      setMobileView('amy');
+      freshClick?.();
     };
   }
   controls();

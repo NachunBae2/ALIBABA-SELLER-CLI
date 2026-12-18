@@ -1,26 +1,26 @@
 #analysisTab {background:var(--surface); color:var(--ink-2); font-weight:600; padding:6px 10px; white-space:nowrap}
-#amy {flex:1; overflow:auto; padding:24px 28px 48px; background:var(--bg); font-size:13px; font-variant-numeric:tabular-nums; min-width:0}
+#amy {flex:1; overflow:auto; padding:24px 24px 48px; background:var(--bg); font-size:14px; line-height:1.5; font-variant-numeric:tabular-nums; min-width:0}
 #amy>h3:only-child, #amy .amy-state {display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; min-height:38vh; margin:0; color:var(--muted); font-size:14px; font-weight:600; letter-spacing:-.02em; text-align:center}
 #amy>h3:only-child::before {content:""; width:16px; height:16px; border:2px solid var(--line); border-top-color:var(--accent); border-radius:50%; margin-right:10px; animation:amySpin .8s linear infinite}
 @keyframes amySpin {to{transform:rotate(360deg)}}
 #amy .amy-loading {display:grid; gap:12px; padding:4px 0}
 #amy .amy-loading>h3 {display:flex; align-items:center; gap:9px; font-size:14px; color:var(--muted); margin:0 0 4px}
 #amy .amy-loading>h3::before {content:""; width:14px; height:14px; border:2px solid var(--line); border-top-color:var(--accent); border-radius:50%; animation:amySpin .8s linear infinite}
-#amy .skeleton-row {height:84px; border-radius:16px; background:linear-gradient(90deg, var(--surface-2) 25%, var(--surface) 50%, var(--surface-2) 75%); background-size:200% 100%; border:1px solid var(--line)}
+#amy .skeleton-row {height:84px; border-radius:8px; background:linear-gradient(90deg, var(--surface-2) 25%, var(--surface) 50%, var(--surface-2) 75%); background-size:200% 100%; border:1px solid var(--line)}
 @media(prefers-reduced-motion:no-preference) {
-  #amy .skeleton-row {animation:amyShimmer 1.4s linear infinite}
+  #amy .skeleton-row {animation:amyShimmer 1.6s linear infinite}
   @keyframes amyShimmer {to{background-position:-200% 0}}
 }
 #amy :is(h2,h3){margin:0; letter-spacing:-.03em}
-#amy h2{font-size:22px; margin-bottom:4px}
-#amy h3{font-size:14px; margin:2px 0 8px}
+#amy h2{font-size:24px; line-height:1.4; margin-bottom:4px}
+#amy h3{font-size:16px; line-height:1.5; margin:2px 0 8px}
 #amy small{color:var(--muted); font-size:11px; font-weight:400; margin:0; letter-spacing:0; text-transform:none}
 #amy .actions,#amy .tabs {display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap}
 #amy .actions {margin-bottom:4px}
 #amy .actions>small {flex:1; min-width:180px}
 #amy .analysis-header {display:flex; flex-direction:column; gap:8px; margin-bottom:16px}
 #amy .analysis-header .actions {align-items:center; gap:8px; flex-wrap:nowrap}
-#amy .primary-menu {display:flex; gap:3px; padding:3px; border:1px solid var(--line); background:var(--surface); border-radius:11px; flex:none}
+#amy .primary-menu {display:flex; gap:3px; padding:3px; border:1px solid var(--line); background:var(--surface); border-radius:8px; flex:none}
 #amy .primary-menu button {border:0; border-radius:8px; padding:7px 12px; font-size:12.5px; font-weight:600; color:var(--muted); background:none}
 #amy .primary-menu button:hover {background:var(--surface-2)}
 #amy .primary-menu .chosen {background:var(--accent); color:var(--accent-ink); box-shadow:var(--shadow-1)}
@@ -36,17 +36,18 @@
 #amy .tabs .chosen {color:var(--accent); border-bottom-color:var(--accent)}
 #amy label {font-size:11px; color:var(--muted); padding:0}
 #amy select,#amy .actions button {background:var(--surface); color:var(--ink); border:1px solid var(--line); border-radius:9px; padding:6px 10px; font-weight:600; font-size:12px}
-#amy .sheet,#amy dialog {background:var(--surface); border:1px solid var(--line); border-radius:18px; padding:18px 20px; margin:14px 0; box-shadow:var(--shadow-1)}
-#amy .sheet>h3:first-child {font-size:15px; letter-spacing:-.025em}
-#amy dialog {color:var(--ink); width:min(94vw,980px); margin:auto; max-height:86dvh; box-shadow:var(--shadow-3); padding:20px}
+#amy .sheet,#amy dialog {background:var(--surface); border:1px solid var(--line); border-radius:8px; padding:20px 24px; margin:16px 0; box-shadow:var(--shadow-1)}
+#amy .sheet>h3:first-child {font-size:18px; line-height:1.45; letter-spacing:-.01em}
+#amy dialog {color:var(--ink); width:min(94vw,980px); margin:auto; max-height:86dvh; box-shadow:var(--shadow-3); padding:24px; border-radius:12px}
 #amy dialog::backdrop {background:rgba(11,18,14,.48); backdrop-filter:blur(2px)}
 #amy dialog>.actions {position:sticky; top:0; background:var(--surface); z-index:3; padding-bottom:10px; border-bottom:1px solid var(--line); margin-bottom:10px}
 #amy dialog>.actions h3 {font-size:15px}
-#amy .scroll {overflow-x:auto; margin:10px 0 14px; border:1px solid var(--line); border-radius:12px; background:var(--surface)}
+#amy .scroll {overflow-x:auto; margin:12px 0 16px; border:1px solid var(--line); border-radius:8px; background:var(--surface)}
+#amy .scroll:focus-visible {outline:2px solid var(--focus); outline-offset:2px}
 #amy .scroll:after {content:""; display:block; height:0}
-#amy table {border-collapse:collapse; width:100%; text-align:right; font-size:12px; white-space:nowrap}
-#amy th,#amy td {padding:9px 10px; border-bottom:1px solid var(--line)}
-#amy th {font-weight:650; background:var(--surface-2); font-size:11px; color:var(--muted)}
+#amy table {border-collapse:collapse; width:100%; text-align:right; font-size:14px; line-height:1.5; white-space:nowrap}
+#amy th,#amy td {padding:10px 14px; border-bottom:1px solid var(--line)}
+#amy th {font-weight:600; background:var(--surface-2); font-size:12px; color:var(--muted)}
 #amy tbody tr:last-child td {border-bottom:0}
 #amy tbody tr:hover td {background:var(--surface-2)}
 #amy :is(th,td):first-child {position:sticky; left:0; text-align:left; background:var(--surface); font-weight:600; z-index:1}
@@ -59,9 +60,10 @@
 #amy summary {padding:8px 0; display:list-item; font-size:12px; color:var(--ink-2)}
 #amy details+details {border-top:1px solid var(--line)}
 #amy .facts {display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:10px; overflow-wrap:anywhere; padding:8px 0}
-#amy .facts>div {background:var(--surface-2); border-radius:10px; padding:9px 10px}
+#amy .facts>div {background:var(--surface-2); border-radius:8px; padding:10px 12px}
 #amy .facts>div>div:last-child {font-size:12px; margin-top:2px}
-#amy svg {stroke:none; width:100%; height:auto; min-width:760px}
+#amy svg {stroke:none; width:100%; height:auto; min-width:0}
+#amy .months svg {min-width:760px}
 #amy svg text {fill:currentColor; font:12px system-ui,sans-serif}
 #amy .months {display:flex; gap:14px; min-width:max-content}
 #amy .month-chart {flex:1 0 max-content; min-width:max-content}
@@ -85,44 +87,44 @@
 #amy .peak text {font-weight:700}
 #amy .screening>h3:not(:first-child) {font-size:12.5px; margin-top:18px}
 #amy .histogram {display:grid; grid-template-columns:repeat(auto-fit,minmax(74px,1fr)); gap:6px; margin-bottom:18px}
-#amy .histogram button {background:var(--surface-2); padding:9px; border:1px solid transparent; border-radius:10px}
+#amy .histogram button {background:var(--surface-2); padding:10px; border:1px solid transparent; border-radius:8px}
 #amy .histogram button:hover {border-color:var(--line-strong); background:var(--surface-2)}
 #amy .score-bin {display:grid; text-align:left; width:100%; gap:4px}
 #amy .score-bin small {font-size:10px}
 #amy .score-bin progress {width:100%; height:6px; accent-color:var(--accent); border-radius:999px; overflow:hidden}
 #amy .score-bin b {font-size:11px; font-weight:650}
 #amy .screen-lists {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr)); gap:14px}
-#amy .screen-list {border:1px solid var(--line); border-radius:14px; padding:13px; background:var(--bg); box-shadow:var(--shadow-1)}
-#amy .screen-list>h3 {margin:0 0 4px; font-size:13px}
-#amy .screen-list>small {display:block; min-height:44px; line-height:1.45; font-size:10.5px}
+#amy .screen-list {border:1px solid var(--line); border-radius:8px; padding:16px; background:var(--bg); box-shadow:var(--shadow-1)}
+#amy .screen-list>h3 {margin:0 0 4px; font-size:16px; line-height:1.5}
+#amy .screen-list>small {display:block; min-height:44px; line-height:1.45; font-size:12px}
 #amy .screen-list>button {width:100%; padding:7px 4px; border-top:1px solid var(--line); border-radius:0; margin:0}
 #amy .screen-list>button:hover {background:var(--accent-soft)}
-#amy .screen-row {display:grid; grid-template-columns:42px minmax(0,1.1fr) minmax(0,1.4fr) minmax(0,1.2fr) 44px 10px; align-items:center; width:100%; text-align:left; font-size:11.5px; gap:4px}
+#amy .screen-row {display:grid; grid-template-columns:42px minmax(0,1.1fr) minmax(0,1.4fr) minmax(0,1.2fr) 44px 10px; align-items:center; width:100%; text-align:left; font-size:13px; gap:4px}
 #amy .position,#amy .arrow,#amy .unscored {color:var(--faint); font-size:10.5px}
 #amy .alias {font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:10.5px; overflow:hidden; text-overflow:ellipsis}
-#amy .score {color:var(--accent); text-align:right; font-size:13px; font-weight:700}
+#amy .score {color:var(--accent); text-align:right; font-size:16px; font-weight:700}
 #amy .arrow {text-align:right; font-size:16px}
-#amy .grade {font-size:11px; font-weight:600}
+#amy .grade {font-size:12px; font-weight:600}
 #amy .grade small {display:block; font-size:10px; font-weight:400}
-#amy .breakdown {padding:11px 14px; background:var(--surface-2); border-radius:12px; margin-bottom:10px}
+#amy .breakdown {padding:12px 14px; background:var(--surface-2); border-radius:8px; margin-bottom:10px}
 #amy .unscored {padding:7px 0}
 #amy .event-link {padding:3px 0; color:var(--accent); text-decoration:underline; font-size:11px}
 #amy .event-info {width:196px; white-space:normal; font-weight:400; font-size:11px}
 #amy .breakdown td:first-child {position:static}
-#amy .screen-alert {display:flex; gap:8px; align-items:flex-start; font-size:12px; line-height:1.5; font-weight:600; color:var(--warn); background:var(--warn-soft); border:1px solid color-mix(in srgb, var(--warn) 18%, transparent); padding:10px 12px; border-radius:10px; overflow-wrap:anywhere; word-break:keep-all}
-#amy .screen-alert::before {content:"!"; flex:none; width:16px; height:16px; border-radius:50%; background:var(--warn); color:var(--surface); display:grid; place-items:center; font-size:10px; font-weight:800; margin-top:1px}
+#amy .screen-alert {display:flex; gap:8px; align-items:flex-start; font-size:13px; line-height:1.5; font-weight:600; color:var(--warn); background:var(--warn-soft); border:1px solid color-mix(in srgb, var(--warn) 18%, transparent); padding:10px 12px; border-radius:10px; overflow-wrap:anywhere; word-break:keep-all}
+#amy .screen-alert::before {content:"!"; flex:none; width:18px; height:18px; border-radius:50%; background:var(--warn); color:var(--surface); display:grid; place-items:center; font-size:10px; font-weight:800; margin-top:1px}
 #amy .screen-holds {margin:0 0 16px}
 #amy .screen-holds>small {display:block; margin:7px 0; font-size:10.5px}
 #amy .screen-holds button {width:100%; padding:9px 6px; border-radius:0; border-bottom:1px solid var(--line)}
 #amy .hold-row {width:100%; display:grid; grid-template-columns:52px 1fr 1.6fr 1fr; gap:6px; text-align:left; align-items:center; font-size:11.5px}
 #amy .hold-row b {text-align:right; overflow-wrap:anywhere; min-width:0; font-weight:600}
-#amy .mismatch {display:grid; gap:4px; padding:11px 12px; background:var(--surface-2); border-left:3px solid var(--accent); border-radius:8px; margin:8px 0; font-size:11.5px}
+#amy .mismatch {display:grid; gap:4px; padding:12px 14px; background:var(--surface-2); border-left:3px solid var(--accent); border-radius:8px; margin:8px 0; font-size:13px}
 #amy .mismatch-link {color:var(--accent); font-weight:650; margin-bottom:10px; text-decoration:underline; font-size:12px}
 #amy .retained {padding:10px; background:var(--surface-2); border-radius:10px}
 #amy .retained .scroll {margin-bottom:0}
 #amy [role="dialog"] {}
 #amy a {color:var(--accent)}
-#amy .primary-menu button:focus-visible, #amy button:focus-visible, #amy select:focus-visible, #amy summary:focus-visible {outline:2px solid var(--accent); outline-offset:2px}
+#amy .primary-menu button:focus-visible, #amy button:focus-visible, #amy select:focus-visible, #amy summary:focus-visible {outline:2px solid var(--focus); outline-offset:2px}
 @media(max-width:900px) {
   #amy {padding:18px 16px 36px}
   #amy .analysis-header .actions {flex-wrap:wrap}

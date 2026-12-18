@@ -10,7 +10,7 @@
 <script type="module" src="amy.js"></script>
 <link rel="stylesheet" href="desktop.css">
 <script type="module" src="desktop.js"></script>
-<body>
+<body data-mobile-view="amy">
 <svg class="symbols" aria-hidden="true">
   <symbol id="mark" viewBox="0 0 48 48" stroke="none" fill="currentColor">
     <path d="M3 14Q3 12 6 10L22 2Q24 1 27 2L45 11L24 22L3 14Z"/>
@@ -35,11 +35,18 @@
     <svg><use href="#mark"/></svg>
     <span class="brand-copy"><b>Amy</b><small>Seller workspace</small></span>
   </strong>
+  <button type="button" id="closeMenu" aria-label="목록 닫기"><svg><use href="#close"/></svg></button>
   <button id="fresh"><svg><use href="#plus"/></svg>새 작업</button>
   <label class="search"><svg><use href="#search"/></svg><input type="search" id="filter" placeholder="작업 검색" aria-label="작업 검색"></label>
   <div class="side-scroll">
-    <div id="activity"><small>실행 기록</small></div>
-    <nav><small>최근 대화</small><div id="recent"></div><button id="all" hidden>모두 보기</button></nav>
+    <nav class="primary-nav" aria-label="탐색">
+      <small>탐색</small>
+      <button type="button" id="navToday">오늘의 업무</button>
+      <button type="button" id="navCatalog">업무 카탈로그</button>
+      <button type="button" id="navInsights">인사이트</button>
+    </nav>
+    <div id="activity"><small>최근 작업</small></div>
+    <nav class="recent-nav" aria-label="최근 대화"><small>최근 대화</small><div id="recent"></div><button id="all" hidden>모두 보기</button></nav>
   </div>
   <div class="side-footer">
     <a href="/demo" target="_blank" rel="noopener"><svg><use href="#data"/></svg><span>셀러 데이터</span><small>모의</small></a>
@@ -49,11 +56,12 @@
   <header>
     <button id="menu" aria-label="작업 목록"><svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h12"/></svg></button>
     <div class="top-title">
-      <button id="home">업무 공간</button>
+      <button id="home">오늘의 업무</button>
       <b id="title"></b>
     </div>
     <div class="top-actions">
       <span class="mode-badge" aria-label="현재 권한">조회만 가능</span>
+      <span class="mode-badge data-badge" aria-label="데이터 모드"><span class="data-full">모의 데이터</span><span class="data-short">모의</span></span>
       <button id="analysisTab" aria-pressed="false">인사이트</button>
       <button id="settings" popovertarget="permissions" aria-label="권한 설정"><svg><use href="#shield"/></svg></button>
       <div id="permissions" popover>
@@ -109,6 +117,11 @@
       <div class="compose-note"><span>텍스트 파일은 질문에 합쳐 첨부됩니다.</span><span>Enter 전송 · Shift+Enter 줄바꿈</span></div>
     </div>
   </section>
+  <nav class="mobile-nav" aria-label="주요 화면">
+    <button type="button" data-mobile-view="amy" aria-pressed="true">Amy</button>
+    <button type="button" data-mobile-view="work" aria-pressed="false">업무</button>
+    <button type="button" data-mobile-view="insights" aria-pressed="false">인사이트</button>
+  </nav>
 </main>
 </body>
 </html>

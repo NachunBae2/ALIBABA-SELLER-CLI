@@ -29,7 +29,11 @@ const fold=(title,...children)=>el("details","",el("summary","",title),...childr
 const fmt=x=>x==null||x===""?"—":typeof x==="number"?Number(x.toFixed(3)).toLocaleString("ko-KR"):String(x);
 function table(headers,rows){
   const line=(cells,tag)=>el("tr","",cells.map(x=>el(tag,"",x instanceof Node?x:fmt(x))));
-  return div("scroll",el("table","",el("thead","",line(headers,"th")),el("tbody","",rows.map(r=>line(r,"td")))));
+  const box=div("scroll",el("table","",el("thead","",line(headers,"th")),el("tbody","",rows.map(r=>line(r,"td")))));
+  box.tabIndex=0;
+  box.setAttribute("role","region");
+  box.setAttribute("aria-label","가로로 스크롤 가능한 표 · "+headers.slice(0,3).join(" · "));
+  return box;
 }
 const rate=(n,total)=>hint(total?" ("+Number((100*n/total).toFixed(1))+"%)":" (—)");
 const dist=values=>Object.entries(Object.groupBy(values,x=>x??"미확인")).map(([k,v])=>k+" "+v.length).join(" · ");
@@ -50,6 +54,7 @@ function close(){
   $("title").hidden=false;
   tab.textContent="인사이트";
   tab.setAttribute("aria-pressed","false");
+  window.setMobileView?.("work");
 }
 window.addEventListener("amy-close",close);
 tab.onclick=()=>root.hidden?load():close();
@@ -61,6 +66,8 @@ async function load(selected,refresh=false){
   $("title").hidden=true;
   tab.textContent="업무로";
   tab.setAttribute("aria-pressed","true");
+  window.setMobileView?.("insights");
+  root.setAttribute("aria-busy","true");
   root.replaceChildren(div("amy-loading",h(refresh?"비공개 자료 분석 중…":"분석 결과 조회 중…"),
     div("skeleton-row"),div("skeleton-row"),div("skeleton-row")));
   root.scrollTop=0;
@@ -85,16 +92,19 @@ async function load(selected,refresh=false){
       root.replaceChildren(controls(),panel("분석",label[run.state]??"분석 대기",
         run.state==="running"?button("결과 다시 조회",()=>load(customer)):null));
     }else render();
+    root.setAttribute("aria-busy","false");
   }catch{
     if(token===version)root.replaceChildren(div("amy-state",h(refresh?"연결 불가 · 작업 설정과 원본을 확인하세요.":"계정 선택 또는 분석 결과 연결 필요"),
       customers?.includes(selected)?select("고객사",customers,selected,load):"",
       refresh?button("분석 다시 실행",()=>load(selected,true)):button("다시 조회",()=>load(selected))));
+    root.setAttribute("aria-busy","false");
   }
 }
 function detail(group,title){
+  const previous=document.activeElement;
   const box=el("dialog","",div("actions",h(title+" · "+group.length+"명"),button("닫기",()=>box.close())),
     group.map(m=>buyer(m,true)));
-  box.onclose=()=>box.remove();
+  box.onclose=()=>{box.remove();previous?.focus?.();};
   root.append(box);
   box.showModal();
 }

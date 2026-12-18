@@ -44,16 +44,24 @@ function openWork(title, subtitle, name) {
   work.scrollTop = 0;
 }
 function home() {
-  openWork("업무 공간", "확인할 업무를 선택하세요. 조회 결과는 이곳에 표시됩니다.");
+  openWork("오늘의 업무", "확인이 필요한 작업과 자주 하는 업무를 모았습니다. 조회 결과는 이곳에 표시됩니다.");
+  const pending = el("section", null, "today-card");
+  pending.append(el("h2", "확인이 필요한 작업"), el("p", "지금 확인할 작업이 없습니다."));
+  const actions = el("div", null, "empty-actions");
+  const newTask = button("새 작업", () => { window.setMobileView?.("amy"); input.focus(); });
+  const catalogJump = button("업무 카탈로그", () => list.scrollIntoView?.({block: "start"}));
+  actions.append(newTask, catalogJump);
+  pending.append(actions);
   const list = el("div", null, "catalog");
   const descriptions = ["신규 문의와 답변 상태", "확인이 필요한 케이스", "최근 7일 핵심 지표",
     "광고비와 문의 전환", "단계별 인원과 전환율", "케이스별 진행 내역"];
+  work.append(pending, el("h2", "자주 하는 업무"));
   tools.forEach((tool, i) => {
     const b = button("", () => run(tool));
     b.append(el("span", String(i+1).padStart(2,"0")), el("b",tool[1]), el("small",descriptions[i]), el("i","↗"));
     list.append(b);
   });
-  work.append(list);
+  work.append(list, el("h2", "최근 결과"), el("p", "업무를 실행하면 최근 결과가 이곳에 표시됩니다."));
 }
 const labels = {
   inquiries:"신규 문의", cases:"대기 업무", metrics:"핵심 지표", stages:"판매 단계", items:"목록",
@@ -209,7 +217,6 @@ function preview([label,,sample], text) {
         next.click();
       }
     };
-    next.focus();
   }
   render();
 }
@@ -296,7 +303,12 @@ input.form.addEventListener("submit", e => {
   if (drafts.includes(item)) preview(item,text);
   else run(item,text);
 },true);
-$("home").onclick = () => { version++; home(); };
+$("home").onclick = () => { version++; home(); window.setMobileView?.("work"); };
+for (const [id, action] of [["navToday", () => { version++; home(); window.setMobileView?.("work"); }],
+  ["navCatalog", () => { version++; home(); window.setMobileView?.("work"); work.querySelector?.(".catalog")?.scrollIntoView?.({block:"start"}); }],
+  ["navInsights", () => { $("shade").hidden = true; if ($("amy").hidden) $("analysisTab").click(); else window.setMobileView?.("insights"); }]]) {
+  $(id)?.addEventListener?.("click", action);
+}
 function reset() {
   version++;
   dismiss();

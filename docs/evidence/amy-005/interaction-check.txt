@@ -11,6 +11,13 @@ OK dashboard country tab open
 OK marketing funnel=스토어
 OK back to sales funnel=true
 OK dashboard closed · work visible=true · tab=인사이트
-OK 390 layout docOverflow=0 mainOverflow=0 composeBottom=836 viewport=844
+OK 390 layout docOverflow=0 mainOverflow=0 composeBottom=780 viewport=844
 OK 390 drawer open=true
 OK 390 dashboard docOverflow=0 amyOverflow=0
+1440 {"h1":"오늘의 업무","today":true,"catalog":6,"starter":true,"badges":["조회만 가능","모의 데이터"],"nav":["오늘의 업무","업무 카탈로그","인사이트"],"accent":"","radius":"8px","inputVisible":true,"asideW":248,"assistantW":400}
+390 initial {"view":"amy","work":"none","assistant":"flex","assistantH":734,"nav":"grid","send":44,"starterBtn":44}
+390 work {"view":"work","h1":"오늘의 업무","work":"block","assistant":"none","catalog":6}
+390 amy {"view":"amy","assistant":"flex","work":"none"}
+390 insights {"view":"insights","amy":"block","work":"none","assistant":"none","docOverflow":0}
+390 back amy {"view":"amy","amyHidden":true,"assistant":"flex"}
+390 drawer close {"shadeHidden":true,"aside":"none"}
