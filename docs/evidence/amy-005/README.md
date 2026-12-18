@@ -10,3 +10,4 @@
 - `review-check.txt`: 검수 4항목 확인(목업 경고 박스 인라인·컴포저 글꼴·390 빠른질문 줄바꿈과 메뉴 버튼·Marketing Funnel 단계명과 모의 데이터 카드 표시)
 - `review-check-2.txt`: 검수 2차 P1~P3 확인(820 전/후 겹침·행 분리, 390 표·터치 크기·드로어 포커스/inert/역할)
 - `review-check-3.txt`: 3차 검수 1~7 확인(리사이즈 inert 해제, 같은 대화 재선택, 820 드로어 40/40 Tab, 표 열 폭·가로 스크롤, 분석 상태 카드, CSP 0건)
+- `review-check-4.txt`: 4차 검수 확인(스크리닝 360·390 겹침 20행→0, 최초 분석 버튼 2→1, markdown 폴백 textContent)

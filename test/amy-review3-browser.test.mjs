@@ -131,11 +131,13 @@ test("review3 insights initial and failed analysis states use state cards", { sk
           title: card.querySelector("h3")?.innerText,
           description: card.querySelector("small")?.innerText,
           primary: card.querySelector(".primary")?.innerText,
-          role: card.getAttribute("role")
+          role: card.getAttribute("role"),
+          analyzeCount: [...document.querySelectorAll("#amy button")].filter(button => button.innerText.trim() === "분석 실행").length
         };
       });
       assert.ok(stateCard.icon && stateCard.title && stateCard.description && stateCard.primary);
       assert.equal(stateCard.role, state === "failed" ? "alert" : null);
+      if (state === "new") assert.equal(stateCard.analyzeCount, 1);
     }, {
       route(url, route) {
         if (!url.includes("/codex/analysis")) return false;

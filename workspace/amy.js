@@ -404,6 +404,7 @@ function metrics(){
 function controls(){
   const refresh=button(run.confirmed?"분석 갱신":"분석 실행",()=>load(customer,true),"refresh");
   refresh.disabled=!run.canRefresh || run.state==="running";
+  const showRefresh=run.confirmed || run.state!=="new";
   const choose=(label,next,active)=>{
     const b=button(label,()=>{index=next;render();root.scrollTop=0;},active?"chosen":"");
     b.setAttribute("aria-pressed",String(active));
@@ -413,7 +414,7 @@ function controls(){
   const nav=el("nav","primary-menu",choose(menus[0],0,index!==2),choose(menus[1],2,index===2));
   nav.setAttribute("aria-label","분석 메뉴");
   const tabs=index===2?null:div("tabs",salesTabs.map((name,i)=>choose(name,i,index===i)));
-  return div("analysis-header",div("actions",nav,div("job-controls",select("고객사",customers,customer,load),refresh)),tabs);
+  return div("analysis-header",div("actions",nav,div("job-controls",select("고객사",customers,customer,load),showRefresh?refresh:null)),tabs);
 }
 const routeReasons={
   buyer_inquiry:"바이어 문의",buyer_message:"바이어 직접 발신",order:"주문",official_contact:"기타 공식 접점",

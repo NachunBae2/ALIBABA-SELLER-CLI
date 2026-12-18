@@ -206,7 +206,8 @@
     return node;
   }
   function renderMarkdown(part, source) {
-    part.innerHTML = typeof markdown.render === 'function' ? markdown.render(source) : String(source ?? '');
+    if (typeof markdown.render === 'function') part.innerHTML = markdown.render(source);
+    else part.textContent = String(source ?? '');
     for (const table of part.querySelectorAll?.('table') ?? []) {
       const box = create('div', '', 'answer-table');
       table.replaceWith(box);

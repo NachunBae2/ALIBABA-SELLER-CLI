@@ -24,6 +24,7 @@ test("review source keeps drawer/accessibility contracts without inline styles",
   assert.match(agent, /mainEl\?\.setAttribute\?\.\('inert', ''\)/);
   assert.match(agent, /closeMenu\?\.focus\?\.\(\)/);
   assert.match(agent, /setMobileView\('amy'\)/);
+  assert.match(agent, /part\.textContent = String\(source \?\? ''\)/);
   assert.match(desktop, /next\.focus\?\.\(\)/);
   assert.match(desktop, /window\.setMobileView\?\.\("work"\)/);
   assert.match(desktop, /window\.closeDrawer\?\.\(\)/);
