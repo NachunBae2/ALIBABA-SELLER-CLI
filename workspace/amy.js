@@ -48,7 +48,7 @@ function close(){
   root.dispatchEvent(new Event("amy-visibility"));
   root.replaceChildren();
   $("title").hidden=false;
-  tab.textContent="대시보드";
+  tab.textContent="인사이트";
   tab.setAttribute("aria-pressed","false");
 }
 window.addEventListener("amy-close",close);
@@ -59,9 +59,10 @@ async function load(selected,refresh=false){
   root.hidden=false;
   root.dispatchEvent(new Event("amy-visibility"));
   $("title").hidden=true;
-  tab.textContent="결과로";
+  tab.textContent="업무로";
   tab.setAttribute("aria-pressed","true");
-  root.replaceChildren(h(refresh?"비공개 자료 분석 중…":"분석 결과 조회 중…"));
+  root.replaceChildren(div("amy-loading",h(refresh?"비공개 자료 분석 중…":"분석 결과 조회 중…"),
+    div("skeleton-row"),div("skeleton-row"),div("skeleton-row")));
   root.scrollTop=0;
   country="";shipping="전체";
   if(!account.value || account.amyBound!==account.value){
@@ -85,9 +86,9 @@ async function load(selected,refresh=false){
         run.state==="running"?button("결과 다시 조회",()=>load(customer)):null));
     }else render();
   }catch{
-    if(token===version)root.replaceChildren(h(refresh?"연결 불가 · 작업 설정과 원본을 확인하세요.":"계정 선택 또는 분석 결과 연결 필요"),
+    if(token===version)root.replaceChildren(div("amy-state",h(refresh?"연결 불가 · 작업 설정과 원본을 확인하세요.":"계정 선택 또는 분석 결과 연결 필요"),
       customers?.includes(selected)?select("고객사",customers,selected,load):"",
-      refresh?button("분석 다시 실행",()=>load(selected,true)):"");
+      refresh?button("분석 다시 실행",()=>load(selected,true)):button("다시 조회",()=>load(selected))));
   }
 }
 function detail(group,title){

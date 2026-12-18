@@ -1,0 +1,16 @@
+OK chat open, starter visible=true
+OK starter question sent · user="오늘 미답변 문의가 몇 건이야?"
+OK chat send answer rows=2
+OK approval card visible
+OK approval step 2
+OK approval final
+OK approval complete simulated=true
+OK tool button rendered tool-card=1
+OK dashboard open menus=Sales Intelligence / Marketing Funnel
+OK dashboard country tab open
+OK marketing funnel=스토어
+OK back to sales funnel=true
+OK dashboard closed · work visible=true · tab=인사이트
+OK 390 layout docOverflow=0 mainOverflow=0 composeBottom=836 viewport=844
+OK 390 drawer open=true
+OK 390 dashboard docOverflow=0 amyOverflow=0

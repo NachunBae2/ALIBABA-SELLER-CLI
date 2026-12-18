@@ -275,10 +275,11 @@
     menu();
     log.replaceChildren();
     if (!thread) {
-      const logo = icon('mark');
-      logo.id = 'logo';
-      log.append(logo);
-    } else thread.turns.forEach(renderTurn);
+      $('assistant')?.classList?.add('has-starter');
+    } else {
+      $('assistant')?.classList?.remove('has-starter');
+      thread.turns.forEach(renderTurn);
+    }
     log.scrollTop = log.scrollHeight;
   }
   $('fresh').onclick = () => { question.value = ''; show(); question.focus(); };
@@ -424,6 +425,14 @@
       question.focus();
     }
   };
+  for (const button of document.querySelectorAll('#starter button[data-prompt]')) {
+    button.onclick = () => {
+      if (question.disabled) return;
+      question.value = button.dataset.prompt;
+      controls();
+      question.form.requestSubmit();
+    };
+  }
   controls();
   status().catch(() => { $('notice').textContent = '연결이 만료되었습니다. Amy를 다시 열어 주세요.'; });
 })();
