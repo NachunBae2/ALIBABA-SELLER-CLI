@@ -25,3 +25,19 @@ test("duplicate ad credit, inquiry chat union, missing and zero denominator",()=
  const [m]=marketing([{...row,ref:1},{...row,ref:2}],["a"],["a"]);
  assert.deepEqual([m.cpc,m.ctr,m.inquiries,m.chats,m.people,m.purchases,m.overlap],[null,null,1,1,1,1,1]);
 });
+test("empty ad actions count zero people for the group and each detail",()=>{
+ const [m]=marketing([{kind:"ads",ref:1,actions:[]},{kind:"ads",ref:2,actions:[]}]);
+ assert.deepEqual([m.people,...m.details.map(d=>d.people)],[0,0,0]);
+});
+test("missing ad actions leave only the measured empty detail at zero",()=>{
+ const [m]=marketing([{kind:"ads",ref:1,actions:[]},{kind:"ads",ref:2}]);
+ assert.deepEqual([m.people,...m.details.map(d=>d.people)],[null,0,null]);
+});
+test("unlinked and conflicting inquiries leave people unknown",()=>{
+ const inquiry={type:"inquiry",event:"e"};
+ const [unlinked]=marketing([{kind:"ads",ref:1,actions:[inquiry]}]);
+ assert.deepEqual([unlinked.inquiries,unlinked.people,unlinked.details[0].people],[1,null,null]);
+ const [conflict]=marketing([{kind:"ads",ref:1,actions:[{...inquiry,buyer:"a"}]},
+   {kind:"ads",ref:2,actions:[{...inquiry,buyer:"b"}]}]);
+ assert.deepEqual([conflict.inquiries,conflict.people,...conflict.details.map(d=>d.people)],[0,null,null,null]);
+});
