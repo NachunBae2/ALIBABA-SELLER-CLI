@@ -250,7 +250,7 @@ function row(label, value) {
   node.append(el("span",label),el("q",value));
   return node;
 }
-async function run(tool, text = "", {asked = "", index, replaced} = {}) {
+async function run(tool, text = "", {asked = "", index, replaced, retryDetails} = {}) {
   if (!confirmBox.hidden || input.disabled && account.value) return;
   const [name] = tool, args = parameters(name,text);
   const title = shortcuts[tools.indexOf(tool)]?.[0] ?? tool[1];
@@ -322,8 +322,8 @@ async function run(tool, text = "", {asked = "", index, replaced} = {}) {
   const stop = button("조회 중지",() => controller.abort(),"pb halt");
   body.append(steps,stop);
   window.toEnd?.();
-  const retry = (label = "다시 시도") => {
-    const b = button(null,() => { if (!confirmBox.hidden || input.disabled) return; run(tool,text,{asked,replaced:node}); },"pb retry");
+  const retry = (label = "다시 시도", details) => {
+    const b = button(null,() => { if (!confirmBox.hidden || input.disabled) return; run(tool,text,{asked,replaced:node,retryDetails:details}); },"pb retry");
     b.append(icon("redo","s16"),el("span",label));
     return b;
   };
@@ -331,7 +331,7 @@ async function run(tool, text = "", {asked = "", index, replaced} = {}) {
   const entry = {node,period};
   if (name === "amy_read") {
     // Stage details during refresh without making an unfinished list restorable.
-    entry.details = new Map(replaced && replaced === list?.node && list.period === period ? list.details : []);
+    entry.details = new Map(retryDetails ?? (replaced && replaced === list?.node && list.period === period ? list.details : []));
     refreshing = entry;
   }
   try {
@@ -353,6 +353,12 @@ async function run(tool, text = "", {asked = "", index, replaced} = {}) {
     body.append(shown,meta);
     if (name === "amy_read") {
       entry.ids = new Set(data.items?.map(item => item.case_id));
+      // A detail opened during this request may already be visible or still loading.
+      for (const [id,card] of pendingCards) {
+        if (id === name || entry.ids.has(id)) continue;
+        card.remove();
+        pendingCards.delete(id);
+      }
       for (const [id,detail] of entry.details) {
         if (!entry.ids.has(id)) {
           entry.details.delete(id);
@@ -374,7 +380,14 @@ async function run(tool, text = "", {asked = "", index, replaced} = {}) {
     verb.textContent = "자료 조회";
     line.append(el("span",stopped ? "중지" : "실패","bad"));
     raw.textContent = stopped ? "사용자가 중지했습니다." : reason || "연결 또는 설정 문제";
-    meta.append(retry());
+    // Only this card's retry can carry successful details across a failed list.
+    // Discard inherited results from the last successful list, not new reads.
+    if (entry.details && !retryDetails) {
+      for (const [id,detail] of entry.details) {
+        if (!detail.isConnected) entry.details.delete(id);
+      }
+    }
+    meta.append(retry("다시 시도",entry.details));
     body.append(el("div",stopped ? "조회를 중지했습니다. 받은 결과는 없습니다." :
       "조회하지 못했습니다. "+(reason || "연결과 설정을 확인하세요."),stopped ? "answer" : "answer error"),meta);
   } finally {
