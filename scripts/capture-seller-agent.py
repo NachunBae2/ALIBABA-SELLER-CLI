@@ -98,7 +98,7 @@ def exercise(browser, width, height, folder):
         page.get_by_role('radio', name='gpt-5.4').click()
         page.keyboard.press('Escape')
         ask('options read')
-        page.get_by_text('never/gpt-5.4/high/Studio Seoul', exact=True).wait_for()
+        page.get_by_role('log').get_by_text('never/gpt-5.4/high/Studio Seoul', exact=True).wait_for()
         page.wait_for_selector('#send')
         capture('command')
         page.evaluate(r"""() => {
