@@ -51,6 +51,33 @@ test("distinguishes unavailable, confirmed empty and partial data", async () => 
   assert.deepEqual(await lookup(), result([item("01")], 0, "partial"));
 });
 
+for (const [label, pages, state] of [
+  ["missing first page", [{ page: 2 }], "partial"],
+  ["missing middle page", [{ page: 1 }, { page: 3 }], "partial"],
+  ["unknown completeness", [{ complete: undefined }], "partial"],
+  ["provisional page", [{ provisional: true }], "partial"],
+  ["separate sources", [{ source: "other" }, { page: 2 }], "partial"],
+  ["separate periods", [{ from: "2025-01-02" }, { page: 2 }], "partial"],
+  ["complete sequence in reverse order", [{ page: 2 }, { page: 1 }], "ok"],
+]) {
+  test("product coverage: " + label, async () => {
+    for (const [i, meta] of pages.entries())
+      await save(i + 1, [{ id: "row" + i, product: "01" }], meta);
+    assert.deepEqual(await lookup({}), result([item("01", pages.length)], 0, state));
+    assert.deepEqual(await lookup({ product_id: "absent" }), result([], 0, state));
+    assert.deepEqual(await lookup({ offset: 1 }), result([], 0, state, 1));
+  });
+}
+
+test("confirmed empty page needs no complete flag but cannot fill earlier gaps", async () => {
+  await save(1, [], { complete: undefined });
+  assert.deepEqual(await lookup(), result([]));
+  await save(2, [], { page: 3, complete: undefined });
+  assert.deepEqual(await lookup(), result([], 0, "partial"));
+  await save(3, [], { page: 2, complete: undefined });
+  assert.deepEqual(await lookup(), result([]));
+});
+
 test("current inquiries only, exact string IDs, paging, redaction and unchanged store", async () => {
   await save(1, [{ id: "foreign", product: "01" }], {}, "Other Store");
   await save(1, [{ id: "foreign", product: "01" }], {}, account, "other");
