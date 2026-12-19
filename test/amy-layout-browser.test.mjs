@@ -339,3 +339,105 @@ test("layout follows the dark preference on every surface", { skip }, async t =>
   assert.equal(await color("#amy"), "rgb(25, 25, 25)");
   await clean();
 });
+
+const pending = async page => {
+  await page.locator("#quick button").nth(1).click();
+  await page.waitForSelector(".tool-card .meta");
+};
+const otherId = "case_00000000000000b2";
+function waiting(id, label) {
+  return { success: true, data: { ...data.amy_read(), items: [{ case_id: id, status: "waiting", next_action: label }] } };
+}
+
+test("pending reads restore only the selected chat's list and detail", { skip }, async t => {
+  const chats = ["작업 A", "작업 B"].map((title, i) => ({ title, account, threadId: "t-" + i,
+    turns: [{ start: 1, end: 2, question: title, events: [] }] }));
+  let id = caseId;
+  const { page, calls, ask, clean } = await open(t, { chats, tool: name => {
+    if (name === "amy_read") return waiting(id, "정보 회신 대기");
+  } });
+  for (const [title, key] of [["작업 A", caseId], ["작업 B", otherId]]) {
+    id = key;
+    await page.locator("#recent").getByText(title, { exact: true }).click();
+    await ask("대기 업무");
+    await page.locator(".answer .link").click();
+    await page.waitForSelector(".tool-card:nth-last-child(1) .meta");
+  }
+  await page.locator("#recent").getByText("작업 A", { exact: true }).click();
+  await pending(page);
+  assert.deepEqual(await page.locator(".tool-card .answer").evaluateAll(nodes => nodes.map(n => n.innerText.match(/case_[a-f0-9]+/)[0])), [caseId, caseId]);
+  assert.equal(calls.length, 4);
+  await clean();
+});
+
+test("pending reads keep a failed refresh and replace it on retry", { skip }, async t => {
+  const { page, calls, clean } = await open(t, { tool: (_, n) => n === 2 ? { success: false, reason: "query_failed" }
+    : n === 1 ? waiting(caseId, "기존 업무") : waiting(otherId, "새 업무") });
+  await pending(page);
+  await page.click(".retry");
+  await page.waitForSelector(".answer.error");
+  await page.click("#fresh");
+  await pending(page);
+  assert.equal(await page.locator(".answer.error").count(), 1);
+  assert.doesNotMatch(await page.locator("#log").textContent(), /기존 업무/);
+  await page.click(".retry");
+  await page.waitForSelector(".answer .link");
+  await page.click("#fresh");
+  await pending(page);
+  assert.match(await page.locator("#log").innerText(), /새 업무/);
+  assert.equal(calls.length, 3);
+  await clean();
+});
+
+test("pending reads drop details outside the refreshed list", { skip }, async t => {
+  const { page, clean } = await open(t, { tool: (name, n) => {
+    if (name === "amy_read") return waiting(n === 1 ? caseId : otherId, "정보 회신 대기");
+  } });
+  await pending(page);
+  await page.click(".answer .link");
+  await page.waitForSelector(".tool-card:nth-child(2) .meta");
+  await page.locator(".retry").first().click();
+  await page.getByText(otherId, { exact: true }).waitFor();
+  await page.click("#fresh");
+  await pending(page);
+  assert.equal(await page.locator(".tool-card").count(), 1);
+  assert.equal(await page.locator(".answer .link").innerText(), otherId);
+  await clean();
+});
+
+test("pending reads discard cached results on account change", { skip }, async t => {
+  const { page, clean } = await open(t);
+  await pending(page);
+  await page.click(".answer .link");
+  await page.waitForSelector(".tool-card:nth-child(2) .meta");
+  await page.route("**/codex/amy-tool", route => {
+    assert.equal(route.request().postDataJSON().account, "Other");
+    return route.fulfill({ json: waiting(otherId, "다른 계정") });
+  });
+  await page.locator("#account").evaluate(select => {
+    select.add(new Option("Other", "Other"));
+    select.dispatchEvent(new Event("change"));
+    // The demo bridge pins the original account. Simulate the new binding locally.
+    select.value = "Other";
+  });
+  await pending(page);
+  assert.equal(await page.locator(".answer .link").innerText(), otherId);
+  assert.doesNotMatch(await page.locator("#log").textContent(), new RegExp(caseId));
+  await clean();
+});
+
+
+test("pending reads do not restore a report from an earlier period", { skip }, async t => {
+  const { page, calls, clean } = await open(t);
+  await page.clock.setFixedTime(new Date("2026-01-10T12:00:00Z"));
+  const weekly = page.locator("#quick button").nth(2);
+  await weekly.click();
+  await page.waitForSelector(".tool-card .meta");
+  await pending(page);
+  await page.clock.setFixedTime(new Date("2026-01-11T12:00:00Z"));
+  await weekly.click();
+  await page.waitForSelector(".tool-card .meta");
+  assert.deepEqual(calls.filter(([name]) => name === "amy_weekly_brief").map(([, args]) => args.end),
+    ["2026-01-10", "2026-01-11"]);
+  await clean();
+});

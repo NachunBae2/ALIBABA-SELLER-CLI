@@ -240,8 +240,8 @@ function preview([label,,sample], text) {
 }
 
 let active;
-// Finished reads of this page only, keyed by shortcut or case. Never written to storage.
-const results = new Map();
+// Unbound shortcuts share the page scope. Saved chats have independent reads.
+let reads = new WeakMap();
 let owner;
 function row(label, value) {
   const node = el("div",null,"step");
@@ -267,9 +267,12 @@ async function run(tool, text = "", {asked = "", index, replaced} = {}) {
   }
   $("notice").textContent = "";
   if (owner !== store) {
-    results.clear();
+    reads = new WeakMap();
     owner = store;
   }
+  const scope = window.readScope ?? log;
+  if (!reads.has(scope)) reads.set(scope,new Map());
+  const results = reads.get(scope);
   if (index != null) {
     active?.abort();
     window.startView?.();
@@ -278,15 +281,18 @@ async function run(tool, text = "", {asked = "", index, replaced} = {}) {
     mark();
   }
   const period = args.start ? args.start+" — "+args.end+" · 미국 태평양 시각" : "저장된 자료";
-  const saved = index != null && results.get(index);
+  const saved = index != null && results.get(name);
   if (saved && saved.period === period) {
     window.openView?.(title);
-    const cases = name === "amy_read" ? [...results].filter(([key]) => typeof key === "string").map(([,item]) => item.node) : [];
-    log.append(saved.node,...cases);
+    log.append(saved.node,...(saved.details?.values() ?? []));
     window.toEnd?.();
     log.scrollTop = 0;
     return;
   }
+  const list = results.get("amy_read");
+  const isDetail = name === "amy_case_review";
+  if (isDetail) list?.details?.delete(args.case_id);
+  else results.delete(name);
   const controller = active = new AbortController();
   const {node,body} = turn(title,asked);
   replaced?.replaceWith(node);
@@ -307,6 +313,7 @@ async function run(tool, text = "", {asked = "", index, replaced} = {}) {
     return b;
   };
   const meta = el("div",null,"meta");
+  const entry = {node,period};
   try {
     const response = await fetch("/codex/amy-tool",{signal:controller.signal,method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({account:store,name,args})});
@@ -323,7 +330,10 @@ async function run(tool, text = "", {asked = "", index, replaced} = {}) {
     else meta.append(retry("다시 조회"));
     meta.append(el("time",new Date().toLocaleTimeString("ko-KR",{timeStyle:"short"})+" 조회"));
     body.append(shown,meta);
-    results.set(name === "amy_case_review" ? args.case_id : tools.indexOf(tool),{node,period});
+    if (name === "amy_read") {
+      entry.ids = new Set(data.items?.map(item => item.case_id));
+      entry.details = new Map();
+    }
   } catch (error) {
     if (store !== account.value || !node.isConnected) return;
     const stopped = controller.signal.aborted, reason = Object.hasOwn(reasons,error.message) ? why(error.message) : "";
@@ -338,6 +348,17 @@ async function run(tool, text = "", {asked = "", index, replaced} = {}) {
     steps.className = "steps";
     stop.remove();
     if (active === controller) active = undefined;
+  }
+  if (isDetail) {
+    if (list?.period === period && list.ids?.has(args.case_id)) list.details.set(args.case_id,node);
+  } else {
+    if (name === "amy_read" && list?.details && replaced === list.node) {
+      for (const [id,detail] of list.details) {
+        if (entry.ids?.has(id)) entry.details.set(id,detail);
+        else detail.remove();
+      }
+    }
+    results.set(name,entry);
   }
   // Start a long answer at its heading instead of its last row.
   log.scrollTop = Math.min(log.scrollHeight-log.clientHeight,node.offsetTop);
@@ -380,7 +401,7 @@ function reset() {
   dismiss();
   log.querySelectorAll(".tool-card").forEach(node => node.remove());
 }
-account.addEventListener("change",() => { results.clear(); reset(); });
+account.addEventListener("change",() => { reads = new WeakMap(); reset(); });
 $("recent").addEventListener("thread-change",reset);
 $("fresh").addEventListener("click",reset);
 mark();

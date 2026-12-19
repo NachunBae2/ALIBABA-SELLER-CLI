@@ -195,7 +195,13 @@
       return item;
     }));
   }
+  // Keep shortcut reads scoped to the chat even while startView clears selected.
+  const readScopes = new WeakMap();
   function menu() {
+    if (selected) {
+      if (!readScopes.has(selected)) readScopes.set(selected, {});
+      window.readScope = readScopes.get(selected);
+    }
     const mine = threads.filter(thread => bound && thread.account === bound);
     $('title').textContent = selected ? title(selected) : viewName || '새 작업';
     $('threadMore').hidden = !selected;
@@ -405,7 +411,8 @@
   function starter(visible) {
     $('assistant').classList?.toggle('has-starter', visible);
   }
-  function show(thread) {
+  function show(thread, keepReadScope = false) {
+    if (!thread && !keepReadScope) window.readScope = undefined;
     if (!$('amy').hidden) window.dispatchEvent(new Event('amy-close'));
     selected = thread;
     viewName = undefined;
@@ -420,7 +427,7 @@
   // Read results open a conversation view without creating a saved chat.
   window.startView = () => {
     const draft = question.value;
-    show();
+    show(undefined, true);
     question.value = draft;
     controls();
   };
