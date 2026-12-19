@@ -50,8 +50,28 @@ amy-tool의 args 기본 `{}`, 추가 키 금지. 날짜는 YYYY-MM-DD, start ≤
 | amy_morning_inbox | `{start,end,status?}` 전체/신규/대기 | `{inquiries,cases}`. 태평양 날짜 기준 문의 항목 `{inquiry_id,created_us_pacific,reply_status,read_status,next_action}`, 기간 무관 cases는 amy_read 형식 | M:182,219 |
 | amy_read | `{}` | 대기 목록 항목 `{case_id,status,last_message_at,review_started_at,next_action,overdue}` | M:205, `seller_ops/amy_read.py:98` |
 | amy_case_review | `{case_id}` case_ 뒤 소문자 16진수 16자리 | `{case_id,status,deal_stage,current_stage,waiting_reason,next_action,review_started_at,missing_fields,timeline}` | M:349, `seller_ops/amy_read.py:130` |
+| amy_product_lookup | `{offset?,limit?}` 또는 `{product_id}` | `{source:"saved_inquiries",state,total,items:[{product_id,inquiry_count}],unassigned_count}` | `lib/amy/mcp-read.mjs`의 productLookup |
 
-목록은 `{state:"ok",count,counts,items:[]}`. inbox는 각 영역이 독립적으로 `{state:"filtered" 또는 오류 코드,count:null}`일 수 있다. M:202,219, `seller_ops/amy_read.py:103`.
+amy_read 목록은 `{state:"ok",count,counts,items:[]}`. inbox는 각 영역이 독립적으로 `{state:"filtered" 또는 오류 코드,count:null}`일 수 있다. M:202,219, `seller_ops/amy_read.py:103`.
+
+### 저장된 문의의 상품 조회
+
+서버가 선택한 계정과 고객 범위의 기존 로컬 원장에서 유효한 문의만 읽는다. 같은 문의는 한 번만 세고, 최신 완전 수집에서 빠진 이전 항목은 제외한다. 수집이나 갱신은 실행하지 않는다. 판매자의 전체 등록 상품, 판매 상태, 가격, 재고는 알 수 없다.
+
+- args 생략 또는 `{}`는 상품 ID 문자열 오름차순 목록이다. offset은 0 이상 정수(기본 0), limit은 1~100 정수(기본 20)다. total은 페이지를 자르기 전 상품 수다.
+- product_id는 공백 없는 비어 있지 않은 문자열이다. 앞자리 0까지 정확히 비교하며 total은 0 또는 1이다. 페이지 인수와 섞거나 추가 키를 보내면 `bad_arguments`다.
+- unassigned_count는 단건 조회에서도 전체 유효 문의 중 상품 ID를 확인할 수 없는 건수다. 정밀도를 잃은 숫자도 여기에 포함한다.
+- 실제 0건이 확인되면 `state="ok"`, `total=0`, `items=[]`다. 일부만 확보했거나 최신 조회에 실패한 경우 `state="partial"`로 확인된 자료만 집계한다. 이때 일치 항목이 없어도 전체 기간에 문의가 없다고 단정할 수 없다. 문의를 확보한 적이 없거나 DB가 없으면 `{"success":false,"reason":"no_data"}`다.
+
+합성 예시로 `POST /codex/amy-tool`에 다음 요청을 보낸다.
+
+```json
+{"account":"Sample Store","name":"amy_product_lookup","args":{"product_id":"00123"}}
+```
+
+```json
+{"success":true,"data":{"source":"saved_inquiries","state":"ok","total":1,"items":[{"product_id":"00123","inquiry_count":2}],"unassigned_count":1}}
+```
 
 ## 새 화면 판단
 
@@ -61,7 +81,7 @@ amy-tool의 args 기본 `{}`, 추가 키 금지. 날짜는 YYYY-MM-DD, start ≤
 | 도구 진행·승인 카드 | 중간 진척률 없음. running부터 종료까지 표시. 실제 승인 없음, 모의 단계만 가능 (`workspace/desktop-tools.js:36`). |
 | 최근 대화·검색 | 서버 목록·검색 없음. 브라우저 sellerChats에서 결속 계정별 제목 검색 (`workspace/agent.js:52`, `workspace/agent.js:140`). |
 | 첨부·모델 선택 | 업로드·모델 목록 없음. txt/md/csv/json 64,000바이트 이하를 질문에 합산, 선택값은 turn으로 (`workspace/agent.js:116`, T:137). |
-| 인사이트·문의·광고·상품 | analysis와 위 도구 사용. 상품 전용 목록·상세 없음. 분석에 있는 상품 정보만 표시 가능. 채팅 지침에 상품 보고서 명령은 있으나 구조화된 결과 보장 없음 (`workspace/amy.js:145`, `workspace/amy.js:390`, T:49). |
+| 인사이트·문의·광고·상품 | analysis와 위 도구 사용. `amy_product_lookup`은 저장된 문의에 등장한 상품 ID와 상품별 문의 건수를 제공한다. 전체 상품 목록과 상품 상세는 제공하지 않는다. 채팅 지침에 상품 보고서 명령은 있으나 구조화된 결과 보장 없음 (`workspace/amy.js:145`, `workspace/amy.js:390`, T:49). |
 
 따라서 새 주소 없음. 발송·광고 변경 권한도 추가하지 않는다.
 

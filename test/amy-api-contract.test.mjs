@@ -131,6 +131,7 @@ test("read tool validation and partial results without seller access", async t =
   await check(tool("send"), 400, "");
   const dates = { start: "2026-01-01", end: "2026-01-01" };
   for (const [name, args, reason] of [
+    ["amy_product_lookup", {}, "configuration_missing"],
     ["amy_read", {}, "configuration_missing"], ["amy_case_review", {}, "bad_arguments"],
     ["amy_sales_funnel", {}, "configuration_missing"], ["amy_ads_review", {}, "bad_date"],
     ["amy_weekly_brief", dates, "weekly_requires_seven_days"],
