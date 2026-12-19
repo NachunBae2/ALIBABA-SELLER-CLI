@@ -244,7 +244,7 @@ let active;
 let reads = new WeakMap();
 // Visible pending-work cards include in-flight reads and retry prompts, unlike the cache.
 const pendingCards = new Map();
-let owner;
+let refreshing, owner;
 function row(label, value) {
   const node = el("div",null,"step");
   node.append(el("span",label),el("q",value));
@@ -295,7 +295,7 @@ async function run(tool, text = "", {asked = "", index, replaced} = {}) {
     log.scrollTop = 0;
     return;
   }
-  const list = results.get("amy_read");
+  const list = refreshing ?? results.get("amy_read");
   const isDetail = name === "amy_case_review";
   if (isDetail) list?.details?.delete(args.case_id);
   else results.delete(name);
@@ -329,6 +329,11 @@ async function run(tool, text = "", {asked = "", index, replaced} = {}) {
   };
   const meta = el("div",null,"meta");
   const entry = {node,period};
+  if (name === "amy_read") {
+    // Stage details during refresh without making an unfinished list restorable.
+    entry.details = new Map(replaced && replaced === list?.node && list.period === period ? list.details : []);
+    refreshing = entry;
+  }
   try {
     const response = await fetch("/codex/amy-tool",{signal:controller.signal,method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({account:store,name,args})});
@@ -348,19 +353,18 @@ async function run(tool, text = "", {asked = "", index, replaced} = {}) {
     body.append(shown,meta);
     if (name === "amy_read") {
       entry.ids = new Set(data.items?.map(item => item.case_id));
-      entry.details = new Map();
+      for (const [id,detail] of entry.details) {
+        if (!entry.ids.has(id)) {
+          entry.details.delete(id);
+          continue;
+        }
+        pendingCards.set(id,detail);
+        if (!detail.isConnected) log.append(detail);
+      }
     }
     if (isDetail) {
-      if (list?.period === period && list.ids?.has(args.case_id)) list.details.set(args.case_id,node);
+      if (list?.period === period && (list === refreshing || list.ids?.has(args.case_id))) list.details.set(args.case_id,node);
     } else {
-      if (entry.details && list?.details && replaced === list.node && list.period === period) {
-        for (const [id,detail] of list.details) {
-          if (!entry.ids.has(id)) continue;
-          entry.details.set(id,detail);
-          pendingCards.set(id,detail);
-          log.append(detail);
-        }
-      }
       results.set(name,entry);
     }
   } catch (error) {
@@ -374,6 +378,7 @@ async function run(tool, text = "", {asked = "", index, replaced} = {}) {
     body.append(el("div",stopped ? "조회를 중지했습니다. 받은 결과는 없습니다." :
       "조회하지 못했습니다. "+(reason || "연결과 설정을 확인하세요."),stopped ? "answer" : "answer error"),meta);
   } finally {
+    if (refreshing === entry) refreshing = undefined;
     steps.className = "steps";
     stop.remove();
     if (active === controller) active = undefined;
@@ -413,6 +418,7 @@ $("navInsights").onclick = () => {
 };
 $("analysisTab").addEventListener("click",() => window.closeDrawer?.());
 function reset() {
+  refreshing = undefined;
   active?.abort();
   pendingCards.clear();
   shortcut = undefined;
@@ -420,6 +426,19 @@ function reset() {
   dismiss();
   log.querySelectorAll(".tool-card").forEach(node => node.remove());
 }
+window.clearPendingReads = () => {
+  const hadList = pendingCards.has("amy_read");
+  for (const card of pendingCards.values()) card.remove();
+  pendingCards.clear();
+  refreshing = undefined;
+  if (!hadList) return;
+  // Keep the shortcut available without carrying over the old card or its retry closure.
+  const action = el("div",null,"tool-card");
+  const retry = button("대기 업무 다시 조회",() => run(tools[1],"",{replaced:action}),"pb retry");
+  action.append(retry);
+  log.append(action);
+  pendingCards.set("amy_read",action);
+};
 account.addEventListener("change",() => { reads = new WeakMap(); reset(); });
 $("recent").addEventListener("thread-change",reset);
 $("fresh").addEventListener("click",reset);

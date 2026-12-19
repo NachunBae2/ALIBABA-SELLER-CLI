@@ -487,6 +487,7 @@
     busy = true;
     $('notice').textContent = '';
     if (!selected) {
+      window.clearPendingReads?.();
       selected = { turns: [], account: $('account').value };
     } else threads.splice(threads.indexOf(selected), 1);
     threads.unshift(selected);

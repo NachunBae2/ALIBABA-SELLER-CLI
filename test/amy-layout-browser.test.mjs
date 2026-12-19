@@ -573,3 +573,118 @@ for (const stop of [false, true]) {
     await clean();
   });
 }
+
+for (const late of [false, true]) {
+  test("card isolation: new chat after " + (late ? "pending" : "finished") + " detail", { skip }, async t => {
+    const chats = [{ title: "작업 A", account, threadId: "t-a", turns: [{ start: 1, end: 2, question: "작업 A", events: [] }] }];
+    const { page, ask, emit, clean } = await open(t, { chats });
+    const finish = await controlReads(page);
+    const recent = title => page.locator("#recent").getByText(title, { exact: true }).click();
+    const log = page.locator("#log");
+    await recent("작업 A");
+    await page.locator("#quick button").nth(1).click();
+    await finish(0, waiting(caseId, "목록 A"));
+    await page.click(".answer .link");
+    if (!late) {
+      await finish(1, review("상세 A"));
+      await log.locator(".answer").filter({ hasText: "상세 A" }).waitFor();
+    }
+    await ask("배송 방법 알려줘");
+    const cards = () => log.locator("article.tool-card").count();
+    const initial = await cards();
+    if (late) await finish(1, review("상세 A"));
+    await emit({ type: "message", id: "a", text: "항공편" }, { type: "done" });
+    await page.waitForSelector("#question:enabled");
+    const after = await cards();
+    assert.match(await log.innerText(), /배송 방법 알려줘[\s\S]*항공편/);
+    await recent("작업 A");
+    await recent("배송 방법 알려줘");
+    assert.match(await log.innerText(), /배송 방법 알려줘[\s\S]*항공편/);
+    assert.deepEqual([initial, after, await cards()], [0, 0, 0]);
+    assert.equal(await page.evaluate(() => window.readQueue.length), 2);
+    await clean();
+  });
+
+  test("card isolation: switch accounts with " + (late ? "pending" : "finished") + " detail", { skip }, async t => {
+    const { page, ask, clean } = await open(t);
+    const finish = await controlReads(page);
+    const load = () => page.locator("#quick button").nth(1).click();
+    const log = page.locator("#log");
+    await load();
+    await finish(0, waiting(caseId, "목록 A"));
+    await page.click(".answer .link");
+    if (!late) {
+      await finish(1, review("상세 A"));
+      await log.locator(".answer").filter({ hasText: "상세 A" }).waitFor();
+    }
+    // Keep another read active so cancelling it cannot cancel the delayed X.
+    if (late) {
+      await ask("케이스 검토 " + otherId);
+      assert.equal(await page.evaluate(() => window.readQueue.length), 3);
+    }
+    // The bridge binds one account for the page lifetime. Check the change
+    // event before restarting with the second synthetic account.
+    await page.locator("#account").evaluate(select => {
+      select.add(new Option("Other", "Other"));
+      select.value = "Other";
+      select.dispatchEvent(new Event("change"));
+    });
+    assert.equal(await log.locator(".tool-card").count(), 0);
+    if (late) await finish(1, review("상세 A"));
+    assert.equal(await log.locator(".tool-card").count(), 0);
+    await page.route("**/codex/status", route => route.fulfill({
+      json: { accounts: [account, "Other"], account: "Other" },
+    }));
+    const requests = [];
+    await page.route("**/codex/amy-tool", route => {
+      const { account: store, name } = route.request().postDataJSON();
+      requests.push([store, name]);
+      return route.fulfill({ json: name === "amy_read" ? waiting(caseId, "목록 B") : review("상세 B") });
+    });
+    await page.reload();
+    await page.waitForSelector("#question:enabled");
+    await page.click("#fresh");
+    await load();
+    await page.click(".answer .link");
+    await log.locator(".answer").filter({ hasText: "상세 B" }).waitFor();
+    for (const revisit of [false, true]) {
+      if (revisit) {
+        await pending(page);
+      }
+      assert.doesNotMatch(await log.innerText(), /목록 A|상세 A/);
+      assert.match(await log.innerText(), /목록 B[\s\S]*상세 B/);
+    }
+    assert.deepEqual(requests, [["Other", "amy_read"], ["Other", "amy_case_review"]]);
+    await clean();
+  });
+}
+
+test("card isolation: latest detail during list refresh", { skip }, async t => {
+  const { page, ask, clean } = await open(t);
+  const finish = await controlReads(page);
+  const log = page.locator("#log");
+  await page.locator("#quick button").nth(1).click();
+  await finish(0, waiting(caseId, "목록 A"));
+  await page.click(".answer .link");
+  await finish(1, review("이전 상세"));
+  await log.locator(".answer").filter({ hasText: "이전 상세" }).waitFor();
+  await log.locator(".retry").first().click();
+  await ask("케이스 검토 " + caseId);
+  await finish(3, review("최신 상세"));
+  await log.locator(".answer").filter({ hasText: "최신 상세" }).waitFor();
+  await finish(2, waiting(caseId, "새 목록"));
+  await log.getByText("새 목록", { exact: true }).waitFor();
+  const details = () => log.locator(".answer").filter({ hasText: "상세" }).allInnerTexts();
+  const initial = await details();
+  await page.click("#fresh");
+  await pending(page);
+  const restored = await details();
+  assert.deepEqual(await page.evaluate(() => window.readQueue.map(r => r.name)),
+    ["amy_read", "amy_case_review", "amy_read", "amy_case_review"]);
+  for (const values of [initial, restored]) {
+    assert.equal(values.length, 1, JSON.stringify(values));
+    assert.match(values[0], /최신 상세/);
+    assert.doesNotMatch(values[0], /이전 상세/);
+  }
+  await clean();
+});
