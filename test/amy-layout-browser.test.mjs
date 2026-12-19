@@ -1,0 +1,247 @@
+import test, { before, after } from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { existsSync } from "node:fs";
+import { createBridge } from "../lib/codex-bridge.mjs";
+
+const require = createRequire(import.meta.url);
+let chromium, browser;
+try { ({ chromium } = require("playwright")); }
+catch (error) { if (error.code !== "MODULE_NOT_FOUND") throw error; }
+const executablePath = process.env.CHROMIUM_PATH ||
+  [chromium?.executablePath(), "/usr/bin/chromium"].find(path => path && existsSync(path));
+const skip = !chromium || !executablePath ? "Requires Playwright and Chromium" : false;
+before(async () => { if (!skip) browser = await chromium.launch({ executablePath }); });
+after(() => browser?.close());
+
+const account = "Sample Store", caseId = "case_00000000000000a1";
+const day = args => Array.from({ length: 7 }, (_, i) => new Date(Date.parse(args.start) + i * 86400000).toISOString().slice(0, 10));
+const metric = (value, reason = null, extra = {}) => ({ value, reason, ...extra });
+const data = {
+  amy_morning_inbox: () => ({ inquiries: { state: "ok", count: 1, counts: { unanswered: 1 }, items: [{ inquiry_id: "900000000001",
+    created_us_pacific: "2026-01-02T09:12-08:00", reply_status: "unanswered", read_status: "unread", next_action: "신규 문의 확인" }] },
+    cases: { state: "configuration_missing", count: null } }),
+  amy_read: () => ({ state: "ok", count: 1, counts: { waiting: 1 }, items: [{ case_id: caseId, status: "waiting", next_action: "정보 회신 대기" }] }),
+  amy_weekly_brief: args => ({ period: { ...args, days: 7 }, metrics: { new_inquiries: metric(3), tm_chats: metric(0),
+    orders: metric(null, "order_date_missing"), visitors: metric(20, null, { basis: "일별 합(상한)" }), ad_spend: metric(4, null, { currency: "USD" }) } }),
+  amy_ads_review: args => ({ coverage: { requested_dates: day(args), covered_dates: day(args).slice(0, 6), missing_date_reasons: [{ date: args.end, reason: "after_server_range" }] },
+    metrics: { spend: metric(4, null, { currency: "USD" }), inquiries: metric(2), conversions: metric(null, "unavailable"), conversion_rate: metric(null, "unavailable") } }),
+  amy_sales_funnel: () => ({ state: "완료", stages: [{ name: "유입", count: 9 }, { name: "주문서", count: 2 }] }),
+  amy_case_review: ({ case_id }) => ({ case_id, status: "open", deal_stage: "quote_draft", missing_fields: ["phone"], timeline: [] }),
+};
+
+async function open(t, { width = 1440, height = 900, colorScheme = "light", chats = [], tool } = {}) {
+  const calls = [], errors = [], outside = [];
+  const bridge = await createBridge({ root: "workspace", agent: {
+    accountsFile: "test/fixtures/seller-accounts.json", amyAccount: account, launch: () => { throw Error("unused"); },
+    amyTool: async (name, args) => {
+      calls.push([name, args]);
+      return await tool?.(name, calls.length) ?? { success: true, data: data[name](args) };
+    },
+  } });
+  const context = await browser.newContext({ viewport: { width, height }, colorScheme });
+  t.after(async () => { await context.close(); await bridge.close(); });
+  const page = await context.newPage();
+  page.setDefaultTimeout(10000);
+  page.on("pageerror", error => errors.push(String(error)));
+  page.on("console", message => { if (/Content Security Policy/i.test(message.text())) errors.push(message.text()); });
+  page.on("request", request => { if (!request.url().startsWith(bridge.origin)) outside.push(request.url()); });
+  await page.addInitScript(saved => { localStorage.sellerChats ??= JSON.stringify(saved); }, chats);
+  // Hold each chat response open so progress, stop and retry can be observed one at a time.
+  await page.addInitScript(() => {
+    const fetch = window.fetch;
+    window.turns = [];
+    window.stops = [];
+    window.fetch = (path, options) => {
+      if (path === "/codex/stop") { window.stops.push(JSON.parse(options.body)); return Promise.resolve(new Response("{}")); }
+      if (path !== "/codex/turn") return fetch(path, options);
+      window.turns.push(JSON.parse(options.body));
+      return Promise.resolve(new Response(new ReadableStream({ start(controller) {
+        window.emit = event => {
+          controller.enqueue(new TextEncoder().encode(JSON.stringify(event) + "\n"));
+          if (["done", "stopped", "error"].includes(event.type)) controller.close();
+        };
+      } })));
+    };
+  });
+  await page.goto(bridge.url);
+  await page.waitForSelector("#question:enabled");
+  const emit = (...events) => page.evaluate(list => list.forEach(window.emit), events);
+  const ask = async text => { await page.fill("#question", text); await page.press("#question", "Enter"); };
+  const clean = async () => {
+    assert.deepEqual({ errors, outside }, { errors: [], outside: [] });
+    assert.equal(await page.locator("[style]").count(), 0);
+  };
+  return { page, calls, emit, ask, clean };
+}
+
+test("layout first screen becomes the conversation around one composer", { skip }, async t => {
+  const { page, emit, ask, clean } = await open(t);
+  assert.equal(await page.locator("h1").innerText(), "오늘은 어떤 일을 맡기시나요?");
+  assert.equal(await page.locator("#results").isVisible(), false);
+  assert.equal(await page.locator(".bar").isVisible(), false);
+  assert.match(await page.locator("#tip").innerText(), /지금은 조회만 합니다.*바이어에게 보내거나 광고를 바꾸지 않습니다/);
+  await page.click("#tipDone");
+  const top = (await page.locator(".box").boundingBox()).y;
+  await ask("샘플 일정 알려줘");
+  await page.waitForSelector(".steps.run");
+  assert.equal(await page.locator("h1").isVisible(), false);
+  assert.equal(await page.locator("#title").innerText(), "샘플 일정 알려줘");
+  assert.ok((await page.locator(".box").boundingBox()).y > top + 200);
+  const tool = { type: "tool", id: "x", kind: "commandExecution", title: "sample list", status: "running" };
+  await emit({ type: "running", id: "r" }, tool);
+  await page.waitForSelector(".pn details");
+  assert.match(await page.locator(".pn summary").innerText(), /명령 실행 중/);
+  await emit({ ...tool, status: "failed", output: "timeout" });
+  await page.waitForSelector(".pn .bad");
+  assert.match(await page.locator(".pn summary").innerText(), /실패/);
+  await emit({ type: "message", id: "a", text: "금요일 출고입니다." }, { type: "done" });
+  await page.waitForSelector(".meta");
+  assert.equal(await page.locator(".answer").innerText(), "금요일 출고입니다.");
+  assert.equal(await page.locator(".steps").getAttribute("open"), null);
+  await page.click("#fresh");
+  assert.equal(await page.locator("h1").isVisible(), true);
+  assert.equal(await page.locator(".result").count(), 1);
+  await clean();
+  await page.reload();
+  await page.waitForSelector("#question:enabled");
+  assert.equal(await page.locator("#tip").isVisible(), false);
+});
+
+test("layout sidebar runs the five reads and opens a case from the pending list", { skip }, async t => {
+  const { page, calls, clean } = await open(t);
+  assert.deepEqual(await page.locator("#quick button").allInnerTexts(), ["문의", "대기 업무", "주간 요약", "광고", "판매 흐름"]);
+  const seen = [[0, "문의", /미답변.*설정 필요/s], [1, "대기 업무", /대기 업무 1건/], [2, "주간 요약", /미확인\s+주문 날짜 없음/],
+    [3, "광고", /전환 미확인 · 받은 값이 없음.*미수집 · 집계 전/s], [4, "판매 흐름", /유입 9명 · 주문서 2명/]];
+  for (const [index, name, expected] of seen) {
+    await page.locator("#quick button").nth(index).click();
+    await page.waitForFunction(name => document.querySelector(".steps summary")?.innerText.includes(name + " 조회함"), name);
+    assert.equal(await page.locator(".tool-card").count(), 1);
+    assert.equal(await page.locator("#title").innerText(), name);
+    assert.equal(await page.locator("#quick [aria-current=page]").innerText(), name);
+    assert.match(await page.locator(".answer").innerText(), expected);
+  }
+  assert.deepEqual(calls.map(([name]) => name), ["amy_morning_inbox", "amy_read", "amy_weekly_brief", "amy_ads_review", "amy_sales_funnel"]);
+  await page.locator("#quick button").nth(1).click();
+  await page.locator(".answer .link").click();
+  await page.waitForFunction(() => document.querySelectorAll(".tool-card .answer").length === 2);
+  assert.deepEqual(calls.at(-1), ["amy_case_review", { case_id: caseId }]);
+  assert.match(await page.locator(".answer").last().innerText(), /견적 초안.*전화번호/s);
+  await clean();
+});
+
+test("layout saved chats search, open and continue on the same thread", { skip }, async t => {
+  const saved = ["재고 확인", "샘플 배송"].map((title, i) => ({ title, account, threadId: "thread-" + i,
+    turns: [{ start: 1, end: 2, question: title, events: [{ type: "message", id: "a", text: title + " 답변" }] }] }));
+  const { page, emit, ask, clean } = await open(t, { chats: [...saved, { ...saved[0], title: "다른 계정", account: "Other" }] });
+  assert.deepEqual(await page.locator("#recent .row").allInnerTexts(), ["재고 확인", "샘플 배송"]);
+  assert.equal(await page.locator(".result").count(), 2);
+  await page.keyboard.press("ControlOrMeta+k");
+  await page.keyboard.type("배송");
+  assert.deepEqual(await page.locator("#recent .row").allInnerTexts(), ["샘플 배송"]);
+  await page.locator("#recent .row button").first().click();
+  assert.equal(await page.locator(".answer").innerText(), "샘플 배송 답변");
+  await ask("이어서 알려줘");
+  await page.waitForFunction(() => window.turns.length === 1);
+  assert.equal(await page.evaluate(() => window.turns[0].threadId), "thread-1");
+  await emit({ type: "message", id: "b", text: "이어진 답변" }, { type: "done" });
+  await page.waitForFunction(() => document.querySelectorAll(".meta").length === 2);
+  assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.sellerChats)[0].turns.map(turn => turn.question)), ["샘플 배송", "이어서 알려줘"]);
+  await page.fill("#filter", "");
+  await page.click("#threadMore");
+  page.once("dialog", dialog => dialog.accept());
+  await page.click("#remove");
+  assert.deepEqual(await page.locator("#recent .row").allInnerTexts(), ["재고 확인"]);
+  assert.equal(await page.locator("h1").isVisible(), true);
+  await clean();
+});
+
+test("layout chat stops, then retries the same question", { skip }, async t => {
+  const { page, emit, ask, clean } = await open(t);
+  await ask("배송 방법 알려줘");
+  await emit({ type: "running", id: "run-1" });
+  await page.click("#stop:enabled");
+  assert.deepEqual(await page.evaluate(() => window.stops), [{ id: "run-1" }]);
+  await emit({ type: "stopped" });
+  await page.waitForSelector(".retry");
+  assert.match(await page.locator(".answer").innerText(), /중지됨/);
+  await page.click(".retry");
+  await page.waitForFunction(() => window.turns.length === 2);
+  assert.equal(await page.locator(".retry").count(), 0);
+  await emit({ type: "error" });
+  await page.waitForSelector(".answer.error");
+  await page.click(".retry");
+  await page.waitForFunction(() => window.turns.length === 3);
+  assert.deepEqual(await page.evaluate(() => window.turns.map(turn => turn.question)), Array(3).fill("배송 방법 알려줘"));
+  await emit({ type: "message", id: "a", text: "항공편입니다." }, { type: "done" });
+  await page.waitForSelector("#send:visible");
+  assert.equal(await page.locator(".retry").count(), 0);
+  await clean();
+});
+
+test("layout read stops and retries without losing the typed question", { skip }, async t => {
+  let release;
+  const { page, calls, clean } = await open(t, { tool: (name, call) => call === 1 ? new Promise(resolve => { release = resolve; })
+    : call === 2 ? { success: false, reason: "permission_denied" } : undefined });
+  await page.fill("#question", "이번 주 요약 보여줘");
+  await page.press("#question", "Enter");
+  await page.click(".halt");
+  assert.match(await page.locator(".tool-card").innerText(), /조회 중지함.*받은 결과는 없습니다/s);
+  release({ success: true, data: {} });
+  await page.click(".retry");
+  await page.waitForSelector(".answer.error");
+  assert.match(await page.locator(".answer").innerText(), /접근 권한 없음/);
+  await page.click(".retry");
+  await page.waitForFunction(() => /신규 문의 3건/.test(document.querySelector(".answer")?.innerText));
+  assert.equal(await page.locator(".user").innerText(), "이번 주 요약 보여줘");
+  assert.equal(calls.length, 3);
+  await clean();
+});
+
+test("layout 390 sidebar covers the screen and menus close with Escape", { skip }, async t => {
+  const { page, clean } = await open(t, { width: 390, height: 844 });
+  assert.equal(await page.locator("aside").isVisible(), false);
+  await page.click("#menu");
+  assert.deepEqual(await page.locator("aside").boundingBox(), { x: 0, y: 0, width: 390, height: 844 });
+  assert.ok((await page.locator("#navInsights").boundingBox()).height >= 44);
+  await page.locator("#quick button").nth(3).click();
+  await page.waitForSelector(".tool-card .answer");
+  assert.equal(await page.locator("aside").isVisible(), false);
+  for (const id of ["plus", "options", "access"]) {
+    await page.click("#" + id);
+    const box = await page.locator(".menu:visible").boundingBox();
+    assert.ok(box.x >= 0 && box.x + box.width <= 390 && box.y >= 0 && box.y + box.height <= 844, id);
+    await page.keyboard.press("Escape");
+    assert.equal(await page.locator(".menu:visible").count(), 0);
+    assert.equal(await page.evaluate(() => document.activeElement.id), id);
+  }
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+  await clean();
+});
+
+test("layout collapses the sidebar and gives it back to the keyboard", { skip }, async t => {
+  const { page, clean } = await open(t);
+  await page.click("#collapse");
+  assert.equal(await page.locator("aside").isVisible(), false);
+  assert.equal(await page.evaluate(() => document.activeElement.id), "menu");
+  await page.keyboard.press("Enter");
+  assert.equal(await page.locator("aside").isVisible(), true);
+  await clean();
+});
+
+test("layout follows the dark preference on every surface", { skip }, async t => {
+  const { page, clean } = await open(t, { colorScheme: "dark" });
+  const color = selector => page.locator(selector).first().evaluate(node => getComputedStyle(node).backgroundColor);
+  assert.equal(await color("body"), "rgb(25, 25, 25)");
+  assert.equal(await color("aside"), "rgb(31, 31, 31)");
+  assert.equal(await color(".box"), "rgb(48, 48, 48)");
+  await page.click("#options");
+  assert.equal(await color("#models"), "rgb(48, 48, 48)");
+  await page.locator("#modelList button").nth(1).click();
+  assert.equal(await page.locator("#model").inputValue(), "gpt-5.4");
+  assert.equal(await page.locator("#options").innerText(), "gpt-5.4");
+  await page.click("#analysisTab");
+  await page.waitForSelector("#amy .amy-state-card");
+  assert.equal(await color("#amy"), "rgb(25, 25, 25)");
+  await clean();
+});

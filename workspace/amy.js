@@ -59,11 +59,9 @@ function close(){
   root.dispatchEvent(new Event("amy-visibility"));
   root.replaceChildren();
   $("title").hidden=false;
-  tab.textContent="인사이트";
   tab.setAttribute("aria-pressed","false");
   if(home && homeLabel!=null){home.textContent=homeLabel;homeLabel=null;}
   root.setAttribute("aria-busy","false");
-  window.setMobileView?.("work");
 }
 window.addEventListener("amy-close",close);
 tab.onclick=()=>root.hidden?load():close();
@@ -74,9 +72,7 @@ async function load(selected,refresh=false){
   root.hidden=false;
   root.dispatchEvent(new Event("amy-visibility"));
   $("title").hidden=true;
-  tab.textContent="업무로";
   tab.setAttribute("aria-pressed","true");
-  window.setMobileView?.("insights");
   root.setAttribute("aria-busy","true");
   root.replaceChildren(div("amy-loading",h(refresh?"비공개 자료 분석 중…":"분석 결과 조회 중…"),
     div("skeleton-row"),div("skeleton-row"),div("skeleton-row")));
@@ -87,8 +83,8 @@ async function load(selected,refresh=false){
     root.replaceChildren(stateCard({
       icon:"!", tone:mismatch?"error":"info",
       title:mismatch?"연결 계정을 확인하세요":"계정을 먼저 고르세요",
-      description:mismatch?"선택한 계정이 Amy 연결 계정과 다릅니다. 상단에서 연결된 계정을 선택하세요.":"상단에서 셀러 계정을 선택하면 분석 결과를 불러옵니다.",
-      actions:[button("계정 선택",()=>{if(account.disabled)return;account.focus?.();try{account.showPicker?.();}catch{}},"primary")]
+      description:mismatch?"선택한 계정이 Amy 연결 계정과 다릅니다. 사이드바 아래에서 연결된 계정을 선택하세요.":"사이드바 아래에서 셀러 계정을 선택하면 분석 결과를 불러옵니다.",
+      actions:[button("계정 선택",()=>window.openAccount?.(),"primary")]
     }));
     root.setAttribute("aria-busy","false");
     return;

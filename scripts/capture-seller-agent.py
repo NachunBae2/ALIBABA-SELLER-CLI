@@ -64,7 +64,7 @@ def exercise(browser, width, height, folder):
         assert answer.locator('li code').inner_text() == '--unread'
         assert answer.locator('a').get_attribute('href') == 'https://example.org/'
         assert not page.locator('details[open]').count()
-        assert page.locator('#question').get_attribute('placeholder') == '답장하기'
+        assert page.locator('#question').get_attribute('placeholder') == '답글'
         page.click('article > details > summary')
         page.click('details details summary')
         assert '미답변 문의 3건' in page.inner_text('details details pre')
@@ -94,8 +94,8 @@ def exercise(browser, width, height, folder):
         assert page.input_value('#permission') == 'read'
         assert page.locator('#permission option').count() == 1
         page.click('#options')
-        page.select_option('#model','gpt-5.4')
         page.select_option('#effort','high')
+        page.get_by_role('radio', name='gpt-5.4').click()
         page.keyboard.press('Escape')
         ask('options read')
         page.get_by_text('never/gpt-5.4/high/Studio Seoul', exact=True).wait_for()

@@ -2,7 +2,7 @@
 <html lang="ko">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Amy — Seller workspace</title>
+<title>Amy</title>
 <link rel="stylesheet" href="agent.css">
 <script defer src="markdown-it.min.js"></script>
 <script defer src="agent.js"></script>
@@ -10,118 +10,126 @@
 <script type="module" src="amy.js"></script>
 <link rel="stylesheet" href="desktop.css">
 <script type="module" src="desktop.js"></script>
-<body data-mobile-view="amy">
+<body>
 <svg class="symbols" aria-hidden="true">
-  <symbol id="mark" viewBox="0 0 48 48" stroke="none" fill="currentColor">
-    <path d="M3 14Q3 12 6 10L22 2Q24 1 27 2L45 11L24 22L3 14Z"/>
-    <path opacity=".72" d="M3 18L22 26V46L6 38Q3 36 3 33Z"/>
-    <path opacity=".45" d="M26 26L45 16V33Q45 36 42 38L26 46Z"/>
-  </symbol>
-  <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
-  <symbol id="search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
-  <symbol id="shop" viewBox="0 0 24 24"><path d="M4 12v9h16v-9M2 9l3-6h14l3 6q-2 5-7 1-3 4-6 0-5 4-7-1ZM10 21v-6h4v6"/></symbol>
-  <symbol id="data" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M8 16v-3m4 3V8m4 8v-6"/></symbol>
-  <symbol id="shield" viewBox="0 0 24 24"><path d="M12 2 3 6q0 12 9 16 9-4 9-16ZM8 12l3 3 5-6"/></symbol>
-  <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="3"/><path d="M4 16Q2 16 2 13V5Q2 2 5 2H13Q16 2 16 5"/></symbol>
-  <symbol id="cmd" viewBox="0 0 24 24"><path d="m4 5 7 7-7 7m9 0h7"/></symbol>
-  <symbol id="file" viewBox="0 0 24 24"><path d="M5 2h9l5 5v15H5zM14 2v6h5M9 13h6m-6 4h5"/></symbol>
-  <symbol id="web" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M2 10h20M6 7h1"/></symbol>
-  <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
-  <symbol id="spark" viewBox="0 0 24 24"><path d="M12 2.5 14.2 9l6.3 2.2-6.3 2.3L12 20l-2.2-6.5L3.5 11.2 9.8 9Z"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></symbol>
+  <symbol id="i-search" viewBox="0 0 20 20"><path d="M9 3.6a5.4 5.4 0 1 0 0 10.8A5.4 5.4 0 0 0 9 3.6zM13 13l3.6 3.6"/></symbol>
+  <symbol id="i-msg" viewBox="0 0 20 20"><path d="M3.5 5.5a1.5 1.5 0 0 1 1.5-1.5h10a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5H9l-3.5 2.6V14H5a1.5 1.5 0 0 1-1.5-1.5zM6.8 7.6h6.4M6.8 10.4h4"/></symbol>
+  <symbol id="i-list" viewBox="0 0 20 20"><path d="M7.400 5.200h9M7.400 10h9M7.400 14.800h9M3.800 5.200h.01M3.800 10h.01M3.800 14.800h.01"/></symbol>
+  <symbol id="i-ad" viewBox="0 0 20 20"><path d="M4 8v4l2.4.4L13.5 16V4L6.4 7.6zM6.4 12.4l1 3.8h1.9l-.9-3M15.6 8.2a2.6 2.6 0 0 1 0 3.6"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 20 20"><path d="M3.6 4.4h12.8v11.2H3.6zM3.6 8h12.8M8 8v7.6M3.6 11.8h12.8"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 20 20"><path d="M4 14.5l-.7 2 2.4-.4A6.6 6.6 0 1 1 15.4 8M13.4 9.6a3.6 3.6 0 1 0 1.7 6.8l1.8.3-.4-1.7a3.6 3.6 0 0 0-3.1-5.4z"/></symbol>
+  <symbol id="i-side" viewBox="0 0 20 20"><path d="M4.5 4.2h11a1.3 1.3 0 0 1 1.3 1.3v9a1.3 1.3 0 0 1-1.3 1.3h-11a1.3 1.3 0 0 1-1.3-1.3v-9a1.3 1.3 0 0 1 1.3-1.3zM6.2 7.6v4.8"/></symbol>
+  <symbol id="i-x" viewBox="0 0 20 20"><path d="M5 5l10 10M15 5L5 15"/></symbol>
+  <symbol id="i-hand" viewBox="0 0 20 20"><path d="M6.6 10V5.400a1.100 1.100 0 0 1 2.200 0V9.200M8.800 9V4.200a1.100 1.100 0 0 1 2.200 0V9M11 9V5a1.100 1.100 0 0 1 2.200 0v5M13.200 10V6.800a1.100 1.100 0 0 1 2.200 0V12c0 3-2 4.800-4.600 4.800-2.400 0-3.600-1-4.800-3l-1.800-3c-.6-1.200.9-2 1.700-1l.7 1"/></symbol>
+  <symbol id="i-up" viewBox="0 0 20 20"><path d="M10 16V4.4M5.2 9L10 4.2 14.8 9"/></symbol>
+  <symbol id="i-down" viewBox="0 0 20 20"><path d="M10 4v11.6M5.2 11l4.8 4.8 4.8-4.8"/></symbol>
+  <symbol id="i-dots" viewBox="0 0 20 20"><path d="M5 10h.01M10 10h.01M15 10h.01"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 20 20"><path d="M10 13V3.600M6 7.400l4-3.900 4 3.900M3.800 16.400h12.400"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 20 20"><path d="M7 7h8.500v8.500H7zM12.800 7V4.500H4.500v8.300H7"/></symbol>
+  <symbol id="i-redo" viewBox="0 0 20 20"><path d="M16 4.500v3.800h-3.800M4 15.500v-3.800h3.800M15.600 8A6 6 0 0 0 5 6.800M4.400 12A6 6 0 0 0 15 13.200"/></symbol>
+  <symbol id="i-check" viewBox="0 0 20 20"><path d="M3.500 10.800l4 4.200 9-10.500"/></symbol>
+  <symbol id="i-rfq" viewBox="0 0 20 20"><path d="M5 3.2h7l3 3v10.6H5zM12 3.2v3h3M7.4 9.5h5.2M7.4 12h5.2M7.4 14.4h3"/></symbol>
+  <symbol id="i-week" viewBox="0 0 20 20"><path d="M4.6 4.6h10.800a1.200 1.200 0 0 1 1.200 1.200v9a1.200 1.200 0 0 1-1.200 1.200H4.600a1.200 1.200 0 0 1-1.200-1.200v-9a1.200 1.200 0 0 1 1.200-1.200zM3.400 8.400h13.200M7 3v3M13 3v3M6.800 12h3"/></symbol>
+  <symbol id="i-flow" viewBox="0 0 20 20"><path d="M3.500 4.500h13l-4.700 5.800v4.900l-3.600 1.600v-6.500z"/></symbol>
+  <symbol id="i-insight" viewBox="0 0 20 20"><path d="M3.500 16.500h13M5.500 13.500V9.500M10 13.500V4.500M14.500 13.500V7.500"/></symbol>
+  <symbol id="i-fold" viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></symbol>
+  <symbol id="i-next" viewBox="0 0 16 16"><path d="M6 3.500 10.500 8 6 12.500"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 20 20"><rect x="6" y="6" width="8" height="8" rx="1.500" fill="currentColor"/></symbol>
+  <symbol id="i-mark" viewBox="0 0 32 32"><path stroke="none" fill="currentColor" d="M16 15C9 13 8 5 11 1.500c4-1.500 8 5 5 13.500zM17 16c2-7 10-8 13.500-5 1.500 4-5 8-13.500 5zM16 17c7 2 8 10 5 13.500-4 1.500-8-5-5-13.500zM15 16c-2 7-10 8-13.500 5C0 17 6.500 13 15 16z"/></symbol>
 </svg>
-<button hidden id="shade" aria-label="목록 닫기"></button>
-<aside>
-  <strong class="brand">
-    <svg><use href="#mark"/></svg>
-    <span class="brand-copy"><b>Amy</b><small>Seller workspace</small></span>
-  </strong>
-  <button type="button" id="closeMenu" aria-label="목록 닫기"><svg><use href="#close"/></svg></button>
-  <button id="fresh"><svg><use href="#plus"/></svg>새 작업</button>
-  <label class="search"><svg><use href="#search"/></svg><input type="search" id="filter" placeholder="작업 검색" aria-label="작업 검색"></label>
-  <div class="side-scroll">
-    <nav class="primary-nav" aria-label="탐색">
-      <small>탐색</small>
-      <button type="button" id="navToday">오늘의 업무</button>
-      <button type="button" id="navCatalog">업무 카탈로그</button>
-      <button type="button" id="navInsights">인사이트</button>
-    </nav>
-    <div id="activity"><small>최근 작업</small></div>
-    <nav class="recent-nav" aria-label="최근 대화"><small>최근 대화</small><div id="recent"></div><button id="all" hidden>모두 보기</button></nav>
-  </div>
-  <div class="side-footer">
-    <a href="/demo" target="_blank" rel="noopener"><svg><use href="#data"/></svg><span>셀러 데이터</span><small>모의</small></a>
-  </div>
-</aside>
-<main>
+<div id="shade" hidden></div>
+<aside aria-label="사이드바">
   <header>
-    <button id="menu" aria-label="작업 목록"><svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h12"/></svg></button>
-    <div class="top-title">
-      <button id="home">오늘의 업무</button>
-      <b id="title"></b>
-    </div>
-    <div class="top-actions">
-      <span class="mode-badge" aria-label="현재 권한">조회만 가능</span>
-      <span class="mode-badge data-badge" aria-label="데이터 모드"><span class="data-full">모의 데이터</span><span class="data-short">모의</span></span>
-      <button id="analysisTab" aria-pressed="false">인사이트</button>
-      <button id="settings" popovertarget="permissions" aria-label="권한 설정"><svg><use href="#shield"/></svg></button>
-      <div id="permissions" popover>
-        <b>업무 권한</b>
-        <div class="permission-row is-current"><span>조회만</span><small>현재</small></div>
-        <div class="permission-row"><span>초안까지</span><small>준비 중</small></div>
-        <div class="permission-row"><span>승인 후 발송</span><small>준비 중</small></div>
-        <small>발송은 모의 실행만 가능합니다. 보내기 전 매번 확인하며 이 단계는 끌 수 없습니다.</small>
-      </div>
-      <label class="account-switch"><svg><use href="#shop"/></svg><select id="account" aria-label="셀러 계정"></select></label>
+    <button type="button" id="collapse" class="ib" aria-label="사이드바 숨기기"><svg class="i" aria-hidden="true"><use href="#i-side"/></svg></button>
+    <button type="button" id="closeMenu" aria-label="사이드바 닫기"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
+    <strong class="brand">Amy</strong>
+    <div class="seg" role="group" aria-label="화면">
+      <button type="button" id="chatTab" aria-pressed="true" aria-label="대화" title="대화"><svg class="i" aria-hidden="true"><use href="#i-chat"/></svg></button>
+      <button type="button" id="analysisTab" aria-pressed="false" aria-label="인사이트" title="인사이트"><svg class="i" aria-hidden="true"><use href="#i-insight"/></svg></button>
     </div>
   </header>
-  <section id="amy" hidden></section>
-  <section id="work" aria-live="polite"></section>
-  <section id="assistant" aria-label="Amy 에이전트">
-    <div class="agent-heading">
-      <span class="agent-orb"><svg><use href="#mark"/></svg></span>
-      <span class="agent-id"><b>Amy</b><small>업무 에이전트</small></span>
-      <span class="agent-state"><i></i>준비됨</span>
-    </div>
+  <nav class="nav" aria-label="탐색">
+    <button type="button" id="fresh" class="row"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg><span>새 작업</span><kbd>⇧⌘O</kbd></button>
+    <label class="row search"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="filter" placeholder="검색" aria-label="최근 작업 검색" autocomplete="off"><kbd>⌘K</kbd></label>
     <div id="quick"></div>
-    <div id="drafts" aria-label="모의 작업"></div>
-    <div id="log" role="log"></div>
-    <div id="starter" aria-label="시작 질문">
-      <div class="starter-head"><span class="starter-orb"><svg><use href="#spark"/></svg></span><h3>무엇을 도와드릴까요?</h3></div>
-      <p>문의를 확인하거나 답장 초안을 만들고, 인사이트로 이어서 볼 수 있어요.</p>
-      <div class="starter-list">
-        <button type="button" data-prompt="오늘 미답변 문의가 몇 건이야?">오늘 미답변 문의 확인 <span>→</span></button>
-        <button type="button" data-prompt="이번 주 핵심 지표를 요약해줘">이번 주 핵심 지표 요약 <span>→</span></button>
-        <button type="button" data-prompt="대기 중인 케이스 보여줘">대기 중인 케이스 보기 <span>→</span></button>
-      </div>
+    <button type="button" id="navInsights" class="row"><svg class="i" aria-hidden="true"><use href="#i-insight"/></svg><span>인사이트</span></button>
+    <button type="button" id="recentFold" class="recent-head" aria-expanded="true" aria-controls="recentBox">최근 작업 <svg class="i s12" aria-hidden="true"><use href="#i-fold"/></svg></button>
+    <div id="recentBox">
+      <div id="recent"></div>
+      <p id="noRecent" class="none" hidden></p>
+      <button type="button" id="all" class="row" hidden>모두 보기</button>
     </div>
+  </nav>
+  <footer>
+    <label class="me"><b id="accountMark" aria-hidden="true">?</b><select id="account" aria-label="셀러 계정"></select></label>
+    <a class="ib" href="/demo" target="_blank" rel="noopener" aria-label="셀러 데이터 (모의)" title="셀러 데이터 (모의)"><svg class="i" aria-hidden="true"><use href="#i-grid"/></svg></a>
+  </footer>
+</aside>
+<button type="button" id="menu" class="ib" aria-label="사이드바 표시"><svg class="i" aria-hidden="true"><use href="#i-side"/></svg></button>
+<main>
+  <header class="bar">
+    <h2>
+      <button type="button" id="title" title="작업 이름 바꾸기">새 작업</button>
+      <span id="home">대화</span>
+    </h2>
+    <button type="button" id="threadMore" class="ib" data-menu="threadMenu" aria-haspopup="menu" aria-expanded="false" aria-label="작업 옵션" hidden><svg class="i" aria-hidden="true"><use href="#i-dots"/></svg></button>
+    <button type="button" id="copyLast" class="share" hidden><svg class="i" aria-hidden="true"><use href="#i-copy"/></svg><span>답변 복사</span></button>
+  </header>
+  <section id="amy" aria-label="인사이트" hidden></section>
+  <section id="assistant" class="has-starter" aria-label="대화">
+    <h1 class="hi"><svg class="i" aria-hidden="true"><use href="#i-mark"/></svg><span>오늘은 어떤 일을 맡기시나요?</span></h1>
+    <div id="tip" hidden><strong>지금은 조회만 합니다.</strong> 바이어에게 보내거나 광고를 바꾸지 않습니다.
+      <button type="button" id="tipDone">확인했습니다</button></div>
+    <div id="log" role="log" aria-label="대화 내용" tabindex="-1"></div>
     <div id="confirm" hidden role="region" aria-label="승인 필요"></div>
     <div id="compose">
+      <button type="button" id="toBottom" aria-label="맨 아래로" hidden><svg class="i" aria-hidden="true"><use href="#i-down"/></svg></button>
       <div id="notice" role="status"></div>
-      <form>
-        <textarea id="question" aria-label="질문" rows="2" maxlength="16000" placeholder="Amy에게 물어보세요" disabled></textarea>
-        <footer>
-          <input type="file" id="fileInput" hidden accept=".txt,.md,.csv,.json">
-          <button type="button" id="attach" aria-label="텍스트 파일 첨부" title="텍스트 · CSV · JSON · Markdown"><svg><use href="#plus"/></svg></button>
-          <label class="permission-select"><svg><use href="#shield"/></svg><select id="permission" aria-label="권한">
-            <option value="read" selected>읽기 전용</option>
-          </select></label>
-          <button id="options" type="button" popovertarget="models">모델 · 기본</button>
-          <div popover id="models">
-            <label>모델<select id="model"><option value="">기본 모델</option><option>gpt-5.4</option><option>gpt-5.3-codex</option><option>gpt-5.2</option></select></label>
-            <label>추론 강도<select id="effort"><option value="">기본</option><option value="low">낮음</option><option value="medium">보통</option><option value="high">높음</option><option value="xhigh">매우 높음</option></select></label>
-          </div>
-          <button id="send" aria-label="보내기" disabled><svg viewBox="0 0 24 24"><path d="M12 21V4m-7 7 7-7 7 7"/></svg></button>
-          <button id="stop" aria-label="중지" type="button" hidden>■</button>
-        </footer>
+      <form class="box">
+        <textarea id="question" aria-label="Amy에게 맡길 일" rows="1" maxlength="16000" placeholder="오늘 어떤 업무를 맡길까요?" disabled></textarea>
+        <input type="file" id="fileInput" hidden accept=".txt,.md,.csv,.json">
+        <button type="button" id="plus" class="ib" data-menu="plusMenu" aria-haspopup="menu" aria-expanded="false" aria-label="파일 추가와 모의 초안"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg></button>
+        <button id="send" class="ib" aria-label="보내기" disabled><svg class="i" aria-hidden="true"><use href="#i-up"/></svg></button>
+        <button type="button" id="stop" class="ib" aria-label="중지" hidden><svg class="i" aria-hidden="true"><use href="#i-stop"/></svg></button>
       </form>
-      <div class="compose-note"><span>텍스트 파일은 질문에 합쳐 첨부됩니다.</span><span>Enter 전송 · Shift+Enter 줄바꿈</span></div>
+      <div class="under">
+        <button type="button" id="accountPick" class="pb" data-menu="accountMenu" aria-haspopup="menu" aria-expanded="false"><span>계정 선택</span><svg class="i s16" aria-hidden="true"><use href="#i-fold"/></svg></button>
+        <span class="fine">Amy는 AI이므로 실수를 할 수 있습니다.</span>
+        <button type="button" id="options" class="pb" data-menu="models" data-at="right" aria-haspopup="dialog" aria-expanded="false">기본 모델</button>
+        <button type="button" id="access" class="pb" data-menu="permissions" data-at="right" aria-haspopup="menu" aria-expanded="false" aria-label="승인 방식: 조회만"><svg class="i" aria-hidden="true"><use href="#i-hand"/></svg><span>조회만</span></button>
+      </div>
     </div>
+    <section id="results" aria-label="최근 결과물" hidden>
+      <header><h2>최근 결과물</h2><button type="button" id="allResults">모두 보기</button></header>
+      <div id="cards"></div>
+    </section>
+    <p class="legal">Amy는 AI이므로 실수를 할 수 있습니다.</p>
   </section>
-  <nav class="mobile-nav" aria-label="주요 화면">
-    <button type="button" data-mobile-view="amy" aria-pressed="true">Amy</button>
-    <button type="button" data-mobile-view="work" aria-pressed="false">업무</button>
-    <button type="button" data-mobile-view="insights" aria-pressed="false">인사이트</button>
-  </nav>
 </main>
+<div id="plusMenu" class="menu" role="menu" aria-label="추가" hidden>
+  <button type="button" id="attach" class="mi" role="menuitem"><svg class="i" aria-hidden="true"><use href="#i-upload"/></svg><span>파일 추가<small>텍스트 · CSV · JSON · Markdown</small></span></button>
+  <hr>
+  <div class="ml">모의 초안</div>
+  <div id="drafts" role="group" aria-label="모의 초안"></div>
+</div>
+<div id="accountMenu" class="menu" role="menu" aria-label="셀러 계정" hidden></div>
+<div id="models" class="menu" role="dialog" aria-label="모델과 추론 강도" hidden>
+  <select id="model" aria-label="모델" hidden><option value="">기본 모델</option><option>gpt-5.4</option><option>gpt-5.3-codex</option><option>gpt-5.2</option></select>
+  <div id="modelList" role="radiogroup" aria-label="모델"></div>
+  <hr>
+  <label class="mi">추론 강도<select id="effort"><option value="">기본</option><option value="low">낮음</option><option value="medium">보통</option><option value="high">높음</option><option value="xhigh">매우 높음</option></select></label>
+</div>
+<div id="permissions" class="menu" role="menu" aria-label="승인 방식" hidden>
+  <select id="permission" aria-label="권한" hidden><option value="read" selected>조회만</option></select>
+  <div class="ml">승인 방식</div>
+  <button type="button" class="mi" role="menuitemradio" aria-checked="true"><span>조회만<small>문의와 광고를 읽기만 합니다. 보내거나 바꾸지 않습니다.</small></span><svg class="i" aria-hidden="true"><use href="#i-check"/></svg></button>
+  <button type="button" class="mi" role="menuitemradio" aria-checked="false" disabled><span>초안까지</span><small>준비 중</small></button>
+  <button type="button" class="mi" role="menuitemradio" aria-checked="false" disabled><span>승인 후 발송<small>보내기 전 매번 확인합니다.</small></span><small>준비 중</small></button>
+</div>
+<div id="threadMenu" class="menu" role="menu" aria-label="작업 옵션" hidden>
+  <button type="button" id="rename" class="mi" role="menuitem"><svg class="i" aria-hidden="true"><use href="#i-rfq"/></svg><span>이름 변경</span></button>
+  <button type="button" id="remove" class="mi" role="menuitem"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg><span>작업 삭제</span></button>
+</div>
 </body>
 </html>

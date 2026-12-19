@@ -67,7 +67,7 @@ async function drawerState(page) {
 }
 
 test("review3 resizing above drawer width clears inert and dialog state", { skip }, async () => {
-  await withDemo({ width: 820, height: 1000 }, async page => {
+  await withDemo({ width: 760, height: 1000 }, async page => {
     await page.waitForSelector("#question:enabled");
     await page.click("#menu");
     assert.equal((await drawerState(page)).inert, true);
@@ -89,22 +89,23 @@ test("review3 selecting current thread closes insights and returns to chat", { s
     await page.waitForSelector("#question:enabled");
     await page.click("#menu");
     await page.locator("#recent .row button").first().click();
-    await page.locator('.mobile-nav button[data-mobile-view="insights"]').click();
+    await page.click("#menu");
+    await page.click("#analysisTab");
     await page.waitForSelector("#amy .sheet");
     await page.click("#menu");
     await page.locator("#recent .row.active button").first().click();
     const state = await page.evaluate(() => ({
-      view: document.body.dataset.mobileView,
+      view: document.querySelector("#title").innerText,
       amyHidden: document.querySelector("#amy").hidden,
       assistant: getComputedStyle(document.querySelector("#assistant")).display,
       shadeHidden: document.querySelector("#shade").hidden
     }));
-    assert.deepEqual(state, { view: "amy", amyHidden: true, assistant: "flex", shadeHidden: true });
+    assert.deepEqual(state, { view: "최근 대화", amyHidden: true, assistant: "flex", shadeHidden: true });
   }, { init });
 });
 
-test("review3 820 drawer shows close button, moves focus there, and traps Tab", { skip }, async () => {
-  await withDemo({ width: 820, height: 1000 }, async page => {
+test("review3 760 drawer shows close button, moves focus there, and traps Tab", { skip }, async () => {
+  await withDemo({ width: 760, height: 1000 }, async page => {
     await page.waitForSelector("#question:enabled");
     await page.click("#menu");
     const opened = await drawerState(page);
