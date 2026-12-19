@@ -426,7 +426,7 @@ function reset() {
   dismiss();
   log.querySelectorAll(".tool-card").forEach(node => node.remove());
 }
-$("recent").addEventListener("new-chat",() => {
+window.clearPendingReads = () => {
   const hadList = pendingCards.has("amy_read");
   for (const card of pendingCards.values()) card.remove();
   pendingCards.clear();
@@ -438,7 +438,7 @@ $("recent").addEventListener("new-chat",() => {
   action.append(retry);
   log.append(action);
   pendingCards.set("amy_read",action);
-});
+};
 account.addEventListener("change",() => { reads = new WeakMap(); reset(); });
 $("recent").addEventListener("thread-change",reset);
 $("fresh").addEventListener("click",reset);
