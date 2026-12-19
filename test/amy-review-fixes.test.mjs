@@ -2,18 +2,17 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
-test("review layout CSS separates 761-900 rows and removes duplicate composer focus", async () => {
-  const desktop = await readFile("workspace/desktop.css", "utf8");
-  const mid = desktop.slice(desktop.indexOf("@media (max-width: 900px)"), desktop.indexOf("@media(max-width:760px)"));
-  assert.match(mid, /main \{[^}]*grid-template: 56px auto auto/);
-  assert.match(mid, /#assistant \{[^}]*grid-area: 3 \/ 1/);
-  assert.match(mid, /#amy:not\(\[hidden\]\) ~ #assistant \{ display: none; \}/);
-  assert.match(desktop, /#closeMenu \{[^}]*width: 40px; height: 40px/);
-  assert.match(desktop, /#quick button, #drafts button \{[^}]*min-height: 40px/);
+test("layout CSS keeps one view at a time and removes duplicate composer focus", async () => {
   const agent = await readFile("workspace/agent.css", "utf8");
+  const desktop = await readFile("workspace/desktop.css", "utf8");
+  const narrow = agent.slice(agent.indexOf("@media (max-width: 767px)"));
+  assert.match(agent, /#amy:not\(\[hidden\]\) ~ #assistant \{ display: none; \}/);
+  assert.match(narrow, /#closeMenu \{[^}]*width: 40px; height: 40px/);
+  assert.match(narrow, /\.row:not\(\.search\) \{ height: 44px; \}/);
   assert.match(agent, /:where\(button, a, input, select, summary\):focus-visible/);
   assert.doesNotMatch(agent, /:where\([^)]*textarea[^)]*\):focus-visible/);
   assert.match(agent, /\.answer table \{[^}]*width: 100%/);
+  for (const css of [agent, desktop]) assert.doesNotMatch(css, /url\(|@import|@font-face/);
 });
 
 test("review source keeps drawer/accessibility contracts without inline styles", async () => {
@@ -23,10 +22,10 @@ test("review source keeps drawer/accessibility contracts without inline styles",
   assert.equal((agent.match(/key === 'Escape'/g) || []).length, 1);
   assert.match(agent, /mainEl\?\.setAttribute\?\.\('inert', ''\)/);
   assert.match(agent, /closeMenu\?\.focus\?\.\(\)/);
-  assert.match(agent, /setMobileView\('amy'\)/);
   assert.match(agent, /part\.textContent = String\(source \?\? ''\)/);
   assert.match(desktop, /next\.focus\?\.\(\)/);
-  assert.match(desktop, /window\.setMobileView\?\.\("work"\)/);
+  assert.match(desktop, /window\.openView\?\.\(label\)/);
+  for (const source of [agent, desktop]) assert.doesNotMatch(source, /cssText|setAttribute\(.style./);
   assert.match(desktop, /window\.closeDrawer\?\.\(\)/);
   assert.doesNotMatch(amy, /style\.cssText/);
   assert.match(amy, /route-card/);
@@ -35,7 +34,7 @@ test("review source keeps drawer/accessibility contracts without inline styles",
   assert.match(amy, /homeLabel/);
 });
 
-test("desktop approval keeps focus, handles cmd+enter, and result show switches mobile view", async () => {
+test("desktop approval keeps focus, handles cmd+enter, and results open the conversation view", async () => {
   class Element {
     value = "";
     attributes = new Map();
@@ -65,15 +64,16 @@ test("desktop approval keeps focus, handles cmd+enter, and result show switches 
   get("account").value = "sample";
   get("amy").hidden = get("confirm").hidden = true;
   get("question").form = new Element();
-  get("activity").append(new Element());
   const window = new EventTarget();
   window.views = [];
+  window.started = 0;
   window.closed = 0;
-  window.setMobileView = view => window.views.push(view);
+  window.openView = view => window.views.push(view);
+  window.startView = () => { window.started++; };
   window.closeDrawer = () => { window.closed++; };
   const original = { document: globalThis.document, window: globalThis.window, fetch: globalThis.fetch };
   globalThis.window = window;
-  globalThis.document = { getElementById: get, createElement: () => new Element() };
+  globalThis.document = { getElementById: get, createElement: () => new Element(), createElementNS: () => new Element() };
   globalThis.fetch = async () => ({ ok: true, json: async () => ({ success: true, data: { count: 13 } }) });
   try {
     await import("../workspace/desktop.js?review-fixes");
@@ -95,11 +95,12 @@ test("desktop approval keeps focus, handles cmd+enter, and result show switches 
     assert.equal(get("confirm").hidden, true);
     assert.match(get("log").text, /모의 완료/);
     await get("quick").children[0].onclick();
-    assert.ok(window.views.includes("work"));
+    assert.ok(window.views.includes("문의"));
+    assert.equal(window.started, 1);
     assert.ok(window.closed >= 1);
     const closedBefore = window.closed;
-    get("navToday").click();
-    get("navCatalog").click();
+    get("chatTab").click();
+    get("navInsights").click();
     assert.ok(window.closed >= closedBefore + 2);
   } finally {
     globalThis.document = original.document;

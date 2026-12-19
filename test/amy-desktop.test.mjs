@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createBridge } from "../lib/codex-bridge.mjs";
-import { tools, drafts, intent, parameters, approvalStep } from "../workspace/desktop-tools.js";
+import { tools, shortcuts, drafts, intent, parameters, approvalStep } from "../workspace/desktop-tools.js";
 
 test("Amy is the product name on every workspace screen and in help", async () => {
   for (const path of ["workspace/agent.html", "workspace/agent.js", "workspace/index.html",
@@ -41,6 +41,8 @@ test("paired Amy tools stay bound to the configured account and refuse writes", 
 test("chat and quick actions share the same six read routes and Pacific week", () => {
   const now = new Date("2026-01-01T04:00:00Z");
   assert.equal(tools.length,6);
+  assert.deepEqual(shortcuts.map(([label],i)=>[label,tools[i][0]]),[["문의","amy_morning_inbox"],["대기 업무","amy_read"],
+    ["주간 요약","amy_weekly_brief"],["광고","amy_ads_review"],["판매 흐름","amy_sales_funnel"]]);
   for (const tool of tools) assert.equal(intent(tool[1]),tool);
   assert.deepEqual(parameters("amy_weekly_brief","",now),{start:"2025-12-25",end:"2025-12-31"});
   assert.deepEqual(parameters("amy_case_review","케이스 case_1234567890abcdef"),{case_id:"case_1234567890abcdef"});
@@ -65,14 +67,17 @@ test("desktop button renders fake MCP results and approval never posts a write",
     children = [];
     hidden = false;
     isConnected = true;
-    append(...nodes) { this.children.push(...nodes); }
-    replaceChildren(...nodes) { this.children = nodes; }
+    append(...nodes) { for (const n of nodes) if (n instanceof Element) n.parent = this; this.children.push(...nodes); }
+    replaceChildren(...nodes) { for (const n of nodes) if (n instanceof Element) n.parent = this; this.children = nodes; }
     after() {}
-    remove() { this.isConnected = false; }
+    parent = null;
+    remove() { this.isConnected = false; if (this.parent) this.parent.children = this.parent.children.filter(n=>n!==this); }
     listeners = new Map();
     addEventListener(name, handler) { this.listeners.set(name,handler); }
     dispatchEvent(event) { this.listeners.get(event.type)?.(event); }
-    querySelectorAll() { return []; }
+    querySelectorAll(selector) { return selector === ".tool-card" ? this.children.filter(n=>n.className==="tool-card") : []; }
+    removeAttribute(key) { this.attributes.delete(key); }
+    click() { this.onclick?.(); }
     focus() {}
     createTBody() { const body = new Element(); this.append(body); return body; }
     insertRow() { return this.createTBody(); }
@@ -87,12 +92,14 @@ test("desktop button renders fake MCP results and approval never posts a write",
   get("account").value = "sample";
   get("amy").hidden = get("confirm").hidden = true;
   get("question").form = new Element();
-  get("activity").append(new Element());
   const calls = [];
   const original = globalThis.fetch;
   globalThis.window = new EventTarget();
   t.after(() => { delete globalThis.window; delete globalThis.document; globalThis.fetch = original; });
-  globalThis.document = {getElementById:get, createElement:tag => Object.assign(new Element(),{tag})};
+  globalThis.document = {getElementById:get, createElement:tag => Object.assign(new Element(),{tag}), createElementNS:()=>new Element()};
+  const result = () => get("log").children.at(-1);
+  // An account change drops the results kept in memory, so the next press reads again.
+  const forget = () => get("account").dispatchEvent(new Event("change"));
   globalThis.fetch = async (path, options) => {
     calls.push([path,JSON.parse(options.body)]);
     return {ok:true, json:async () => ({success:true,data:{count:13}})};
@@ -100,7 +107,7 @@ test("desktop button renders fake MCP results and approval never posts a write",
   await import("../workspace/desktop.js");
   await get("quick").children[1].onclick();
   assert.deepEqual(calls,[["/codex/amy-tool",{name:"amy_read",account:"sample",args:{}}]]);
-  assert.match(get("work").text,/13/);
+  assert.match(result().text,/13/);
   get("drafts").children[0].onclick();
   for (const label of ["승인 요청","최종 확인","보내기 ⌘⏎"]) {
     assert.equal(get("compose").hidden,true);
@@ -147,22 +154,23 @@ test("desktop button renders fake MCP results and approval never posts a write",
     });
     await new Promise(resolve=>setImmediate(resolve));
     get("recent").children[0].children[0].onclick();
+    const before = get("log").children.length;
     await get("quick").children[1].onclick();
     get("drafts").children[0].onclick();
-    function otherAction(index) {
-      const button = get("recent").children[1].children[index];
-      get("recent").dispatchEvent(new Event("click"));
-      button.onclick();
+    assert.ok(get("log").children.length > before);
+    function otherAction(id) {
+      get("recent").children[1].children[1].onclick();
+      get(id).onclick();
     }
-    otherAction(1);
+    otherAction("rename");
     assert.equal(get("recent").children[1].children[0].textContent,"Renamed");
     assert.equal(get("confirm").hidden,false);
-    assert.match(get("work").text,/13/);
-    otherAction(2);
+    assert.match(get("log").text,/13/);
+    otherAction("remove");
     assert.equal(get("recent").children.length,1);
     assert.equal(get("recent").children[0].children[0].textContent,"Current");
     assert.equal(get("confirm").hidden,false);
-    assert.match(get("work").text,/13/);
+    assert.match(get("log").text,/13/);
     get("confirm").children.find(n=>n.textContent==="다른 지시").onclick();
   });
   const days = ["2026-01-01","2026-01-02"];
@@ -179,67 +187,86 @@ test("desktop button renders fake MCP results and approval never posts a write",
   await t.test("quick selection follows the visible report, dashboard and restored results",async()=>{
     await import("../workspace/amy.js");
     const quick = get("quick").children;
-    const check = index => assert.deepEqual(quick.map(b=>b.attributes.get("aria-pressed")),
-      tools.map((_,i)=>String(i===index)));
+    const check = index => assert.deepEqual(quick.map(b=>b.attributes.get("aria-current")),
+      shortcuts.map((_,i)=>i===index ? "page" : "false"));
     get("analysisTab").onclick();
     check(-1);
     for (const index of [4,3,2]) {
       const data = reports.find(([i])=>i===index)[1];
       globalThis.fetch = async () => ({ok:true,json:async()=>({success:true,data})});
       await quick[index].onclick();
-      assert.equal(get("work").children[0].textContent,tools[index][1]);
+      assert.match(result().text,new RegExp(shortcuts[index][0]+" 조회함"));
+      assert.equal(get("log").children.length,1);
       check(index);
     }
     get("analysisTab").onclick();
     check(-1);
     get("analysisTab").onclick();
     check(2);
-    get("home").onclick();
-    check(-1);
-    const card = get("log").children.find(n=>n.children?.[0]?.textContent==="판매 흐름");
-    card.children.find(n=>n.textContent==="결과 보기").onclick();
-    check(4);
+    assert.match(result().text,/주간 요약 조회함/);
+    assert.equal(get("chatTab").attributes.get("aria-pressed"),"true");
     get("fresh").dispatchEvent(new Event("click"));
     check(-1);
   });
   for (const success of [true,false]) {
     await t.test("restore "+(success ? "result" : "error")+" completed behind dashboard",async()=>{
       let finish;
+      forget();
       globalThis.fetch = path => path === "/codex/amy-tool" ? new Promise(resolve=>{ finish = resolve; }) : Promise.resolve({ok:false});
       const request = get("quick").children[4].onclick();
+      assert.match(result().text,/조회 중/);
       get("analysisTab").onclick();
       finish({ok:success,status:403,json:async()=>({success,data:reports[2][1]})});
       await request;
       assert.equal(get("amy").hidden,false);
-      assert.match(get("work").text,/조회 중/);
+      assert.equal(get("quick").children[4].attributes.get("aria-current"),"false");
       get("analysisTab").onclick();
-      assert.doesNotMatch(get("work").text,/조회 중/);
-      assert.match(get("work").text,success ? /유입 23명/ : /연결 계정/);
-      assert.equal(get("quick").children[4].attributes.get("aria-pressed"),"true");
+      assert.doesNotMatch(result().text,/조회 중/);
+      assert.match(result().text,success ? /유입 23명/ : /연결 계정/);
+      assert.equal(get("quick").children[4].attributes.get("aria-current"),"page");
     });
   }
   for (const [index,data,expected] of reports) {
     await t.test(tools[index][1]+" shows one flat table and collapsed JSON",async()=>{
       data.extra = "<img onerror=alert(1)>";
+      forget();
       globalThis.fetch = async () => ({ok:true,json:async()=>({success:true,data})});
       await get("quick").children[index].onclick();
       const walk = node => [node,...node.children.flatMap(walk)];
-      const all = walk(get("work"));
+      const all = walk(result());
       assert.equal(all.filter(n=>n.tag==="table").length,1);
-      const details = all.find(n=>n.tag==="details");
-      assert.ok(details && !details.open);
-      assert.equal(details.children[0].textContent,"자세히");
+      const [steps,details] = all.filter(n=>n.tag==="details");
+      assert.ok(details && !details.open && !steps.open);
+      assert.match(details.children[0].text,new RegExp("자료 조회함 +"+tools[index][0]));
       assert.deepEqual(JSON.parse(details.children[1].textContent),data);
       const visible = all.filter(n=>n.tag!=="pre").map(n=>n.textContent).join(" ");
       assert.doesNotMatch(visible,/onerror|requested_dates|undefined|NaN/);
       for (const text of expected) assert.ok(visible.includes(text),text);
     });
   }
+  await t.test("null metrics and unreadable inbox areas show their reason, never zero",async()=>{
+    const show = async (index,data) => {
+      forget();
+      globalThis.fetch = async () => ({ok:true,json:async()=>({success:true,data})});
+      await get("quick").children[index].onclick();
+      return result().text;
+    };
+    const none = reason => ({value:null,reason});
+    const weekly = await show(2,{period:{days:7},metrics:{new_inquiries:none("inquiry_total_missing"),tm_chats:none("source_missing"),
+      orders:none("order_date_missing"),visitors:none("response_missing"),ad_spend:{...none("mixed_currency"),currency:null}}});
+    for (const reason of ["문의 합계 없음","원본 없음","주문 날짜 없음","응답 없음","통화가 섞여 있음"]) assert.ok(weekly.includes(reason),reason);
+    assert.doesNotMatch(weekly.replace(/amy_\S+|\{[\s\S]*\}|\d{4}-\S+/g,""),/(^|[^\d])0(건|명| )/);
+    const inbox = await show(0,{inquiries:{state:"permission_denied",count:null},cases:{state:"ok",count:0,counts:{},items:[]}});
+    assert.match(inbox,/문의 미확인 +· 접근 권한 없음/);
+    assert.match(inbox,/대기 중인 업무가 없습니다/);
+    assert.match(inbox,/다시 시도/);
+  });
+  forget();
   globalThis.fetch = async () => ({ok:false,status:403});
   await get("quick").children[0].onclick();
-  assert.match(get("work").text,/연결 계정/);
-  assert.match(get("log").text,/다시 시도/);
-  assert.doesNotMatch(get("work").text,/13/);
+  assert.match(result().text,/연결 계정/);
+  assert.match(result().text,/다시 시도/);
+  assert.doesNotMatch(result().text,/13/);
 });
 
 test("explicit Amy names win over keywords and nouns do not trigger drafts",()=>{
@@ -257,11 +284,11 @@ test("capture uses desktop simulation and read-only settings",async()=>{
   assert.doesNotMatch(script,/작업 중…/);
   assert.doesNotMatch(script,/\.approval|['"]ask['"]|['"]auto['"]/);
 });
-test("mobile work and assistant follow each other in a scrollable column",async()=>{
-  const css=await readFile("workspace/desktop.css","utf8");
-  const mobile=css.slice(css.indexOf("@media(max-width:760px)"));
-  assert.match(mobile,/main \{[^}]*grid-template:54px auto auto[^}]*overflow-y:auto/);
-  assert.doesNotMatch(mobile,/#assistant \{[^}]*max-height:52dvh/);
+test("conversation scrolls alone while the composer keeps its place",async()=>{
+  const css=await readFile("workspace/agent.css","utf8");
+  assert.match(css,/#log \{[^}]*flex: 1;[^}]*min-height: 0;[^}]*overflow: hidden scroll/);
+  assert.match(css,/#compose \{[^}]*flex: none/);
+  assert.doesNotMatch(css,/#assistant \{[^}]*max-height/);
 });
 
 test("read phrases outrank draft verbs",()=>{

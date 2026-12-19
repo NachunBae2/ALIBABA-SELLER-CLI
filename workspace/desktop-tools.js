@@ -6,6 +6,8 @@ export const tools = [
   ["amy_sales_funnel", "판매 흐름", /전환|퍼널|판매 흐름|funnel/i],
   ["amy_case_review", "케이스 검토", /케이스|case_/i],
 ];
+// Sidebar order, icon and page name. Case review opens from a pending item instead.
+export const shortcuts = [["문의","msg"], ["대기 업무","list"], ["주간 요약","week"], ["광고","ad"], ["판매 흐름","flow"]];
 export const drafts = [
   ["첫 답장", /답장|회신|reply/i, "문의 감사합니다. 필요한 수량과 배송지를 알려주세요."],
   ["자료 전달", /자료|문서|파일|document|file/i, "전달할 제품 자료와 수신자를 확인해 주세요."],

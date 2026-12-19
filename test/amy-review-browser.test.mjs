@@ -51,29 +51,28 @@ async function withDemo(viewport, fn, options = {}) {
   }
 }
 
-test("review 820 keeps work and assistant in separate rows", { skip }, async () => {
+test("review 820 keeps sidebar and conversation side by side", { skip }, async () => {
   await withDemo({ width: 820, height: 1180 }, async page => {
-    await page.waitForSelector("#home");
+    await page.waitForSelector("#question:enabled");
     const layout = await page.evaluate(() => {
-      const work = document.querySelector("#work").getBoundingClientRect();
+      const side = document.querySelector("aside").getBoundingClientRect();
       const assistant = document.querySelector("#assistant").getBoundingClientRect();
       return {
-        workDisplay: getComputedStyle(document.querySelector("#work")).display,
-        overlap: Math.max(0, Math.min(work.bottom, assistant.bottom) - Math.max(work.top, assistant.top)),
+        assistantDisplay: getComputedStyle(document.querySelector("#assistant")).display,
+        overlap: Math.max(0, Math.min(side.right, assistant.right) - Math.max(side.left, assistant.left)),
         docOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth
       };
     });
-    assert.equal(layout.workDisplay, "block");
+    assert.equal(layout.assistantDisplay, "flex");
     assert.equal(layout.overlap, 0);
     assert.equal(layout.docOverflow, 0);
     await page.click("#analysisTab");
     await page.waitForSelector("#amy .sheet");
     const insights = await page.evaluate(() => ({
       amy: getComputedStyle(document.querySelector("#amy")).display,
-      work: getComputedStyle(document.querySelector("#work")).display,
       assistant: getComputedStyle(document.querySelector("#assistant")).display
     }));
-    assert.deepEqual(insights, { amy: "block", work: "none", assistant: "none" });
+    assert.deepEqual(insights, { amy: "block", assistant: "none" });
   });
 });
 
@@ -103,27 +102,28 @@ test("review 390 drawer manages focus, background inert, Escape and recent threa
     }));
     assert.deepEqual(closed, { hidden: true, active: "menu", role: null, inert: false });
     await page.click("#menu");
-    await page.click("#navToday");
+    await page.locator("#quick button").first().click();
     assert.equal(await page.evaluate(() => document.querySelector("#shade").hidden), true);
-    assert.equal(await page.evaluate(() => document.body.dataset.mobileView), "work");
+    assert.equal(await page.locator("#title").innerText(), "문의");
     await page.click("#menu");
     await page.locator("#recent .row button").first().click();
     const selected = await page.evaluate(() => ({
-      view: document.body.dataset.mobileView,
+      view: document.querySelector("#title").innerText,
       hidden: document.querySelector("#shade").hidden,
       inert: document.querySelector("main").hasAttribute("inert"),
       assistant: getComputedStyle(document.querySelector("#assistant")).display
     }));
-    assert.deepEqual(selected, { view: "amy", hidden: true, inert: false, assistant: "flex" });
+    assert.deepEqual(selected, { view: "최근 대화", hidden: true, inert: false, assistant: "flex" });
     assert.equal(await page.evaluate(() => document.querySelectorAll("[style]").length), 0);
     assert.deepEqual(consoleErrors.filter(text => /Content Security Policy/i.test(text)), []);
   }, { init });
 });
 
-test("review 390 approval keeps focus, cmd+enter completes, and result opens work", { skip }, async () => {
+test("review 390 approval keeps focus, cmd+enter completes, and results open in the conversation", { skip }, async () => {
   await withDemo({ width: 390, height: 844 }, async page => {
     await page.waitForSelector("#question:enabled");
-    await page.click("#drafts button");
+    await page.click("#plus");
+    await page.locator("#drafts button").first().click();
     assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), "승인 요청");
     await page.locator("#confirm .primary").click();
     assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), "최종 확인");
@@ -132,9 +132,10 @@ test("review 390 approval keeps focus, cmd+enter completes, and result opens wor
     await page.keyboard.press("Meta+Enter");
     await page.waitForFunction(() => document.querySelector("#confirm").hidden);
     assert.match(await page.locator("#log").innerText(), /모의 완료/);
+    await page.click("#menu");
     await page.locator("#quick button").first().click();
-    await page.waitForFunction(() => document.body.dataset.mobileView === "work");
-    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector("#work")).display), "block");
+    await page.waitForSelector(".tool-card .answer");
+    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector("#log")).display), "block");
     assert.equal(await page.evaluate(() => document.querySelectorAll("[style]").length), 0);
   }, { args: ["scripts/amy-e2e.mjs"] });
 });
@@ -156,7 +157,7 @@ test("review insights states clear busy and render alert card with current path"
     });
     try {
       await page.goto(server.url);
-      await page.waitForSelector("#home");
+      await page.waitForSelector("#analysisTab");
       await page.click("#analysisTab");
       await page.waitForSelector("#amy .amy-state-card");
       await check(page, pageErrors);
@@ -201,6 +202,6 @@ test("review insights states clear busy and render alert card with current path"
     assert.ok(error.title && error.description && error.primary);
     assert.equal(error.home, "인사이트");
     await page.click("#analysisTab");
-    assert.equal(await page.locator("#home").innerText(), "오늘의 업무");
+    assert.equal(await page.locator("#home").textContent(), "대화");
   });
 });
