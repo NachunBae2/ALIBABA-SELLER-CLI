@@ -92,11 +92,19 @@ test("reported spend must match the single currency amount", () => {
 
 test("weekly account keys are nonempty and matched verbatim without disclosing mismatches", () => {
   const run = (account, actual) => buildWeeklyBrief({ weekly: [{ ...row, account: actual }] }, { ...request, account });
-  for (const key of ["ShopA", "매장 A.1"]) assert.equal(run(key, key).account, key);
+  for (const key of ["ShopA", "매장 A.1", " ShopA "]) assert.equal(run(key, key).account, key);
   for (const key of ["", null, 12]) assert.throws(() => run(key, key), { code: "account_mismatch" });
+  assert.throws(() => run(" ShopA ", "ShopA"), { code: "account_mismatch", message: "account_mismatch" });
   assert.throws(() => run("ShopA", "shopa"), error =>
     error.code === "account_mismatch" && !/shopa/i.test(String(error)));
 });
+
+for (const [label, account] of [["three spaces", "   "], ["tab and newline", "\t\n"], ["full-width space", "\u3000"]]) {
+  test("weekly brief rejects matching accounts containing only " + label, () => {
+    assert.throws(() => buildWeeklyBrief({ weekly: [{ ...row, account }] }, { ...request, account }),
+      { code: "account_mismatch", message: "account_mismatch" });
+  });
+}
 
 for (const [reason, breakdown] of [
   ["unknown_currency", { "": 100, USD: 1 }],
