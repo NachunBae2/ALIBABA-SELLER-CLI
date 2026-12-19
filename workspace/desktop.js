@@ -240,8 +240,10 @@ function preview([label,,sample], text) {
 }
 
 let active;
-// Finished reads of this page only, keyed by shortcut or case. Never written to storage.
-const results = new Map();
+// Unbound shortcuts share the page scope. Saved chats have independent reads.
+let reads = new WeakMap();
+// Visible pending-work cards include in-flight reads and retry prompts, unlike the cache.
+const pendingCards = new Map();
 let owner;
 function row(label, value) {
   const node = el("div",null,"step");
@@ -267,9 +269,12 @@ async function run(tool, text = "", {asked = "", index, replaced} = {}) {
   }
   $("notice").textContent = "";
   if (owner !== store) {
-    results.clear();
+    reads = new WeakMap();
     owner = store;
   }
+  const scope = window.readScope ?? log;
+  if (!reads.has(scope)) reads.set(scope,new Map());
+  const results = reads.get(scope);
   if (index != null) {
     active?.abort();
     window.startView?.();
@@ -278,18 +283,34 @@ async function run(tool, text = "", {asked = "", index, replaced} = {}) {
     mark();
   }
   const period = args.start ? args.start+" — "+args.end+" · 미국 태평양 시각" : "저장된 자료";
-  const saved = index != null && results.get(index);
+  const saved = index != null && results.get(name);
   if (saved && saved.period === period) {
     window.openView?.(title);
-    const cases = name === "amy_read" ? [...results].filter(([key]) => typeof key === "string").map(([,item]) => item.node) : [];
-    log.append(saved.node,...cases);
+    log.append(saved.node,...(saved.details?.values() ?? []));
+    if (saved.details) {
+      pendingCards.set(name,saved.node);
+      for (const [id,detail] of saved.details) pendingCards.set(id,detail);
+    }
     window.toEnd?.();
     log.scrollTop = 0;
     return;
   }
+  const list = results.get("amy_read");
+  const isDetail = name === "amy_case_review";
+  if (isDetail) list?.details?.delete(args.case_id);
+  else results.delete(name);
   const controller = active = new AbortController();
   const {node,body} = turn(title,asked);
   replaced?.replaceWith(node);
+  // Detach superseded cards before awaiting fetch. Late replies fail the isConnected check.
+  if (name === "amy_read") {
+    for (const card of pendingCards.values()) card.remove();
+    pendingCards.clear();
+    pendingCards.set(name,node);
+  } else if (isDetail) {
+    pendingCards.get(args.case_id)?.remove();
+    pendingCards.set(args.case_id,node);
+  }
   const steps = el("details",null,"steps run"), summary = el("summary"), state = el("span",title+" 조회 중…");
   const panel = el("div",null,"pn"), detail = el("details"), line = el("summary"), verb = el("span","자료 조회 중"), raw = el("pre");
   line.append(verb,el("q",name),icon("next","s12"));
@@ -307,11 +328,13 @@ async function run(tool, text = "", {asked = "", index, replaced} = {}) {
     return b;
   };
   const meta = el("div",null,"meta");
+  const entry = {node,period};
   try {
     const response = await fetch("/codex/amy-tool",{signal:controller.signal,method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({account:store,name,args})});
     const result = response.ok ? await response.json() : {reason:response.status === 403 ? "account_mismatch" : "query_failed"};
     if (store !== account.value || !node.isConnected) return;
+    if (controller.signal.aborted) throw controller.signal.reason;
     if (!result.success) throw new Error(result.reason);
     const data = result.data, shown = answer(name,data);
     state.textContent = title+" 조회함";
@@ -323,7 +346,23 @@ async function run(tool, text = "", {asked = "", index, replaced} = {}) {
     else meta.append(retry("다시 조회"));
     meta.append(el("time",new Date().toLocaleTimeString("ko-KR",{timeStyle:"short"})+" 조회"));
     body.append(shown,meta);
-    results.set(name === "amy_case_review" ? args.case_id : tools.indexOf(tool),{node,period});
+    if (name === "amy_read") {
+      entry.ids = new Set(data.items?.map(item => item.case_id));
+      entry.details = new Map();
+    }
+    if (isDetail) {
+      if (list?.period === period && list.ids?.has(args.case_id)) list.details.set(args.case_id,node);
+    } else {
+      if (entry.details && list?.details && replaced === list.node && list.period === period) {
+        for (const [id,detail] of list.details) {
+          if (!entry.ids.has(id)) continue;
+          entry.details.set(id,detail);
+          pendingCards.set(id,detail);
+          log.append(detail);
+        }
+      }
+      results.set(name,entry);
+    }
   } catch (error) {
     if (store !== account.value || !node.isConnected) return;
     const stopped = controller.signal.aborted, reason = Object.hasOwn(reasons,error.message) ? why(error.message) : "";
@@ -375,12 +414,13 @@ $("navInsights").onclick = () => {
 $("analysisTab").addEventListener("click",() => window.closeDrawer?.());
 function reset() {
   active?.abort();
+  pendingCards.clear();
   shortcut = undefined;
   mark();
   dismiss();
   log.querySelectorAll(".tool-card").forEach(node => node.remove());
 }
-account.addEventListener("change",() => { results.clear(); reset(); });
+account.addEventListener("change",() => { reads = new WeakMap(); reset(); });
 $("recent").addEventListener("thread-change",reset);
 $("fresh").addEventListener("click",reset);
 mark();
