@@ -738,3 +738,62 @@ for (const outcome of ["failure", "stop", "exclusion"]) {
     await clean();
   });
 }
+
+for (const scenario of ["failure", "stop", "repeated failure", "late failure", "late stop", "pending detail", "failed detail"]) {
+  test("retry details: " + scenario, { skip }, async t => {
+    const { page, ask, clean } = await open(t);
+    const finish = await controlReads(page);
+    const log = page.locator("#log");
+    const answers = log.locator(".answer");
+    const retry = log.getByRole("button", { name: "다시 시도" }).first();
+    const late = scenario.startsWith("late");
+    const missing = scenario.endsWith("detail");
+    const read = () => ask("케이스 검토 " + caseId);
+    const show = async (index, label) => {
+      await finish(index, review(label));
+      await answers.filter({ hasText: label }).waitFor();
+    };
+    await page.locator("#quick button").nth(1).click();
+    await finish(0, waiting(caseId, "기존 목록"));
+    await log.locator(".retry").click();
+    await read();
+    await page.waitForFunction(() => window.readQueue.length === 3);
+    if (!late) await show(2, "상세 v1");
+    if (scenario.endsWith("stop")) await log.locator(".halt").first().click();
+    else await finish(1, failedRead);
+    await retry.waitFor();
+    if (!late) await read();
+    if (scenario === "failed detail") {
+      await finish(3, failedRead);
+      await log.locator(".answer.error").nth(1).waitFor();
+    } else if (scenario === "pending detail") {
+      await log.locator(".halt").waitFor();
+    } else {
+      await show(late ? 2 : 3, "상세 v2");
+    }
+    let index = late ? 3 : 4;
+    await retry.click();
+    if (scenario === "repeated failure") {
+      await finish(index++, failedRead);
+      await retry.click();
+    }
+    await finish(index, waiting(caseId, "최종 목록"));
+    if (scenario === "pending detail") await finish(3, review("상세 v2"));
+    const observe = async () => {
+      await log.getByText("최종 목록", { exact: true }).waitFor();
+      assert.doesNotMatch(await log.innerText(), /기존 목록|조회 실패|조회 중지함/);
+      return {
+        v1: await answers.filter({ hasText: "상세 v1" }).count(),
+        v2: await answers.filter({ hasText: "상세 v2" }).count(),
+      };
+    };
+    const immediate = await observe();
+    await page.click("#fresh");
+    await pending(page);
+    const restored = await observe();
+    assert.equal(await page.evaluate(() => window.readQueue.length), index + 1);
+    const expected = { v1: 0, v2: missing ? 0 : 1 };
+    assert.deepEqual({ immediate, restored }, { immediate: expected, restored: expected });
+    await clean();
+  });
+}

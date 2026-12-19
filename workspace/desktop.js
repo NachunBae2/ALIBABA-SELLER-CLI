@@ -244,13 +244,13 @@ let active;
 let reads = new WeakMap();
 // Visible pending-work cards include in-flight reads and retry prompts, unlike the cache.
 const pendingCards = new Map();
-let refreshing, owner;
+let pendingList, owner;
 function row(label, value) {
   const node = el("div",null,"step");
   node.append(el("span",label),el("q",value));
   return node;
 }
-async function run(tool, text = "", {asked = "", index, replaced, retryDetails} = {}) {
+async function run(tool, text = "", {asked = "", index, replaced} = {}) {
   if (!confirmBox.hidden || input.disabled && account.value) return;
   const [name] = tool, args = parameters(name,text);
   const title = shortcuts[tools.indexOf(tool)]?.[0] ?? tool[1];
@@ -295,7 +295,7 @@ async function run(tool, text = "", {asked = "", index, replaced, retryDetails} 
     log.scrollTop = 0;
     return;
   }
-  const list = refreshing ?? results.get("amy_read");
+  const list = pendingList ?? results.get("amy_read");
   const isDetail = name === "amy_case_review";
   if (isDetail) list?.details?.delete(args.case_id);
   else results.delete(name);
@@ -322,8 +322,8 @@ async function run(tool, text = "", {asked = "", index, replaced, retryDetails} 
   const stop = button("조회 중지",() => controller.abort(),"pb halt");
   body.append(steps,stop);
   window.toEnd?.();
-  const retry = (label = "다시 시도", details) => {
-    const b = button(null,() => { if (!confirmBox.hidden || input.disabled) return; run(tool,text,{asked,replaced:node,retryDetails:details}); },"pb retry");
+  const retry = (label = "다시 시도") => {
+    const b = button(null,() => { if (!confirmBox.hidden || input.disabled) return; run(tool,text,{asked,replaced:node}); },"pb retry");
     b.append(icon("redo","s16"),el("span",label));
     return b;
   };
@@ -331,8 +331,8 @@ async function run(tool, text = "", {asked = "", index, replaced, retryDetails} 
   const entry = {node,period};
   if (name === "amy_read") {
     // Stage details during refresh without making an unfinished list restorable.
-    entry.details = new Map(retryDetails ?? (replaced && replaced === list?.node && list.period === period ? list.details : []));
-    refreshing = entry;
+    entry.details = new Map(replaced && replaced === list?.node && list.period === period ? list.details : []);
+    pendingList = entry;
   }
   try {
     const response = await fetch("/codex/amy-tool",{signal:controller.signal,method:"POST",headers:{"Content-Type":"application/json"},
@@ -369,7 +369,7 @@ async function run(tool, text = "", {asked = "", index, replaced, retryDetails} 
       }
     }
     if (isDetail) {
-      if (list?.period === period && (list === refreshing || list.ids?.has(args.case_id))) list.details.set(args.case_id,node);
+      if (list?.period === period && (list === pendingList || list.ids?.has(args.case_id))) list.details.set(args.case_id,node);
     } else {
       results.set(name,entry);
     }
@@ -380,18 +380,18 @@ async function run(tool, text = "", {asked = "", index, replaced, retryDetails} 
     verb.textContent = "자료 조회";
     line.append(el("span",stopped ? "중지" : "실패","bad"));
     raw.textContent = stopped ? "사용자가 중지했습니다." : reason || "연결 또는 설정 문제";
-    // Only this card's retry can carry successful details across a failed list.
-    // Discard inherited results from the last successful list, not new reads.
-    if (entry.details && !retryDetails) {
+    // Drop detached details inherited from a previously successful list.
+    // The failed card still owns new detail reads until retry or navigation.
+    if (entry.details && list?.ids) {
       for (const [id,detail] of entry.details) {
         if (!detail.isConnected) entry.details.delete(id);
       }
     }
-    meta.append(retry("다시 시도",entry.details));
+    meta.append(retry());
     body.append(el("div",stopped ? "조회를 중지했습니다. 받은 결과는 없습니다." :
       "조회하지 못했습니다. "+(reason || "연결과 설정을 확인하세요."),stopped ? "answer" : "answer error"),meta);
   } finally {
-    if (refreshing === entry) refreshing = undefined;
+    if (pendingList === entry && entry.ids) pendingList = undefined;
     steps.className = "steps";
     stop.remove();
     if (active === controller) active = undefined;
@@ -431,7 +431,7 @@ $("navInsights").onclick = () => {
 };
 $("analysisTab").addEventListener("click",() => window.closeDrawer?.());
 function reset() {
-  refreshing = undefined;
+  pendingList = undefined;
   active?.abort();
   pendingCards.clear();
   shortcut = undefined;
@@ -443,7 +443,7 @@ window.clearPendingReads = () => {
   const hadList = pendingCards.has("amy_read");
   for (const card of pendingCards.values()) card.remove();
   pendingCards.clear();
-  refreshing = undefined;
+  pendingList = undefined;
   if (!hadList) return;
   // Keep the shortcut available without carrying over the old card or its retry closure.
   const action = el("div",null,"tool-card");
