@@ -1,6 +1,30 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {finances,responses,marketing} from "../lib/amy/metrics.mjs";
+import {finances,responses,marketing,reportHour} from "../lib/amy/metrics.mjs";
+test("reportHour rejects nonexistent dates before timezone conversion",()=>{
+ const invalid=["2025-02-29T00:00:00Z","2026-04-31T12:00:00+09:00"];
+ assert.deepEqual(invalid.map(at=>reportHour(at,"Asia/Seoul")),[null,null]);
+});
+test("reportHour allows leap day to cross midnight and requires an offset and valid zone",()=>{
+ const zone="Asia/Seoul";
+ assert.equal(reportHour("2024-02-29T15:00:00Z",zone),"금 00시");
+ assert.equal(reportHour("2024-03-01T00:00:00+09:00",zone),"금 00시");
+ assert.equal(reportHour("2024-03-01T00:00:00",zone),null);
+ assert.equal(reportHour("2024-03-01T00:00:00Z","Invalid/Zone"),null);
+});
+test("invalid ad date leaves the row and totals intact with an unknown hour",()=>{
+ const row={kind:"ads",ref:1,at:"2025-02-29T00:00:00Z",zone:"Asia/Seoul",
+   currency:"USD",costMinor:1200,clicks:3,actions:[{type:"inquiry",event:"i",buyer:"a"}]};
+ const [group]=marketing([row]);
+ assert.equal(group.details.length,1);
+ for(const item of [group,group.details[0]]){
+   assert.deepEqual(item.refs,[1]);
+   assert.equal(item.cost,1200);
+   assert.equal(item.clicks,3);
+   assert.equal(item.people,1);
+ }
+ assert.equal(group.details[0].hour,null);
+});
 test("split payment, inclusive support, late partial and full refunds, currency mismatch",()=>{
  const rows=[{kind:"orders",id:"o",buyer:"a",currency:"EUR",at:"2023-01-01",zone:"UTC"}];
  const add=(type,minor,id,currency="EUR")=>rows.push({kind:"funds",order:"o",id,ref:id,type,minor,currency,at:"2023-01-02",zone:"Asia/Seoul"});
