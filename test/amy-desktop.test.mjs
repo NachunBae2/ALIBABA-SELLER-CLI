@@ -261,12 +261,45 @@ test("desktop button renders fake MCP results and approval never posts a write",
     assert.match(inbox,/대기 중인 업무가 없습니다/);
     assert.match(inbox,/다시 시도/);
   });
-  forget();
-  globalThis.fetch = async () => ({ok:false,status:403});
-  await get("quick").children[0].onclick();
-  assert.match(result().text,/연결 계정/);
-  assert.match(result().text,/다시 시도/);
-  assert.doesNotMatch(result().text,/13/);
+  function resultAreas(card) {
+    const nodes = [card];
+    for (const node of nodes) nodes.push(...node.children.filter(child => child instanceof Element));
+    const answers = nodes.filter(node => node.className?.split(" ").includes("answer"));
+    const raw = nodes.filter(node => node.tag === "pre");
+    assert.equal(answers.length,1);
+    assert.equal(raw.length,1);
+    return [answers[0],raw[0]];
+  }
+  const checkCleared = card => {
+    for (const area of resultAreas(card)) assert.doesNotMatch(area.text,/13/);
+  };
+  for (const [end, start] of [["2026-12-19","2026-12-13"],["2026-12-26","2026-12-20"]]) {
+    await t.test("403 clears the previous inquiry count for week ending "+end, async t => {
+      t.mock.timers.enable({apis:["Date"],now:Date.parse(end+"T18:00:00Z")});
+      forget();
+      const data = {inquiries:{state:"ok",count:13},cases:{state:"ok",count:0}};
+      globalThis.fetch = async () => ({ok:true,json:async()=>({success:true,data})});
+      await get("quick").children[0].onclick();
+      const [answer,raw] = resultAreas(result());
+      assert.match(answer.text,/문의 13건/);
+      assert.equal(JSON.parse(raw.textContent).inquiries.count,13);
+      forget();
+      globalThis.fetch = async () => ({ok:false,status:403});
+      await get("quick").children[0].onclick();
+      assert.ok(result().text.includes(start+" — "+end));
+      assert.match(result().text,/연결 계정/);
+      assert.match(result().text,/다시 시도/);
+      const failed = result();
+      checkCleared(failed);
+      // Either a stale displayed count or stale JSON must fail the same check.
+      for (const [i,area] of resultAreas(failed).entries()) {
+        const originalText = area.textContent;
+        area.textContent = i === 0 ? "문의 13건" : raw.textContent;
+        assert.throws(() => checkCleared(failed),assert.AssertionError);
+        area.textContent = originalText;
+      }
+    });
+  }
 });
 
 test("explicit Amy names win over keywords and nouns do not trigger drafts",()=>{
