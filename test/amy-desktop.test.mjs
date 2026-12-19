@@ -98,6 +98,8 @@ test("desktop button renders fake MCP results and approval never posts a write",
   t.after(() => { delete globalThis.window; delete globalThis.document; globalThis.fetch = original; });
   globalThis.document = {getElementById:get, createElement:tag => Object.assign(new Element(),{tag}), createElementNS:()=>new Element()};
   const result = () => get("log").children.at(-1);
+  // An account change drops the results kept in memory, so the next press reads again.
+  const forget = () => get("account").dispatchEvent(new Event("change"));
   globalThis.fetch = async (path, options) => {
     calls.push([path,JSON.parse(options.body)]);
     return {ok:true, json:async () => ({success:true,data:{count:13}})};
@@ -209,6 +211,7 @@ test("desktop button renders fake MCP results and approval never posts a write",
   for (const success of [true,false]) {
     await t.test("restore "+(success ? "result" : "error")+" completed behind dashboard",async()=>{
       let finish;
+      forget();
       globalThis.fetch = path => path === "/codex/amy-tool" ? new Promise(resolve=>{ finish = resolve; }) : Promise.resolve({ok:false});
       const request = get("quick").children[4].onclick();
       assert.match(result().text,/조회 중/);
@@ -226,6 +229,7 @@ test("desktop button renders fake MCP results and approval never posts a write",
   for (const [index,data,expected] of reports) {
     await t.test(tools[index][1]+" shows one flat table and collapsed JSON",async()=>{
       data.extra = "<img onerror=alert(1)>";
+      forget();
       globalThis.fetch = async () => ({ok:true,json:async()=>({success:true,data})});
       await get("quick").children[index].onclick();
       const walk = node => [node,...node.children.flatMap(walk)];
@@ -242,6 +246,7 @@ test("desktop button renders fake MCP results and approval never posts a write",
   }
   await t.test("null metrics and unreadable inbox areas show their reason, never zero",async()=>{
     const show = async (index,data) => {
+      forget();
       globalThis.fetch = async () => ({ok:true,json:async()=>({success:true,data})});
       await get("quick").children[index].onclick();
       return result().text;
@@ -256,6 +261,7 @@ test("desktop button renders fake MCP results and approval never posts a write",
     assert.match(inbox,/대기 중인 업무가 없습니다/);
     assert.match(inbox,/다시 시도/);
   });
+  forget();
   globalThis.fetch = async () => ({ok:false,status:403});
   await get("quick").children[0].onclick();
   assert.match(result().text,/연결 계정/);

@@ -227,7 +227,9 @@ function preview([label,,sample], text) {
       }),next);
     next.focus?.();
     confirmBox.onkeydown = event => {
-      if (state === "최종 확인" && event.metaKey && event.key === "Enter" && !event.repeat) {
+      // Focus moves to the next step, so a held Enter must never press it.
+      if (event.key === "Enter" && event.repeat) event.preventDefault();
+      else if (state === "최종 확인" && event.metaKey && event.key === "Enter") {
         event.preventDefault();
         next.click();
       }
@@ -238,12 +240,15 @@ function preview([label,,sample], text) {
 }
 
 let active;
+// Finished reads of this page only, keyed by shortcut or case. Never written to storage.
+const results = new Map();
+let owner;
 function row(label, value) {
   const node = el("div",null,"step");
   node.append(el("span",label),el("q",value));
   return node;
 }
-async function run(tool, text = "", {asked = "", index} = {}) {
+async function run(tool, text = "", {asked = "", index, replaced} = {}) {
   if (!confirmBox.hidden || input.disabled && account.value) return;
   const [name] = tool, args = parameters(name,text);
   const title = shortcuts[tools.indexOf(tool)]?.[0] ?? tool[1];
@@ -261,6 +266,10 @@ async function run(tool, text = "", {asked = "", index} = {}) {
     return;
   }
   $("notice").textContent = "";
+  if (owner !== store) {
+    results.clear();
+    owner = store;
+  }
   if (index != null) {
     active?.abort();
     window.startView?.();
@@ -268,9 +277,19 @@ async function run(tool, text = "", {asked = "", index} = {}) {
     shortcut = index;
     mark();
   }
-  const controller = active = new AbortController();
   const period = args.start ? args.start+" — "+args.end+" · 미국 태평양 시각" : "저장된 자료";
+  const saved = index != null && results.get(index);
+  if (saved && saved.period === period) {
+    window.openView?.(title);
+    const cases = name === "amy_read" ? [...results].filter(([key]) => typeof key === "string").map(([,item]) => item.node) : [];
+    log.append(saved.node,...cases);
+    window.toEnd?.();
+    log.scrollTop = 0;
+    return;
+  }
+  const controller = active = new AbortController();
   const {node,body} = turn(title,asked);
+  replaced?.replaceWith(node);
   const steps = el("details",null,"steps run"), summary = el("summary"), state = el("span",title+" 조회 중…");
   const panel = el("div",null,"pn"), detail = el("details"), line = el("summary"), verb = el("span","자료 조회 중"), raw = el("pre");
   line.append(verb,el("q",name),icon("next","s12"));
@@ -282,9 +301,9 @@ async function run(tool, text = "", {asked = "", index} = {}) {
   const stop = button("조회 중지",() => controller.abort(),"pb halt");
   body.append(steps,stop);
   window.toEnd?.();
-  const retry = () => {
-    const b = button(null,() => { if (!confirmBox.hidden || input.disabled) return; node.remove(); run(tool,text,{asked}); },"pb retry");
-    b.append(icon("redo","s16"),el("span","다시 시도"));
+  const retry = (label = "다시 시도") => {
+    const b = button(null,() => { if (!confirmBox.hidden || input.disabled) return; run(tool,text,{asked,replaced:node}); },"pb retry");
+    b.append(icon("redo","s16"),el("span",label));
     return b;
   };
   const meta = el("div",null,"meta");
@@ -301,7 +320,10 @@ async function run(tool, text = "", {asked = "", index} = {}) {
     steps.open = false;
     if (window.copyButton) meta.append(window.copyButton(() => shown.innerText));
     if (data.inquiries && data.cases && [data.inquiries,data.cases].some(part => part.state !== "ok")) meta.append(retry());
+    else meta.append(retry("다시 조회"));
+    meta.append(el("time",new Date().toLocaleTimeString("ko-KR",{timeStyle:"short"})+" 조회"));
     body.append(shown,meta);
+    results.set(name === "amy_case_review" ? args.case_id : tools.indexOf(tool),{node,period});
   } catch (error) {
     if (store !== account.value || !node.isConnected) return;
     const stopped = controller.signal.aborted, reason = Object.hasOwn(reasons,error.message) ? why(error.message) : "";
@@ -358,7 +380,7 @@ function reset() {
   dismiss();
   log.querySelectorAll(".tool-card").forEach(node => node.remove());
 }
-account.addEventListener("change",reset);
+account.addEventListener("change",() => { results.clear(); reset(); });
 $("recent").addEventListener("thread-change",reset);
 $("fresh").addEventListener("click",reset);
 mark();

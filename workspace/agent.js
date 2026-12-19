@@ -121,7 +121,14 @@
   }
   $('filter').oninput = () => menu();
   $('all').onclick = () => { all = !all; menu(); };
-  $('allResults').onclick = () => { all = true; menu(); showSide(); $('recent').children[0]?.children[0].focus(); };
+  $('allResults').onclick = () => {
+    all = true;
+    $('filter').value = '';
+    menu();
+    showSide();
+    foldRecent(false);
+    $('recent').children[0]?.children[0].focus();
+  };
   const modelName = () => $('model').value || '기본 모델';
   function options() {
     $('options').replaceChildren(create('span', modelName()),
@@ -459,7 +466,7 @@
   question.onkeydown = event => {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
-      question.form.requestSubmit();
+      if (!event.repeat) question.form.requestSubmit();
     }
   };
   question.form.onsubmit = async event => {
@@ -482,7 +489,8 @@
     save();
     menu();
     starter(false);
-    for (const node of log.querySelectorAll?.('.retry') ?? []) node.remove();
+    // Only the superseded chat answer loses its retry; read results keep their own.
+    for (const node of log.querySelectorAll?.('article:not(.tool-card) .retry') ?? []) node.remove();
     const { article, update, timer } = renderTurn(turn);
     log.append(article);
     toEnd();
@@ -632,11 +640,11 @@
   };
   if (menuButton) menuButton.onclick = () => { showSide(); if (!narrow()) $('collapse').focus(); };
   $('collapse').onclick = () => { document.body.classList.add('side-closed'); menuButton.focus(); };
-  $('recentFold').onclick = () => {
-    const open = $('recentBox').hidden;
-    $('recentBox').hidden = !open;
-    $('recentFold').setAttribute('aria-expanded', String(open));
-  };
+  function foldRecent(closed) {
+    $('recentBox').hidden = closed;
+    $('recentFold').setAttribute('aria-expanded', String(!closed));
+  }
+  $('recentFold').onclick = () => foldRecent(!$('recentBox').hidden);
   // Menus: one open at a time, positioned against the control that opened them.
   let opener;
   function closeMenus(focus) {

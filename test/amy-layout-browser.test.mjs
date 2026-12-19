@@ -198,6 +198,100 @@ test("layout read stops and retries without losing the typed question", { skip }
   await clean();
 });
 
+test("layout held Enter never walks through approval steps", { skip }, async t => {
+  const { page, clean } = await open(t);
+  const title = () => page.locator("#confirm b").innerText();
+  const hold = async () => { for (let i = 0; i < 5; i++) await page.keyboard.down("Enter"); await page.keyboard.up("Enter"); };
+  await page.fill("#question", "견적 작성해줘");
+  await hold();
+  assert.equal(await title(), "견적 · 미리보기");
+  await hold();
+  assert.equal(await title(), "견적 · 승인 대기");
+  await hold();
+  assert.equal(await title(), "견적 · 최종 확인");
+  await page.getByText("다른 지시", { exact: true }).focus();
+  await hold();
+  assert.equal(await page.locator("#confirm").isVisible(), false);
+  assert.equal(await page.inputValue("#question"), "견적 작성해줘");
+  assert.equal(await page.locator(".tool-card").count(), 1);
+  await page.press("#question", "Enter");
+  for (let i = 0; i < 2; i++) await page.keyboard.press("Enter");
+  assert.equal(await title(), "견적 · 최종 확인");
+  await page.keyboard.press("Enter");
+  assert.match(await page.locator("#log").innerText(), /모의 완료/);
+  await clean();
+});
+
+test("layout returns to finished reads from memory without asking again", { skip }, async t => {
+  const { page, calls, clean } = await open(t);
+  const go = async index => { await page.locator("#quick button").nth(index).click(); await page.waitForSelector(".tool-card .meta"); };
+  await go(0);
+  const inbox = await page.locator("#log").innerText();
+  await go(3);
+  await go(0);
+  assert.equal(await page.locator("#log").innerText(), inbox);
+  assert.equal(await page.locator("#title").innerText(), "문의");
+  assert.equal(await page.locator("#quick [aria-current=page]").innerText(), "문의");
+  await go(1);
+  await page.click(".answer .link");
+  await page.waitForFunction(() => document.querySelectorAll(".tool-card .meta").length === 2);
+  await page.click("#fresh");
+  await go(1);
+  assert.equal(await page.locator(".tool-card").count(), 2);
+  assert.equal(calls.length, 4);
+  await page.getByRole("button", { name: "다시 조회" }).first().click();
+  await page.waitForFunction(() => document.querySelectorAll(".tool-card .meta").length === 2 && !document.querySelector(".halt"));
+  assert.equal(calls.length, 5);
+  assert.match(await page.locator(".tool-card").first().innerText(), /대기 업무 조회함/);
+  const stored = await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }]));
+  assert.doesNotMatch(stored, /900000000001|case_/);
+  await page.reload();
+  await page.waitForSelector("#question:enabled");
+  await go(0);
+  assert.equal(calls.length, 6);
+  await page.evaluate(() => document.getElementById("account").dispatchEvent(new Event("change")));
+  await go(0);
+  assert.equal(calls.length, 7);
+  await clean();
+});
+
+test("layout chat leaves a failed read's retry in place", { skip }, async t => {
+  const { page, calls, emit, ask, clean } = await open(t, { tool: (name, call) => call === 1 ? { success: false, reason: "timeout" } : undefined });
+  await page.locator("#quick button").nth(3).click();
+  await page.waitForSelector(".tool-card .retry");
+  await ask("배송 방법 알려줘");
+  await emit({ type: "error" });
+  await page.waitForSelector("article:not(.tool-card) .retry");
+  await page.click("article:not(.tool-card) .retry");
+  await page.waitForFunction(() => window.turns.length === 2);
+  assert.equal(await page.locator("article:not(.tool-card) .retry").count(), 0);
+  assert.equal(await page.locator(".tool-card .retry").count(), 1);
+  await emit({ type: "message", id: "a", text: "항공편입니다." }, { type: "done" });
+  await page.waitForSelector("#send:visible");
+  await page.click(".tool-card .retry");
+  await page.waitForFunction(() => /광고 조회함/.test(document.querySelector(".tool-card").innerText));
+  assert.equal(calls.length, 2);
+  assert.equal(await page.locator("article").first().getAttribute("class"), "tool-card");
+  await clean();
+});
+
+test("layout show all unfolds recent work and focuses the first entry", { skip }, async t => {
+  const chats = Array.from({ length: 10 }, (_, i) => ({ title: "작업 " + i, account, turns: [{ start: 1, question: "q", events: [] }] }));
+  for (const width of [1440, 390]) {
+    const { page, clean } = await open(t, { chats, width });
+    if (width === 390) await page.click("#menu");
+    await page.click("#recentFold");
+    assert.equal(await page.locator("#recentBox").isVisible(), false);
+    if (width === 390) await page.click("#closeMenu");
+    await page.click("#allResults");
+    assert.equal(await page.locator("#recent .row").count(), 10);
+    assert.equal(await page.locator("#recentFold").getAttribute("aria-expanded"), "true");
+    assert.equal(await page.evaluate(() => document.activeElement.textContent), "작업 0");
+    assert.equal(await page.evaluate(() => document.activeElement.getClientRects().length), 1);
+    await clean();
+  }
+});
+
 test("layout 390 sidebar covers the screen and menus close with Escape", { skip }, async t => {
   const { page, clean } = await open(t, { width: 390, height: 844 });
   assert.equal(await page.locator("aside").isVisible(), false);
