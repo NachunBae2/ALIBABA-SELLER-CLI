@@ -371,13 +371,15 @@ test("pending reads restore only the selected chat's list and detail", { skip },
 });
 
 test("pending reads keep a failed refresh and replace it on retry", { skip }, async t => {
-  const { page, calls, clean } = await open(t, { tool: (_, n) => n === 2 ? { success: false, reason: "query_failed" }
+  const { page, calls, clean } = await open(t, { tool: (_, n) => n === 2 || n === 3 ? { success: false, reason: "query_failed" }
     : n === 1 ? waiting(caseId, "기존 업무") : waiting(otherId, "새 업무") });
   await pending(page);
   await page.click(".retry");
   await page.waitForSelector(".answer.error");
+  assert.equal(calls.length, 2);
   await page.click("#fresh");
   await pending(page);
+  assert.equal(calls.length, 3);
   assert.equal(await page.locator(".answer.error").count(), 1);
   assert.doesNotMatch(await page.locator("#log").textContent(), /기존 업무/);
   await page.click(".retry");
@@ -385,7 +387,7 @@ test("pending reads keep a failed refresh and replace it on retry", { skip }, as
   await page.click("#fresh");
   await pending(page);
   assert.match(await page.locator("#log").innerText(), /새 업무/);
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 4);
   await clean();
 });
 
@@ -441,3 +443,133 @@ test("pending reads do not restore a report from an earlier period", { skip }, a
     ["2026-01-10", "2026-01-11"]);
   await clean();
 });
+
+// Resolve each read explicitly, including late responses after a newer request.
+async function controlReads(page) {
+  await page.evaluate(() => {
+    const fetch = window.fetch;
+    window.readQueue = [];
+    window.fetch = (path, options) => {
+      if (path !== "/codex/amy-tool") return fetch(path, options);
+      return new Promise((resolve, reject) => {
+        const { name } = JSON.parse(options.body);
+        window.readQueue.push({ name, finish: value => resolve(new Response(JSON.stringify(value))) });
+        options.signal.addEventListener("abort", () => reject(options.signal.reason), { once: true });
+      });
+    };
+  });
+  return async (index, result) => {
+    await page.evaluate(([i, value]) => window.readQueue[i].finish(value), [index, result]);
+  };
+}
+const review = status => ({ success: true, data: { case_id: caseId, status, timeline: [] } });
+const failedRead = { success: false, reason: "query_failed" };
+
+test("pending reads retry in a new chat without inheriting the old detail", { skip }, async t => {
+  const chats = [{ title: "작업 A", account, threadId: "t-a", turns: [{ start: 1, end: 2, question: "작업 A", events: [] }] }];
+  const { page, emit, ask, clean } = await open(t, { chats });
+  const finish = await controlReads(page);
+  const recent = title => page.locator("#recent").getByText(title, { exact: true }).click();
+  await recent("작업 A");
+  await page.locator("#quick button").nth(1).click();
+  await finish(0, waiting(caseId, "목록 A"));
+  await page.click(".answer .link");
+  await finish(1, review("상세 A"));
+  await page.locator(".answer").filter({ hasText: "상세 A" }).waitFor();
+  await ask("배송 방법 알려줘");
+  await emit({ type: "message", id: "a", text: "항공편" }, { type: "done" });
+  await page.waitForSelector("#question:enabled");
+  await page.locator(".tool-card .retry").first().click();
+  await finish(2, failedRead);
+  await page.getByRole("button", { name: "다시 시도" }).click();
+  await finish(3, waiting(otherId, "목록 B"));
+  const log = page.locator("#log");
+  await log.getByText("목록 B", { exact: true }).waitFor();
+  assert.doesNotMatch(await log.innerText(), /목록 A|상세 A/);
+  await recent("작업 A");
+  await pending(page);
+  assert.match(await log.innerText(), /목록 A[\s\S]*상세 A/);
+  assert.doesNotMatch(await log.innerText(), /목록 B/);
+  await recent("배송 방법 알려줘");
+  await pending(page);
+  assert.match(await log.innerText(), /목록 B/);
+  assert.doesNotMatch(await log.innerText(), /목록 A|상세 A/);
+  assert.equal(await page.evaluate(() => window.readQueue.length), 4);
+  await clean();
+});
+
+for (const detail of [false, true]) {
+  test("pending reads ignore a late first " + (detail ? "detail" : "list"), { skip }, async t => {
+    const { page, ask, clean } = await open(t);
+    const finish = await controlReads(page);
+    await page.locator("#quick button").nth(1).click();
+    await finish(0, waiting(caseId, "처음 목록"));
+    await page.waitForSelector(".answer .link");
+    const read = () => detail ? page.locator(".answer .link").first().click() : ask("대기 업무");
+    const result = label => detail ? review(label) : waiting(caseId, label);
+    await read();
+    await read();
+    assert.deepEqual(await page.evaluate(() => window.readQueue.slice(1).map(r => r.name)),
+      Array(2).fill(detail ? "amy_case_review" : "amy_read"));
+    await finish(2, result("최신 값"));
+    await page.locator(".answer").filter({ hasText: "최신 값" }).waitFor();
+    await finish(1, result("늦은 값"));
+    await page.waitForSelector(".halt", { state: "detached" });
+    const check = async () => {
+      const text = await page.locator("#log").innerText();
+      assert.match(text, /최신 값/);
+      assert.doesNotMatch(text, detail ? /늦은 값/ : /늦은 값|처음 목록/);
+    };
+    await check();
+    await pending(page);
+    await check();
+    await clean();
+  });
+}
+
+test("pending reads reject a late detail from a replaced list", { skip }, async t => {
+  const { page, ask, clean } = await open(t);
+  const finish = await controlReads(page);
+  await page.locator("#quick button").nth(1).click();
+  await finish(0, waiting(caseId, "첫 목록"));
+  await page.click(".answer .link");
+  await ask("대기 업무");
+  await finish(2, waiting(caseId, "교체 목록"));
+  await page.locator(".answer").filter({ hasText: "교체 목록" }).waitFor();
+  await finish(1, review("예전 상세"));
+  await page.waitForSelector(".halt", { state: "detached" });
+  assert.doesNotMatch(await page.locator("#log").innerText(), /예전 상세/);
+  await pending(page);
+  assert.equal(await page.locator(".tool-card").count(), 1);
+  assert.match(await page.locator("#log").innerText(), /교체 목록/);
+  await clean();
+});
+
+for (const stop of [false, true]) {
+  test("pending reads automatically reload after " + (stop ? "stop" : "failure"), { skip }, async t => {
+    const { page, clean } = await open(t);
+    const finish = await controlReads(page);
+    const go = () => page.locator("#quick button").nth(1).click();
+    await go();
+    await finish(0, waiting(caseId, "이전 목록"));
+    await page.click(".answer .link");
+    await finish(1, review("이전 상세"));
+    await page.locator(".answer").filter({ hasText: "이전 상세" }).waitFor();
+    await page.locator(".retry").first().click();
+    if (stop) await page.click(".halt");
+    else await finish(2, failedRead);
+    await page.getByRole("button", { name: "다시 시도" }).waitFor();
+    assert.match(await page.locator("#log").innerText(), stop ? /중지했습니다/ : /조회하지 못했습니다/);
+    await page.click("#fresh");
+    await go();
+    assert.equal(await page.evaluate(() => window.readQueue.length), 4);
+    assert.equal(await page.locator(".tool-card .answer").count(), 0);
+    await finish(3, waiting(otherId, "최신 목록"));
+    await page.waitForSelector(".answer .link");
+    assert.match(await page.locator("#log").innerText(), /최신 목록/);
+    assert.doesNotMatch(await page.locator("#log").innerText(), /이전 목록|이전 상세/);
+    await pending(page);
+    assert.equal(await page.evaluate(() => window.readQueue.length), 4);
+    await clean();
+  });
+}

@@ -242,6 +242,8 @@ function preview([label,,sample], text) {
 let active;
 // Unbound shortcuts share the page scope. Saved chats have independent reads.
 let reads = new WeakMap();
+// Visible pending-work cards include in-flight reads and retry prompts, unlike the cache.
+const pendingCards = new Map();
 let owner;
 function row(label, value) {
   const node = el("div",null,"step");
@@ -285,6 +287,10 @@ async function run(tool, text = "", {asked = "", index, replaced} = {}) {
   if (saved && saved.period === period) {
     window.openView?.(title);
     log.append(saved.node,...(saved.details?.values() ?? []));
+    if (saved.details) {
+      pendingCards.set(name,saved.node);
+      for (const [id,detail] of saved.details) pendingCards.set(id,detail);
+    }
     window.toEnd?.();
     log.scrollTop = 0;
     return;
@@ -296,6 +302,15 @@ async function run(tool, text = "", {asked = "", index, replaced} = {}) {
   const controller = active = new AbortController();
   const {node,body} = turn(title,asked);
   replaced?.replaceWith(node);
+  // Detach superseded cards before awaiting fetch. Late replies fail the isConnected check.
+  if (name === "amy_read") {
+    for (const card of pendingCards.values()) card.remove();
+    pendingCards.clear();
+    pendingCards.set(name,node);
+  } else if (isDetail) {
+    pendingCards.get(args.case_id)?.remove();
+    pendingCards.set(args.case_id,node);
+  }
   const steps = el("details",null,"steps run"), summary = el("summary"), state = el("span",title+" 조회 중…");
   const panel = el("div",null,"pn"), detail = el("details"), line = el("summary"), verb = el("span","자료 조회 중"), raw = el("pre");
   line.append(verb,el("q",name),icon("next","s12"));
@@ -319,6 +334,7 @@ async function run(tool, text = "", {asked = "", index, replaced} = {}) {
       body:JSON.stringify({account:store,name,args})});
     const result = response.ok ? await response.json() : {reason:response.status === 403 ? "account_mismatch" : "query_failed"};
     if (store !== account.value || !node.isConnected) return;
+    if (controller.signal.aborted) throw controller.signal.reason;
     if (!result.success) throw new Error(result.reason);
     const data = result.data, shown = answer(name,data);
     state.textContent = title+" 조회함";
@@ -334,6 +350,19 @@ async function run(tool, text = "", {asked = "", index, replaced} = {}) {
       entry.ids = new Set(data.items?.map(item => item.case_id));
       entry.details = new Map();
     }
+    if (isDetail) {
+      if (list?.period === period && list.ids?.has(args.case_id)) list.details.set(args.case_id,node);
+    } else {
+      if (entry.details && list?.details && replaced === list.node && list.period === period) {
+        for (const [id,detail] of list.details) {
+          if (!entry.ids.has(id)) continue;
+          entry.details.set(id,detail);
+          pendingCards.set(id,detail);
+          log.append(detail);
+        }
+      }
+      results.set(name,entry);
+    }
   } catch (error) {
     if (store !== account.value || !node.isConnected) return;
     const stopped = controller.signal.aborted, reason = Object.hasOwn(reasons,error.message) ? why(error.message) : "";
@@ -348,17 +377,6 @@ async function run(tool, text = "", {asked = "", index, replaced} = {}) {
     steps.className = "steps";
     stop.remove();
     if (active === controller) active = undefined;
-  }
-  if (isDetail) {
-    if (list?.period === period && list.ids?.has(args.case_id)) list.details.set(args.case_id,node);
-  } else {
-    if (name === "amy_read" && list?.details && replaced === list.node) {
-      for (const [id,detail] of list.details) {
-        if (entry.ids?.has(id)) entry.details.set(id,detail);
-        else detail.remove();
-      }
-    }
-    results.set(name,entry);
   }
   // Start a long answer at its heading instead of its last row.
   log.scrollTop = Math.min(log.scrollHeight-log.clientHeight,node.offsetTop);
@@ -396,6 +414,7 @@ $("navInsights").onclick = () => {
 $("analysisTab").addEventListener("click",() => window.closeDrawer?.());
 function reset() {
   active?.abort();
+  pendingCards.clear();
   shortcut = undefined;
   mark();
   dismiss();
