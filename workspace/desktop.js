@@ -244,7 +244,7 @@ let active;
 let reads = new WeakMap();
 // Visible pending-work cards include in-flight reads and retry prompts, unlike the cache.
 const pendingCards = new Map();
-let refreshing, owner;
+let pendingList, owner;
 function row(label, value) {
   const node = el("div",null,"step");
   node.append(el("span",label),el("q",value));
@@ -295,7 +295,7 @@ async function run(tool, text = "", {asked = "", index, replaced} = {}) {
     log.scrollTop = 0;
     return;
   }
-  const list = refreshing ?? results.get("amy_read");
+  const list = pendingList ?? results.get("amy_read");
   const isDetail = name === "amy_case_review";
   if (isDetail) list?.details?.delete(args.case_id);
   else results.delete(name);
@@ -332,7 +332,7 @@ async function run(tool, text = "", {asked = "", index, replaced} = {}) {
   if (name === "amy_read") {
     // Stage details during refresh without making an unfinished list restorable.
     entry.details = new Map(replaced && replaced === list?.node && list.period === period ? list.details : []);
-    refreshing = entry;
+    pendingList = entry;
   }
   try {
     const response = await fetch("/codex/amy-tool",{signal:controller.signal,method:"POST",headers:{"Content-Type":"application/json"},
@@ -353,6 +353,12 @@ async function run(tool, text = "", {asked = "", index, replaced} = {}) {
     body.append(shown,meta);
     if (name === "amy_read") {
       entry.ids = new Set(data.items?.map(item => item.case_id));
+      // A detail opened during this request may already be visible or still loading.
+      for (const [id,card] of pendingCards) {
+        if (id === name || entry.ids.has(id)) continue;
+        card.remove();
+        pendingCards.delete(id);
+      }
       for (const [id,detail] of entry.details) {
         if (!entry.ids.has(id)) {
           entry.details.delete(id);
@@ -363,7 +369,7 @@ async function run(tool, text = "", {asked = "", index, replaced} = {}) {
       }
     }
     if (isDetail) {
-      if (list?.period === period && (list === refreshing || list.ids?.has(args.case_id))) list.details.set(args.case_id,node);
+      if (list?.period === period && (list === pendingList || list.ids?.has(args.case_id))) list.details.set(args.case_id,node);
     } else {
       results.set(name,entry);
     }
@@ -374,11 +380,18 @@ async function run(tool, text = "", {asked = "", index, replaced} = {}) {
     verb.textContent = "자료 조회";
     line.append(el("span",stopped ? "중지" : "실패","bad"));
     raw.textContent = stopped ? "사용자가 중지했습니다." : reason || "연결 또는 설정 문제";
+    // Drop detached details inherited from a previously successful list.
+    // The failed card still owns new detail reads until retry or navigation.
+    if (entry.details && list?.ids) {
+      for (const [id,detail] of entry.details) {
+        if (!detail.isConnected) entry.details.delete(id);
+      }
+    }
     meta.append(retry());
     body.append(el("div",stopped ? "조회를 중지했습니다. 받은 결과는 없습니다." :
       "조회하지 못했습니다. "+(reason || "연결과 설정을 확인하세요."),stopped ? "answer" : "answer error"),meta);
   } finally {
-    if (refreshing === entry) refreshing = undefined;
+    if (pendingList === entry && entry.ids) pendingList = undefined;
     steps.className = "steps";
     stop.remove();
     if (active === controller) active = undefined;
@@ -418,7 +431,7 @@ $("navInsights").onclick = () => {
 };
 $("analysisTab").addEventListener("click",() => window.closeDrawer?.());
 function reset() {
-  refreshing = undefined;
+  pendingList = undefined;
   active?.abort();
   pendingCards.clear();
   shortcut = undefined;
@@ -430,7 +443,7 @@ window.clearPendingReads = () => {
   const hadList = pendingCards.has("amy_read");
   for (const card of pendingCards.values()) card.remove();
   pendingCards.clear();
-  refreshing = undefined;
+  pendingList = undefined;
   if (!hadList) return;
   // Keep the shortcut available without carrying over the old card or its retry closure.
   const action = el("div",null,"tool-card");
